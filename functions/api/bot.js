@@ -351,9 +351,9 @@ function botTextAi(env) {
 var NYMCHAT_VERSION = "3.76.545";
 var BOT_SATS_PER_CREDIT = 10;
 // The free public-channel Nymbot always uses this one model; the private one routes per task.
-var BOT_MODEL_DEFAULT = "@cf/zai-org/glm-5.3-flash";
+var BOT_MODEL_DEFAULT = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 // Small, fast, non-reasoning model for short structured one-shots.
-var BOT_MODEL_UTILITY = "@cf/zai-org/glm-5.3-flash";
+var BOT_MODEL_UTILITY = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 var BOT_FREE_FALLBACK_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 var BOT_FREE_FALLBACK_CONTEXT = 24000;
 var BOT_FREE_FIT_SHARE = 0.9;
@@ -387,11 +387,11 @@ var NYMBOT_FREE_VOICE = [
 // Free public-channel reply budget, including the stripped reasoning block.
 var BOT_FREE_MAX_TOKENS = 4096;
 var BOT_PM_MODELS = {
-  general: "@cf/zai-org/glm-5.3-flash",
+  general: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
   coding: "@cf/zai-org/glm-5.3",
   reasoning: "@cf/openai/gpt-oss-120b",
   creative: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  translation: "@cf/zai-org/glm-5.3-flash"
+  translation: "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
 };
 var BOT_PM_MAX_TOKENS = {
   general: 4096,

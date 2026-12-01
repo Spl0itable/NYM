@@ -7,7 +7,7 @@ export const INDIC_MODEL = '@cf/ai4bharat/indictrans2-en-indic-1B';
 
 export const LLM_MODEL = '@cf/google/gemma-4-26b-a4b-it';
 
-export const RETRY_MODEL = '@cf/zai-org/glm-5.3-flash';
+export const RETRY_MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
 
 // Hard cap on input length, matching what callers already slice to.
 export const MAX_CHARS = 5000;
