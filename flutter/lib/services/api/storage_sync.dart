@@ -194,8 +194,6 @@ class StorageSync {
     'globalEmojiBlockUrls',
     'aiConsent',
     'aiTranslateConsent',
-    'keypairMode',
-    'randomKeypairPerSession',
     'autoEphemeral',
     'vault',
     'screenSecurity',
@@ -497,7 +495,7 @@ class StorageSync {
               kv.getString(StorageKeys.lightningAddressGlobal);
       flat['powDifficulty'] =
           kv.getInt(StorageKeys.powDifficulty, defaultValue: 0);
-      // keypairMode is device-local and never synced; only the non-sensitive at-rest hint is.
+      // Only the non-sensitive at-rest hint is synced.
       flat['encryptAtRestPreferred'] =
           kv.getBool(StorageKeys.encryptAtRestPref);
       flat['remotePanic'] = kv.getBool(StorageKeys.remotePanic);
@@ -1852,10 +1850,6 @@ class StorageSync {
 
   SyncRowLedger? _ledger;
 
-  bool Function()? _localOnly;
-
-  void setLocalOnly(bool Function() localOnly) => _localOnly = localOnly;
-
   SyncRowLedger get _rows {
     final held = _ledger;
     if (held != null) return held;
@@ -1865,10 +1859,7 @@ class StorageSync {
       read: kv == null ? null : () => kv.getString(SyncRowLedger.kvKey),
       write: kv == null
           ? null
-          : (v) {
-              if (_localOnly?.call() ?? false) return;
-              unawaited(kv.setString(SyncRowLedger.kvKey, v));
-            },
+          : (v) => unawaited(kv.setString(SyncRowLedger.kvKey, v)),
     );
   }
 

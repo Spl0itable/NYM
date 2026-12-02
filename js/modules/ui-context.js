@@ -262,22 +262,15 @@ Object.assign(NYM.prototype, {
         // ctxDeleteMessage is wired via data-action in index.html and dispatched through inline-bindings.js.
     },
 
-    _reportRecordLocal() {
-        return typeof this._settingsSyncLocal === 'function' && this._settingsSyncLocal();
-    },
-
     _reportRecord() {
         const R = window.NymReportRecord;
-        const local = this._reportRecordLocal();
-        const owner = local ? '' : (this.pubkey || '');
-        if (!this._reportRec || this._reportRec.local !== local || this._reportRec.owner !== owner) {
-            this._reportRec = { local, owner, map: {} };
+        const owner = this.pubkey || '';
+        if (!this._reportRec || this._reportRec.owner !== owner) {
+            this._reportRec = { owner, map: {} };
         }
-        if (!local) {
-            let raw = {};
-            try { raw = JSON.parse(localStorage.getItem(R.STORE_KEY) || '{}'); } catch (_) { raw = {}; }
-            this._reportRec.map = R.merge(this._reportRec.map, raw);
-        }
+        let raw = {};
+        try { raw = JSON.parse(localStorage.getItem(R.STORE_KEY) || '{}'); } catch (_) { raw = {}; }
+        this._reportRec.map = R.merge(this._reportRec.map, raw);
         return this._reportRec.map;
     },
 
@@ -313,12 +306,6 @@ Object.assign(NYM.prototype, {
             }
         }
         return true;
-    },
-
-    _reportSign() {
-        if (!(typeof this._hardcoreRotating === 'function' && this._hardcoreRotating())) return (ev) => this.signEvent(ev);
-        const sk = window.NostrTools.generateSecretKey();
-        return (ev) => window.NostrTools.finalizeEvent(ev, sk);
     },
 
     _reportEntryKey(data) {
@@ -362,7 +349,6 @@ Object.assign(NYM.prototype, {
         const map = R.add(this._reportRecord(), key, Math.floor(Date.now() / 1000));
         this._reportRec.map = map;
         this._syncReportModalState();
-        if (this._reportRec.local) return;
         try { localStorage.setItem(R.STORE_KEY, JSON.stringify(map)); } catch (_) { }
         if (typeof nostrSettingsSave === 'function') {
             try { nostrSettingsSave(); } catch (_) { }
@@ -370,13 +356,13 @@ Object.assign(NYM.prototype, {
     },
 
     _reportedForSync() {
-        if (!window.NymReportRecord || this._reportRecordLocal()) return {};
+        if (!window.NymReportRecord) return {};
         return this._reportRecord();
     },
 
     _applyReportedSync(raw) {
         const R = window.NymReportRecord;
-        if (!R || this._reportRecordLocal() || !raw || typeof raw !== 'object') return;
+        if (!R || !raw || typeof raw !== 'object') return;
         const cur = this._reportRecord();
         const next = R.merge(cur, raw);
         if (JSON.stringify(next) === JSON.stringify(cur)) return;
@@ -528,13 +514,12 @@ Object.assign(NYM.prototype, {
             }
             if (key) sending.add(key);
             try {
-                const sign = this._reportSign();
-                const signedEvent = await sign(event);
+                const signedEvent = await this.signEvent(event);
 
                 if (signedEvent) {
                     this.sendToRelay(["EVENT", signedEvent]);
                     if (typeof reportDetails === 'string' && reportDetails.trim()) {
-                        this._sendReportDetails(signedEvent, reportDetails, sign).catch(() => false);
+                        this._sendReportDetails(signedEvent, reportDetails).catch(() => false);
                     }
                     this._noteReported(key);
                     this.displaySystemMessage(`Report submitted successfully`);
@@ -556,13 +541,13 @@ Object.assign(NYM.prototype, {
         return details.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
     },
 
-    async _sendReportDetails(signedReport, details, sign) {
+    async _sendReportDetails(signedReport, details) {
         const host = typeof this._getApiHost === 'function' ? this._getApiHost() : null;
-        if (!host || !signedReport || typeof signedReport.pubkey !== 'string' || typeof sign !== 'function') return false;
+        if (!host || !signedReport || typeof signedReport.pubkey !== 'string') return false;
         const url = `https://${host}/api/storage`;
         const report = JSON.parse(JSON.stringify(signedReport));
         const body = { action: 'report-details', pubkey: report.pubkey, report, details: this._clipReportDetails(details) };
-        const auth = await sign({
+        const auth = await this.signEvent({
             kind: 27235,
             created_at: Math.floor(Date.now() / 1000),
             tags: [['domain', 'nymbot-pm'], ['method', 'POST'], ['u', url], ['action', 'report-details'], ['payload', await this._authPayloadHash(body)]],

@@ -12,7 +12,6 @@ typedef FoldersPublish = Future<({bool ok, bool changed})> Function(
 class SidebarFoldersHooks {
   const SidebarFoldersHooks({
     required this.selfPubkey,
-    required this.syncAllowed,
     required this.online,
     required this.hydrated,
     this.switching,
@@ -23,7 +22,6 @@ class SidebarFoldersHooks {
   });
 
   final String Function() selfPubkey;
-  final bool Function() syncAllowed;
   final bool Function() online;
   final bool Function() hydrated;
   final bool Function()? switching;
@@ -43,8 +41,6 @@ class SidebarFoldersService {
   final SealedKeyValue _sealed;
   final SidebarFoldersHooks hooks;
 
-  FoldersState? _mem;
-  Set<String> _memCollapsed = <String>{};
   FoldersState? _cache;
   String _cachePk = '';
   FoldersState? _queued;
@@ -62,8 +58,6 @@ class SidebarFoldersService {
 
   int get _nowMs => hooks.now?.call() ?? DateTime.now().millisecondsSinceEpoch;
 
-  bool get memoryOnly => !hooks.syncAllowed();
-
   String get _pk => hooks.selfPubkey();
 
   String _stateKey(String pk) => '${FoldersKeys.state}$pk';
@@ -71,13 +65,11 @@ class SidebarFoldersService {
   String _collapsedKey(String pk) => '${FoldersKeys.collapsed}$pk';
 
   bool get ready {
-    if (memoryOnly) return true;
     final pk = _pk;
     return pk.isNotEmpty && _cache != null && _cachePk == pk;
   }
 
   FoldersState get state {
-    if (memoryOnly) return _mem ??= emptyFolders();
     if (ready) return _cache!;
     _kick();
     return emptyFolders();
@@ -96,10 +88,6 @@ class SidebarFoldersService {
   }
 
   Future<bool> load() {
-    if (memoryOnly) {
-      _mem ??= emptyFolders();
-      return Future.value(true);
-    }
     final pk = _pk;
     if (pk.isEmpty) return Future.value(false);
     if (ready) return Future.value(true);
@@ -144,10 +132,6 @@ class SidebarFoldersService {
   }
 
   void _persist(FoldersState s) {
-    if (memoryOnly) {
-      _mem = s;
-      return;
-    }
     final pk = _pk;
     if (pk.isEmpty) return;
     _cache = s;
@@ -156,13 +140,11 @@ class SidebarFoldersService {
   }
 
   bool get pending {
-    if (memoryOnly) return false;
     final pk = _pk;
     return pk.isNotEmpty && _kv.getString(_pendingKey(pk)) == '1';
   }
 
   void _setPending(bool on) {
-    if (memoryOnly) return;
     final pk = _pk;
     if (pk.isEmpty) return;
     if (on) {
@@ -173,7 +155,6 @@ class SidebarFoldersService {
   }
 
   Set<String> get collapsed {
-    if (memoryOnly) return Set.of(_memCollapsed);
     final pk = _pk;
     if (pk.isEmpty) return <String>{};
     try {
@@ -190,16 +171,12 @@ class SidebarFoldersService {
     final live = state.folders;
     final list = [for (final id in set) if (folderValidFid(id) && live.containsKey(id)) id]
       ..sort();
-    if (memoryOnly) {
-      _memCollapsed = list.toSet();
+    final pk = _pk;
+    if (pk.isEmpty) return;
+    if (list.isEmpty) {
+      _kv.remove(_collapsedKey(pk));
     } else {
-      final pk = _pk;
-      if (pk.isEmpty) return;
-      if (list.isEmpty) {
-        _kv.remove(_collapsedKey(pk));
-      } else {
-        _kv.setString(_collapsedKey(pk), jsonEncode(list));
-      }
+      _kv.setString(_collapsedKey(pk), jsonEncode(list));
     }
     hooks.onCollapse?.call();
   }
@@ -219,9 +196,9 @@ class SidebarFoldersService {
     if (_disposed || !ready) return false;
     _persist(s);
     _rev++;
-    if (!memoryOnly) _setPending(true);
+    _setPending(true);
     _changed();
-    if (joinSettings && !memoryOnly) {
+    if (joinSettings) {
       _syncTimer?.cancel();
       _syncTimer = null;
       _join = true;
@@ -240,7 +217,7 @@ class SidebarFoldersService {
   }
 
   void _syncSoon([Duration? after]) {
-    if (memoryOnly || _disposed) return;
+    if (_disposed) return;
     _syncTimer?.cancel();
     _syncTimer = Timer(after ?? syncDebounce, () {
       _syncTimer = null;
@@ -249,7 +226,7 @@ class SidebarFoldersService {
   }
 
   bool get _canPublish {
-    if (memoryOnly || !ready || !pending) return false;
+    if (!ready || !pending) return false;
     if (hooks.publish == null) return false;
     if (hooks.switching?.call() ?? false) return false;
     return _pk.isNotEmpty && hooks.online() && hooks.hydrated();
@@ -259,7 +236,6 @@ class SidebarFoldersService {
 
   Future<String> sync() async {
     if (_disposed) return 'disposed';
-    if (memoryOnly) return 'local';
     if (!pending) return 'synced';
     if (!_canPublish) return 'pending';
     if (_syncing) {
@@ -321,7 +297,7 @@ class SidebarFoldersService {
   }
 
   void retry() {
-    if (memoryOnly || _disposed) return;
+    if (_disposed) return;
     if (!ready) {
       _kick();
       return;
@@ -330,7 +306,7 @@ class SidebarFoldersService {
   }
 
   void applyRemote(Object? remote) {
-    if (remote is! Map || memoryOnly) return;
+    if (remote is! Map) return;
     final now = _nowMs;
     if (!ready) {
       final pk = _pk;

@@ -1977,7 +1977,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _heldReactionIds.clear();
     _heldScopedReactions.clear();
     _channelMessageReaders.clear();
-    _ownReactionKeys.clear();
     _closedPolls.clear();
     _readIdsByReader.clear();
     _pendingPmReceipts.clear();
@@ -2022,7 +2021,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _heldReactionIds.clear();
     _heldScopedReactions.clear();
     _channelMessageReaders.clear();
-    _ownReactionKeys.clear();
     _closedPolls.clear();
     _readIdsByReader.clear();
     _pendingPmReceipts.clear();
@@ -3406,35 +3404,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _recomputeReactionTally(newId);
   }
 
-  final Map<String, String> _ownReactionKeys = {};
-
-  void holdOwnReactionKey(String messageId, String emoji, String? pubkey) {
-    final key = '$messageId $emoji';
-    if (_ownReactionKeys[key] == pubkey) return;
-    if (pubkey == null) {
-      _ownReactionKeys.remove(key);
-    } else {
-      _ownReactionKeys[key] = pubkey;
-    }
-    _refreshReactionTally(messageId);
-  }
-
-  void releaseOwnReactionKeys() {
-    if (_ownReactionKeys.isEmpty) return;
-    final ids = {
-      for (final k in _ownReactionKeys.keys) k.substring(0, k.indexOf(' '))
-    };
-    _ownReactionKeys.clear();
-    ids.forEach(_refreshReactionTally);
-  }
-
-  void _refreshReactionTally(String messageId) {
-    if (!_reactors.containsKey(messageId)) return;
-    _recomputeReactionTally(messageId);
-    final conv = _convKeyByAnyId[messageId];
-    _usersKept(() => conv == null ? _scheduleEmit() : _scheduleEmitFor(conv));
-  }
-
   void _recomputeReactionTally(String messageId) {
     final byEmoji = _reactors[messageId];
     if (byEmoji == null || byEmoji.isEmpty) {
@@ -3451,8 +3420,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
       tally.add(MessageReaction(
         emoji: emoji,
         count: count,
-        userReacted: reactors.containsKey(state.selfPubkey) ||
-            reactors.containsKey(_ownReactionKeys['$messageId $emoji']),
+        userReacted: reactors.containsKey(state.selfPubkey),
       ));
     });
     if (tally.isEmpty) {

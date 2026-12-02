@@ -18,18 +18,6 @@ Object.assign(NYM.prototype, {
         }, this.GROUP_REACTION_BATCH_MS));
     },
 
-    _holdGroupReactionClaim(groupId, claim) {
-        if (!(this._groupReactionClaims instanceof Map)) this._groupReactionClaims = new Map();
-        const pending = this._groupReactionQueue && this._groupReactionQueue.get(groupId);
-        const prev = this._groupReactionClaims.get(groupId);
-        if (pending && pending.length && (!prev || prev.pubkey !== claim.pubkey)) {
-            const t = this._groupReactionTimers && this._groupReactionTimers.get(groupId);
-            if (t) { clearTimeout(t); this._groupReactionTimers.delete(groupId); }
-            this._flushGroupReactions(groupId).catch(() => { });
-        }
-        this._groupReactionClaims.set(groupId, claim);
-    },
-
     flushPendingGroupReactions() {
         if (!this._groupReactionQueue) return;
         for (const groupId of [...this._groupReactionQueue.keys()]) {
@@ -51,15 +39,13 @@ Object.assign(NYM.prototype, {
         if (primary.a === 'remove') tags.push(['action', 'remove']);
         for (const it of q) tags.push(...this.customEmojiTagsForContent(it.c));
         if (rest.length) tags.push(['batch', JSON.stringify(rest)]);
-        const held = this._groupReactionClaims instanceof Map ? this._groupReactionClaims.get(groupId) : null;
-        if (held) this._groupReactionClaims.delete(groupId);
-        const claim = held || (typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null);
+        const claim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
         const rumor = {
             kind: 7,
             created_at: Math.floor(Date.now() / 1000),
             tags,
             content: primary.c,
-            pubkey: (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym }).pubkey
+            pubkey: this.pubkey
         };
         await this._sendGiftWrapsAsync(group.members, rumor, null, groupId, { claim });
     },
@@ -1203,38 +1189,8 @@ ${this._emojiSectionsHtml()}`;
         return true;
     },
 
-    _noteReactionClaim(messageId, emoji, claim, until) {
-        if (!claim || !claim.sk || !claim.chain) return;
-        if (!(this._reactionClaims instanceof Map)) this._reactionClaims = new Map();
-        const now = Math.floor(Date.now() / 1000);
-        for (const [k, v] of this._reactionClaims) if (v.until && v.until < now) this._reactionClaims.delete(k);
-        const key = messageId + '\n' + emoji;
-        this._reactionClaims.delete(key);
-        this._reactionClaims.set(key, { claim, until: until || 0 });
-        while (this._reactionClaims.size > 500) this._reactionClaims.delete(this._reactionClaims.keys().next().value);
-    },
-
-    _heldReactionEntry(messageId, emoji) {
-        const key = messageId + '\n' + emoji;
-        const entry = this._reactionClaims instanceof Map ? this._reactionClaims.get(key) : null;
-        if (!entry) return null;
-        if (entry.until && entry.until < Math.floor(Date.now() / 1000)) {
-            this._reactionClaims.delete(key);
-            return null;
-        }
-        const held = entry.claim;
-        if (this._keyChain !== held.chain || held.chain.head !== this.pubkey) return null;
-        const reactors = this.reactions.get(messageId);
-        return reactors && reactors.get(emoji) && reactors.get(emoji).has(held.pubkey) ? entry : null;
-    },
-
-    _heldReactionClaim(messageId, emoji) {
-        const entry = this._heldReactionEntry(messageId, emoji);
-        return entry ? entry.claim : null;
-    },
-
     _reactedByMe(messageId, emoji, reactors) {
-        return !!(reactors && reactors.has(this.pubkey)) || !!this._heldReactionClaim(messageId, emoji);
+        return !!(reactors && reactors.has(this.pubkey));
     },
 
     _pmPeerForElement(el) {
@@ -1288,10 +1244,9 @@ ${this._emojiSectionsHtml()}`;
             const expires = !groupId && this._isChannelKind(originalKind);
 
             const claim = (typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null);
-            const me = (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
+            const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
             reactedAs = me.pubkey;
             messageReactions.get(emoji).set(me.pubkey, me.nym);
-            this._noteReactionClaim(messageId, emoji, claim, expires ? createdAt + this.CHANNEL_EVENT_TTL_SEC : 0);
             this.persistReactions(messageId);
 
             this.updateMessageReactions(messageId);
@@ -1327,7 +1282,6 @@ ${this._emojiSectionsHtml()}`;
             if (groupId && this._canSendGiftWraps()) {
                 const group = this.groupConversations.get(groupId);
                 if (group) {
-                    if (claim && claim.sk) this._holdGroupReactionClaim(groupId, claim);
                     this._queueGroupReaction(groupId, messageId, emoji, 'add');
                     this.addToRecentEmojis(emoji);
                     return;
@@ -1353,7 +1307,7 @@ ${this._emojiSectionsHtml()}`;
                 return;
             }
 
-            const signedEvent = await (claim ? this._signClaimed(event, claim) : this.signEvent(event));
+            const signedEvent = await this.signEvent(event);
 
             if (signedEvent) {
                 this.sendToRelay(["EVENT", signedEvent]);
@@ -1376,10 +1330,8 @@ ${this._emojiSectionsHtml()}`;
     },
 
     async removeReaction(messageId, emoji) {
-        let reactor = this.pubkey;
-        let reactorNym = this.nym;
-        let held = null;
-        let heldUntil = 0;
+        const reactor = this.pubkey;
+        const reactorNym = this.nym;
         try {
             if (!this._checkReactionRateLimit(messageId, emoji)) return;
 
@@ -1400,16 +1352,8 @@ ${this._emojiSectionsHtml()}`;
 
             const messageReactions = this.reactions.get(messageId);
             if (!messageReactions || !messageReactions.has(emoji)) return;
-            const entry = this._heldReactionEntry(messageId, emoji);
-            if (entry) {
-                held = entry.claim;
-                heldUntil = entry.until;
-                reactor = held.pubkey;
-                reactorNym = held.nym;
-            }
             if (!lane && !messageReactions.get(emoji).has(reactor)) return;
             messageReactions.get(emoji).delete(reactor);
-            if (this._reactionClaims instanceof Map) this._reactionClaims.delete(messageId + '\n' + emoji);
             if (messageReactions.get(emoji).size === 0) {
                 messageReactions.delete(emoji);
             }
@@ -1457,7 +1401,6 @@ ${this._emojiSectionsHtml()}`;
             if (groupId && this._canSendGiftWraps()) {
                 const group = this.groupConversations.get(groupId);
                 if (group) {
-                    if (held) this._holdGroupReactionClaim(groupId, held);
                     this._queueGroupReaction(groupId, messageId, emoji, 'remove');
                     return;
                 }
@@ -1477,11 +1420,11 @@ ${this._emojiSectionsHtml()}`;
                     content: emoji,
                     pubkey: reactor
                 };
-                await this._sendGiftWrapsAsync([reactor, peer], reactionRumor, null, null, held ? { claim: held } : {});
+                await this._sendGiftWrapsAsync([reactor, peer], reactionRumor, null, null);
                 return;
             }
 
-            const signedEvent = await (held ? this._signClaimed(event, held) : this.signEvent(event));
+            const signedEvent = await this.signEvent(event);
 
             if (signedEvent) {
                 this.sendToRelay(["EVENT", signedEvent]);
@@ -1493,7 +1436,6 @@ ${this._emojiSectionsHtml()}`;
                 const mr = this.reactions.get(messageId);
                 if (!mr.has(emoji)) mr.set(emoji, new Map());
                 mr.get(emoji).set(reactor, reactorNym);
-                this._noteReactionClaim(messageId, emoji, held, heldUntil);
                 this.persistReactions(messageId);
                 this.updateMessageReactions(messageId);
                 this.displaySystemMessage('Failed to sign reaction removal');
@@ -1503,7 +1445,6 @@ ${this._emojiSectionsHtml()}`;
             const mr = this.reactions.get(messageId);
             if (!mr.has(emoji)) mr.set(emoji, new Map());
             mr.get(emoji).set(reactor, reactorNym);
-            this._noteReactionClaim(messageId, emoji, held, heldUntil);
             this.updateMessageReactions(messageId);
         }
     },

@@ -2,7 +2,7 @@
     const M = () => window.NymAccounts;
     const GLYPH = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="10" r="3"></circle><path d="M7.5 18a5 5 0 0 1 9 0"></path><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"></path><polyline points="21 3 21 8 16 8"></polyline><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"></path><polyline points="3 21 3 16 8 16"></polyline></svg>';
     const CHECK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
-    const BADGE = { nsec: 'nsec', extension: 'Extension (NIP-07)', nip46: 'Bunker (NIP-46)', ephemeral: 'Ephemeral', anonymous: 'Anonymous' };
+    const BADGE = { nsec: 'nsec', extension: 'Extension (NIP-07)', nip46: 'Bunker (NIP-46)', ephemeral: 'Ephemeral' };
     const MEDIA_CACHE = 'nym-media-v1';
     const WATCH_RELAY = 'wss://relay.damus.io';
     const DRAFTS_KEY = 'nym_switch_drafts';
@@ -99,7 +99,7 @@
             const method = this._acctLiveMethod();
             const nym = String(this.nym || '');
             const cur = A.activeOf(idx);
-            const pubkey = method === 'ephemeral' && typeof this._settingsSyncLocal === 'function' && this._settingsSyncLocal() ? '' : this.pubkey;
+            const pubkey = this.pubkey;
             if (cur && cur.pubkey === pubkey && cur.method === method && cur.nym === nym) return 'ok';
             const id = A.pageId || A.randomId();
             const r = A.plan(idx, { type: 'register', id, now: Date.now(), pubkey, method, nym });
@@ -169,11 +169,10 @@
             const signed = (m) => Array.isArray(m) && m[0] === 'EVENT' && m[1] && typeof m[1].id === 'string' && typeof m[1].sig === 'string' && m[1].sig.length > 0;
             const events = [];
             const seen = new Set();
-            const receipt = (ev) => ev.kind === 24421 || !!(this._receiptWrapIds && this._receiptWrapIds.has(ev.id));
             const add = (m, dm) => {
                 if (!signed(m) || seen.has(m[1].id)) return;
                 seen.add(m[1].id);
-                events.push(receipt(m[1]) ? { m, dm: !!dm, rc: true } : { m, dm: !!dm });
+                events.push({ m, dm: !!dm });
             };
             for (const q of this._dmOutbox || []) for (const e of q || []) add(e && e.message, true);
             for (const h of this._heldEvents || []) add(h && h.message, h && h.kind === 'dm');
@@ -233,10 +232,6 @@
             for (const e of Array.isArray(carry.events) ? carry.events : []) {
                 if (!e || !Array.isArray(e.m)) continue;
                 const ev = e.m[1];
-                if (e.rc) {
-                    if (typeof this._receiptsOff === 'function' && this._receiptsOff()) continue;
-                    if (ev && typeof this._noteReceiptWrap === 'function') this._noteReceiptWrap(ev.id);
-                }
                 if (!e.dm && ev && typeof ev.pubkey === 'string' && ev.pubkey !== this.pubkey && (ev.kind === 20000 || ev.kind === 23333)) {
                     if (!strays.has(ev.pubkey)) strays.set(ev.pubkey, []);
                     strays.get(ev.pubkey).push(ev);
@@ -386,7 +381,7 @@
                 const badge = BADGE[a.method] ? `<span class="acct-badge">${esc(this._ac(BADGE[a.method]))}</span>` : '';
                 const unread = !active && a.unread > 0 ? `<span class="acct-unread">${a.unread > 99 ? '99+' : a.unread}</span>` : '';
                 const check = active ? `<span class="acct-check" title="${esc(this._ac('Active identity'))}">${CHECK}</span>` : '';
-                const canNotify = a.pubkey && a.method !== 'anonymous';
+                const canNotify = !!a.pubkey;
                 const notify = canNotify ? `<div class="acct-notify"><label class="setting-toggle-row"><span class="form-label" id="acctNotifyLabel-${esc(a.id)}">${esc(this._ac("Notify me for this identity while it's not active"))}</span>`
                     + `<span class="nym-switch"><input type="checkbox" role="switch" id="acctNotify-${esc(a.id)}" data-panel-toggle="notifyInactive" data-on-change="acctNotify" data-acct-id="${esc(a.id)}" aria-labelledby="acctNotifyLabel-${esc(a.id)}" aria-describedby="acctNotifyHint-${esc(a.id)}"${a.notifyInactive ? ' checked' : ''}><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span></label>`
                     + `<div class="form-hint" id="acctNotifyHint-${esc(a.id)}">${esc(this._ac('This can let the server see that these identities share a device.'))}</div></div>` : '';
@@ -467,7 +462,7 @@
         },
 
         _acctKeyLine(method) {
-            const local = method === 'nsec' || method === 'ephemeral' || method === 'anonymous';
+            const local = method === 'nsec' || method === 'ephemeral';
             return local
                 ? this._ac('Its key is stored only on this device: back up the nsec first or you lose this identity.')
                 : this._ac('Its key stays in your signer; you can add it again later.');
@@ -553,7 +548,7 @@
             if (!this._acctWatchers) this._acctWatchers = new Map();
             const want = new Map();
             for (const a of A.read().accounts) {
-                if (a.id !== A.pageId && a.notifyInactive && /^[0-9a-f]{64}$/.test(a.pubkey) && a.method !== 'anonymous') want.set(a.id, a);
+                if (a.id !== A.pageId && a.notifyInactive && /^[0-9a-f]{64}$/.test(a.pubkey)) want.set(a.id, a);
             }
             for (const [id, w] of this._acctWatchers) {
                 if (!want.has(id) || want.get(id).pubkey !== w.pubkey) { w.stop(); this._acctWatchers.delete(id); }

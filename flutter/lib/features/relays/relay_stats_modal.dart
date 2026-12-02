@@ -346,15 +346,11 @@ class _RelayStatsModalState extends ConsumerState<RelayStatsModal> {
   Widget _addedSection(BuildContext context, bool proxyMode) {
     final nostr = ref.read(nostrControllerProvider);
     final added = ref.watch(addedRelaysProvider);
-    final off = nostr.addedRelaysOff;
-    final atCap = off || added.length >= nostr.addedRelayCap;
+    final atCap = added.length >= nostr.addedRelayCap;
     final capped = atCap && _addMode != 'checking';
     var text = _addText;
     var tone = _addTone;
-    if (off) {
-      text = _addMsg('keypair', _addVars(''));
-      tone = 'warn';
-    } else if (capped) {
+    if (capped) {
       final capText = _addMsg('cap', _addVars(''));
       text = _addMode == 'added' || _addMode == 'restored'
           ? '$text $capText'
@@ -539,7 +535,7 @@ class _RelayStatsModalState extends ConsumerState<RelayStatsModal> {
                         if (ref.watch(addedRelaysProvider).isNotEmpty)
                           for (final u in ref
                               .read(addedRelaysProvider.notifier)
-                              .active)
+                              .inUse)
                             RelayBlock.canon(u)
                       },
                     ),

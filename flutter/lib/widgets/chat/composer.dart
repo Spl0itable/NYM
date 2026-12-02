@@ -3422,7 +3422,6 @@ class _ComposerState extends ConsumerState<Composer>
         false;
     return canSendAs(
       loggedIn: controller.identity != null,
-      anonymousActive: controller.sendAsAnonymousActive,
       surface: mediaSurface(view),
       editing: _pendingEdit != null,
       mesh: view.kind == ViewKind.channel && mesh,

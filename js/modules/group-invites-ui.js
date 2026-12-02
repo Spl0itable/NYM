@@ -87,14 +87,6 @@
             return M && v && v.waiting > 0 ? this._gi(M.STRINGS.count, { n: v.waiting }) : '';
         },
 
-        _giLocal() {
-            if (typeof this.savedMode === 'function' && this.savedMode() === 'local') return true;
-            if (this.connectionMode !== 'ephemeral') return false;
-            let mode = 'persistent';
-            try { mode = localStorage.getItem('nym_keypair_mode') || (localStorage.getItem('nym_random_keypair_per_session') === 'true' ? 'random' : 'persistent'); } catch (_) { }
-            return mode === 'random' || mode === 'hardcore';
-        },
-
         _giVaultOn() {
             return typeof this.vaultEnabled === 'function' && this.vaultEnabled();
         },
@@ -345,8 +337,7 @@
             const lr = G().leftRolesNote(st.lr, groupId, roles.createdBy, roles.mods, [...(this.leftGroups || [])]);
             if (JSON.stringify(lr) === JSON.stringify(st.lr || {})) return;
             const next = Object.assign({}, st, { lr });
-            if (this._giLocal()) this._giCache = { pk, state: next };
-            else this._giPersist(next);
+            this._giPersist(next);
         },
 
         _giLeftRolesForSync() {
@@ -363,8 +354,7 @@
             const lr = G().leftRolesMerge(st.lr, incoming, [...(this.leftGroups || [])]);
             if (JSON.stringify(lr) === JSON.stringify(st.lr || {})) return;
             const next = Object.assign({}, st, { lr });
-            if (this._giLocal()) this._giCache = { pk, state: next };
-            else this._giPersist(next);
+            this._giPersist(next);
         },
 
         _giNotify(item, banner) {
@@ -464,7 +454,7 @@
         },
 
         applySyncedGroupInvites(remote) {
-            if (!remote || typeof remote !== 'object' || this._giLocal() || !this.pubkey) return;
+            if (!remote || typeof remote !== 'object' || !this.pubkey) return;
             const go = () => {
                 const now = nowSec();
                 const st = this._giState();
@@ -490,13 +480,12 @@
         },
 
         _giSyncSoon(ms) {
-            if (this._giLocal()) return;
             if (this._giSyncTimer) clearTimeout(this._giSyncTimer);
             this._giSyncTimer = setTimeout(() => { this._giSyncTimer = null; this._giSync(); }, ms === undefined ? SYNC_DEBOUNCE_MS : ms);
         },
 
         async _giSync() {
-            if (this._giLocal() || !this.pubkey || typeof this._publishCategoryWrap !== 'function') return false;
+            if (!this.pubkey || typeof this._publishCategoryWrap !== 'function') return false;
             const online = typeof this._ctOnline === 'function' ? this._ctOnline() : !!this.connected;
             if (!online || this._acctGoing) { this._giSyncSoon(5000); return false; }
             const now = nowSec();

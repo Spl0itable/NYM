@@ -282,12 +282,9 @@ PqRootAction pqRootDecide({
   required bool recordLoadSucceeded,
   required bool recordPresent,
   required bool holdRoot,
-  bool throwawayKeypair = false,
   bool recordMatchesHeldRoot = true,
   bool recordReadable = true,
 }) {
-  // A keypair regenerated every launch has nothing to carry forward.
-  if (throwawayKeypair) return PqRootAction.wait;
   // A read that didn't complete proves nothing either way.
   if (!recordLoadSucceeded) return PqRootAction.wait;
   if (recordPresent) {
@@ -306,11 +303,10 @@ enum PqRootSeed { none, pending, generate }
 PqRootSeed pqRootSeedForKey({
   required bool holdRoot,
   required bool localKey,
-  required bool throwawayKeypair,
   required bool pendingForThisKey,
   required bool freshKey,
 }) {
-  if (holdRoot || !localKey || throwawayKeypair) return PqRootSeed.none;
+  if (holdRoot || !localKey) return PqRootSeed.none;
   if (pendingForThisKey) return PqRootSeed.pending;
   if (freshKey) return PqRootSeed.generate;
   return PqRootSeed.none;

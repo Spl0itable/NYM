@@ -154,19 +154,7 @@
             } catch (_) { }
         },
 
-        savedMode() {
-            if (this.connectionMode === 'ephemeral') {
-                let mode = 'random';
-                try {
-                    mode = localStorage.getItem('nym_keypair_mode') || (localStorage.getItem('nym_random_keypair_per_session') === 'true' ? 'random' : 'persistent');
-                } catch (_) { }
-                if (mode === 'random' || mode === 'hardcore') return 'local';
-            }
-            return 'sync';
-        },
-
         savedStatus() {
-            if (this.savedMode() === 'local') return 'local';
             return this._savedPending() ? 'pending' : 'synced';
         },
 
@@ -191,7 +179,7 @@
             if (!res.entry) return false;
             this._savedPersist(C().addSaved(this._savedLoad(), res.entry, Date.now()));
             this._savedRev = (this._savedRev || 0) + 1;
-            this._savedSetPending(this.savedMode() === 'sync');
+            this._savedSetPending(true);
             this._ctNotice(this.savedStatus() === 'pending' && !this._ctOnline()
                 ? this._ct('Saved. It will sync to your other devices when you are back online.')
                 : this._ct('Saved to Saved messages.'));
@@ -205,7 +193,7 @@
             const entry = before && Array.isArray(before.items) ? before.items.find((e) => e && e.id === id) : null;
             this._savedPersist(C().removeSaved(before, id, Date.now()));
             this._savedRev = (this._savedRev || 0) + 1;
-            this._savedSetPending(this.savedMode() === 'sync');
+            this._savedSetPending(true);
             this._renderSavedPanel();
             this._savedSync();
             if (entry && !opts.quiet && typeof this.showUndoToast === 'function') {
@@ -223,13 +211,12 @@
             const sv = Math.max(now, (Number(entry.sv) || 0) + 1, gone ? gone + 1 : 0);
             this._savedPersist(C().addSaved(state, Object.assign({}, entry, { sv }), now));
             this._savedRev = (this._savedRev || 0) + 1;
-            this._savedSetPending(this.savedMode() === 'sync');
+            this._savedSetPending(true);
             this._renderSavedPanel();
             this._savedSync();
         },
 
         async _savedSync() {
-            if (this.savedMode() !== 'sync') return 'local';
             if (!this._savedPending()) return 'synced';
             if (!this.pubkey || !this._ctOnline() || !this._settingsHydrated) return 'pending';
             if (this._savedSyncing) {
@@ -275,7 +262,7 @@
             const remoteNorm = C().mergeSaved(remote, null, Date.now());
             this._savedPersist(merged);
             this._savedRev = (this._savedRev || 0) + 1;
-            if (JSON.stringify(merged) !== JSON.stringify(remoteNorm) && this.savedMode() === 'sync') {
+            if (JSON.stringify(merged) !== JSON.stringify(remoteNorm)) {
                 this._savedSetPending(true);
                 setTimeout(() => { this._savedSync(); }, 0);
             }
@@ -294,11 +281,9 @@
             if (!el) return;
             const status = this.savedStatus();
             el.className = 'ct-status ct-status-' + status;
-            el.textContent = status === 'local'
-                ? this._ct('Saved on this device only')
-                : status === 'pending'
-                    ? this._ct('Will sync when online')
-                    : this._ct('Synced across your devices');
+            el.textContent = status === 'pending'
+                ? this._ct('Will sync when online')
+                : this._ct('Synced across your devices');
         },
 
         _savedHidden(e) {
@@ -647,7 +632,7 @@
         async _publishKeep(key, nid, kept, at) {
             const surface = this._ctSurfaceForKey(key);
             const claim = (typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null);
-            const me = (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
+            const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
             try {
                 if (surface === 'group') {
                     const gid = String(key).slice(6);

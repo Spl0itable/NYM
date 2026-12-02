@@ -776,8 +776,6 @@ class RelayPool implements PoolTransport {
 
   List<NostrEvent> get heldEvents => _held.events;
 
-  set heldDrops(bool Function(NostrEvent event)? fn) => _held.drops = fn;
-
   /// Closes sockets but keeps [Subscription]s alive for the direct/proxy swap.
   Future<void> disconnectSocketsOnly() async {
     _liveRetry.dispose();

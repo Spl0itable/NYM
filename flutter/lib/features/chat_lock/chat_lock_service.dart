@@ -30,7 +30,6 @@ class ChatLockHooks {
     required this.selfPubkey,
     this.online = _never,
     this.hydrated = _always,
-    this.syncAllowed = _always,
     this.publishLocked,
     this.vaultMethod,
     this.verifyVaultPassword,
@@ -47,7 +46,6 @@ class ChatLockHooks {
   final String Function() selfPubkey;
   final bool Function() online;
   final bool Function() hydrated;
-  final bool Function() syncAllowed;
   final Future<bool> Function(Map<String, dynamic> locked)? publishLocked;
   final String Function()? vaultMethod;
   final Future<bool> Function(String password)? verifyVaultPassword;
@@ -279,7 +277,7 @@ class ChatLockService {
   void _commit(Map<String, dynamic> s) {
     _persist(s);
     _rev++;
-    _setPending(hooks.syncAllowed());
+    _setPending(true);
     _changed();
     unawaited(sync());
   }
@@ -290,7 +288,7 @@ class ChatLockService {
     final remoteNorm = mergeLocks(remote, null, _nowMs);
     _persist(merged);
     _rev++;
-    if (jsonEncode(merged) != jsonEncode(remoteNorm) && hooks.syncAllowed()) {
+    if (jsonEncode(merged) != jsonEncode(remoteNorm)) {
       _setPending(true);
       Timer.run(() => unawaited(sync()));
     }
@@ -300,7 +298,6 @@ class ChatLockService {
   }
 
   Future<bool> sync() async {
-    if (!hooks.syncAllowed()) return false;
     if (!pending) return true;
     final publish = hooks.publishLocked;
     if (publish == null || !hooks.online() || !hooks.hydrated()) return false;

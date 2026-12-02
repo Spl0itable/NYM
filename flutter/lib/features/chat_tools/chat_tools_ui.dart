@@ -92,7 +92,6 @@ const List<String> kChatToolsStrings = <String>[
   'Remove',
   'Synced across your devices',
   'Will sync when online',
-  'Saved on this device only',
   'Saved. It will sync to your other devices when you are back online.',
   'Saved to Saved messages.',
   'No saved messages yet. Use Save message on any message to keep a private copy here.',
@@ -555,11 +554,9 @@ class SavedMessagesPanel extends ConsumerWidget {
         if (!_savedHidden(app, e)) e
     ];
     final status = tools.savedStatus;
-    final statusText = status == SavedStatus.local
-        ? tr('Saved on this device only')
-        : status == SavedStatus.pending
-            ? tr('Will sync when online')
-            : tr('Synced across your devices');
+    final statusText = status == SavedStatus.pending
+        ? tr('Will sync when online')
+        : tr('Synced across your devices');
     return _PanelShell(
       title: tr('Saved messages'),
       child: Column(

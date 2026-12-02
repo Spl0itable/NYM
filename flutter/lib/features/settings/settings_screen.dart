@@ -23,7 +23,6 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/constants/storage_keys.dart';
 import '../../core/crypto/pow.dart';
-import '../../core/crypto/bech32_codec.dart' as bech32;
 import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
@@ -37,7 +36,6 @@ import '../identity/panic_overlay.dart';
 import '../notifications/notifications_service.dart';
 import '../../services/location/geolocation.dart';
 import '../../services/platform/background_connectivity.dart';
-import '../../services/storage/secure_store.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
@@ -765,49 +763,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     });
   }
 
-  Future<void> _onKeypairChanged(SettingsController ctrl, String next) async {
-    final prev = ctrl.keypairMode;
-    if (next == prev || _keypairAsking) return;
-    final copy = keypairModeConfirm(prev, next);
-    setState(() => _keypairAsking = true);
-    final ok = await showAppConfirm(
-      context,
-      tr(copy.body),
-      title: tr(copy.title),
-      okLabel: tr(copy.ok),
-      danger: copy.danger,
-    );
-    if (!mounted) return;
-    setState(() => _keypairAsking = false);
-    if (!ok) return;
-    if (ref.read(nostrControllerProvider).identity?.loginMethod != null) return;
-    ctrl.setKeypairMode(next);
-    final secure = SecureStore();
-    if (next == 'random' || next == 'hardcore') {
-      unawaited(secure.remove(SecretKeys.sessionNsec));
-    } else {
-      final identity = ref.read(nostrControllerProvider).identity;
-      final privkey = identity?.privkey;
-      if (privkey != null) {
-        unawaited(secure.get(SecretKeys.sessionNsec).then((existing) async {
-          if (existing == null || existing.isEmpty) {
-            await secure.set(
-                SecretKeys.sessionNsec, bech32.encodeNsecBytes(privkey));
-          }
-        }).catchError((Object _) {}));
-      }
-      final nym = identity?.nym ?? '';
-      if (nym.isNotEmpty) {
-        unawaited(ref
-            .read(keyValueStoreProvider)
-            .setString(StorageKeys.autoEphemeralNick, nym));
-      }
-    }
-    setState(() {});
-  }
-
-  bool _keypairAsking = false;
-
   void _onShowStatusChanged(String v) {
     final ctrl = ref.read(settingsProvider.notifier);
     final prev = ref.read(settingsProvider).showStatus;
@@ -1451,20 +1406,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // Moderation sets live on AppState.
     final app = ref.read(appStateProvider);
     final blockedRelays = ref.watch(blockedRelaysProvider);
-    // A durable Nostr login locks keypair rotation to 'persistent'.
-    final nostrLoggedIn =
-        ref.read(nostrControllerProvider).identity?.loginMethod != null;
-    final keypairValue = nostrLoggedIn ? 'persistent' : ctrl.keypairMode;
-    final keypairItems = <({String value, String label})>[
-      (value: 'persistent', label: tr('Disabled (reuse same keypair)')),
-      (value: 'random', label: tr('Enabled (new identity each session)')),
-      (value: 'hardcore', label: tr('Hardcore (new keypair every message)')),
-    ];
-    final hardcoreWarning = tr(
-        '⚠ Hardcore mode changes your identity after every sent message. PMs '
-        'and group chats will not work reliably since recipients cannot reply '
-        'to a constantly changing pubkey. Settings will not sync across '
-        'devices.');
     // This filters inbound messages only; sends are floored at 16 bits, so above 16 hides other Nymchat users.
     final powItems = <({int value, String label})>[
       (value: 0, label: tr('Disabled')),
@@ -1586,32 +1527,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           ),
-        // The hardcore warning is always searchable.
-        _GroupSpec(
-          text: tr(
-              'Generate Random Keypair Per Session {options} Generate a new '
-              'random keypair on every session restart for improved '
-              'pseudonymity. When disabled, your generated keypair persists '
-              'across reloads. {warning}',
-              {'options': _optText(keypairItems), 'warning': hardcoreWarning}),
-          child: FormGroup(
-            label: tr('Generate Random Keypair Per Session'),
-            hint: tr('Generate a new random keypair on every session restart '
-                'for improved pseudonymity. When disabled, your generated '
-                'keypair persists across reloads.'),
-            // A plain amber hint, not the danger box.
-            amberHint: keypairValue == 'hardcore' ? hardcoreWarning : null,
-            child: FormSelect<String>(
-              key: const ValueKey('setting-keypairMode'),
-              value: keypairValue,
-              // Locked while logged in with a Nostr identity.
-              disabled: nostrLoggedIn,
-              tooltip: tr('Not available while logged in with a Nostr identity'),
-              items: keypairItems,
-              onChanged: (v) => _onKeypairChanged(ctrl, v),
-            ),
-          ),
-        ),
         _GroupSpec(
           text: tr(
               'Proof of Work Difficulty {options} Filters incoming messages by '
@@ -1785,16 +1700,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 'messages (✓✓ in PMs, your avatar in group chats and public '
                 'channels). "Enabled everywhere" includes PMs, group chats, '
                 'and public channels.'),
-            amberHint: keypairValue == 'hardcore'
-                ? tr('Hardcore mode sends no read or delivery receipts.')
-                : null,
             child: FormSelect<String>(
               key: const ValueKey('setting-readReceiptsScope'),
-              value: keypairValue == 'hardcore'
-                  ? 'disabled'
-                  : s.readReceiptsScope,
+              value: s.readReceiptsScope,
               items: scopeItems,
-              disabled: keypairValue == 'hardcore',
               onChanged: ctrl.setReadReceiptsScope,
             ),
           ),
@@ -3217,64 +3126,6 @@ const String kResetColumnsBody =
     'The columns you added and their order are removed on this device and on '
     'your other devices.';
 const String kResetColumnsOk = 'Reset';
-
-({String title, String body, String ok, bool danger}) keypairModeConfirm(
-    String prev, String next) {
-  bool rotating(String m) => m == 'random' || m == 'hardcore';
-  if (rotating(prev) && next == 'random') {
-    return (
-      title: 'New identity every session?',
-      body: 'Nymchat keeps this identity until you reload or reopen it, then '
-          "starts a new random identity each session. Settings still don't "
-          'sync across devices.',
-      ok: 'Change mode',
-      danger: false,
-    );
-  }
-  if (rotating(prev) && next == 'hardcore') {
-    return (
-      title: 'New keypair for every message?',
-      body: 'Nymchat switches to a new identity after every message you send '
-          "instead of once per session. PMs and group chats won't work "
-          "reliably, and settings still don't sync across devices.",
-      ok: 'Change mode',
-      danger: false,
-    );
-  }
-  switch (next) {
-    case 'random':
-      return (
-        title: 'New identity every session?',
-        body: "Nymchat deletes this identity's private key (nsec) from this "
-            'device. The next time you reload or reopen Nymchat you get a new '
-            'random identity, and this one, with its PMs and group chats, '
-            "can't be recovered unless you back up its nsec first. Settings "
-            'also stop syncing across devices.',
-        ok: 'Delete key',
-        danger: true,
-      );
-    case 'hardcore':
-      return (
-        title: 'New keypair for every message?',
-        body: "Nymchat deletes this identity's private key (nsec) from this "
-            'device and switches to a new identity after every message you '
-            "send. PMs and group chats won't work reliably, settings stop "
-            "syncing across devices, and this identity can't be recovered "
-            'unless you back up its nsec first.',
-        ok: 'Delete key',
-        danger: true,
-      );
-    default:
-      return (
-        title: 'Keep this identity?',
-        body: "Nymchat will save this identity's private key (nsec) on this "
-            'device, so the same nym comes back every time you open Nymchat '
-            'here.',
-        ok: 'Keep identity',
-        danger: false,
-      );
-  }
-}
 
 const String kSpamFilterHint =
     'Hides incoming messages that look like spam, starting with posts from known spam clients. Your own messages are never filtered.';

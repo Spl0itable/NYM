@@ -126,7 +126,6 @@
         }
         if (o.onScreen !== true) return no('not-on-screen');
         if (o.locked === true) return no('locked');
-        if (o.rotatingKey === true) return no('rotating-key');
         if (o.foreground !== true || o.focused !== true || o.idle !== false) return no('inactive');
         if (o.presence !== true || o.status !== 'online') return no('status');
         if (o.showInCounts !== true) return no('counts-off');
