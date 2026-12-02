@@ -14,7 +14,6 @@ import 'group_invites.dart';
 class GroupInvitesHooks {
   const GroupInvitesHooks({
     required this.selfPubkey,
-    required this.syncAllowed,
     this.publish,
     this.forget,
     this.now,
@@ -22,7 +21,6 @@ class GroupInvitesHooks {
   });
 
   final String Function() selfPubkey;
-  final bool Function() syncAllowed;
   final Future<bool> Function(Map<String, dynamic> payload)? publish;
   final void Function(String gid)? forget;
   final int Function()? now;
@@ -229,7 +227,7 @@ class GroupInvitesService {
 
   Future<bool> sync() async {
     final publish = _hooks.publish;
-    if (!ready || publish == null || !_hooks.syncAllowed()) return false;
+    if (!ready || publish == null) return false;
     try {
       return await publish(payload());
     } catch (_) {
@@ -238,7 +236,7 @@ class GroupInvitesService {
   }
 
   void _syncSoon() {
-    if (!_hooks.syncAllowed() || _hooks.publish == null) return;
+    if (_hooks.publish == null) return;
     _syncTimer?.cancel();
     _syncTimer = Timer(Duration.zero, () {
       _syncTimer = null;
@@ -247,7 +245,7 @@ class GroupInvitesService {
   }
 
   List<String> applyRemote(Object? remote) {
-    if (!ready || !_hooks.syncAllowed()) return const [];
+    if (!ready) return const [];
     final now = _now();
     final theirs = GroupInvites.normalizeDecisions(
         GroupInvites.fromPayload(remote), now);
@@ -322,7 +320,6 @@ final groupInvitesProvider = Provider<GroupInvitesService>((ref) {
     SealedKeyValue(kv, blocked: () => PanicWipe.inProgress),
     GroupInvitesHooks(
       selfPubkey: () => ref.read(appStateProvider).selfPubkey,
-      syncAllowed: () => ref.read(nostrControllerProvider).savedSyncAllowed,
       publish: (p) => ref.read(nostrControllerProvider).publishGroupInvites(p),
       forget: (gid) => ref
           .read(notificationHistoryProvider.notifier)

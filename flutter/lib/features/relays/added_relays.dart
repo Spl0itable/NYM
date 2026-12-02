@@ -42,29 +42,18 @@ class AddedRelaysController extends StateNotifier<List<String>> {
   List<String> _normalized() =>
       RelayAdd.listed(_stored(), defaults: _defaults, blocked: _blocked);
 
-  List<String> get active =>
+  List<String> get inUse =>
       RelayAdd.inUse(_stored(), defaults: _defaults, blocked: _blocked);
 
   bool isAdded(String url) => state.contains(RelayAdd.normalize(url).url ?? url);
 
   bool overCap(String url) {
     final u = RelayAdd.normalize(url).url ?? url;
-    return state.contains(u) && !active.contains(u);
+    return state.contains(u) && !inUse.contains(u);
   }
-
-  bool get off {
-    if (_kv.getString(StorageKeys.nostrLoginMethod) != null) return false;
-    final mode = _kv.getString(StorageKeys.keypairMode) ??
-        (_kv.getBool(StorageKeys.randomKeypairPerSession)
-            ? 'random'
-            : 'persistent');
-    return mode == 'random' || mode == 'hardcore';
-  }
-
-  List<String> get inUse => off ? const <String>[] : active;
 
   RelayAddCheck check(String input) => RelayAdd.check(input,
-      defaults: _defaults, added: all, blocked: _blocked, keypair: off);
+      defaults: _defaults, added: all, blocked: _blocked);
 
   String add(String input) {
     final r = check(input);

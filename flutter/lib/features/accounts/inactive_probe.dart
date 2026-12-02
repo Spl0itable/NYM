@@ -148,7 +148,7 @@ class InactiveProbe {
   }
 
   Future<int> probe(AccountEntry a) async {
-    if (a.pubkey.length != 64 || a.method == 'anonymous') return 0;
+    if (a.pubkey.length != 64) return 0;
     final sinceRaw = prefs.getString(AccountLogic.nsKey(a.id, sinceKey));
     final since = int.tryParse(sinceRaw ?? '');
     final seen = <String>[];

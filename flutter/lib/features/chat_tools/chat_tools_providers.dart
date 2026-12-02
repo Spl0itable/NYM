@@ -49,7 +49,6 @@ final chatToolsProvider = Provider<ChatToolsService>((ref) {
       selfPubkey: () => ref.read(appStateProvider).selfPubkey,
       online: () => ref.read(appStateProvider).connectedRelays > 0,
       hydrated: () => ref.read(nostrControllerProvider).savesHydrated,
-      syncAllowed: () => ref.read(nostrControllerProvider).savedSyncAllowed,
       publishSaved: (saved) =>
           ref.read(nostrControllerProvider).publishSavedMessages(saved),
       publishKeep: (key, nid, kept, at) => ref

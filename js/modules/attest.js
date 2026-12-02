@@ -180,18 +180,8 @@
             }
         },
 
-        _attestRotatingKey() {
-            if (this.connectionMode !== 'ephemeral') return false;
-            try {
-                return localStorage.getItem('nym_keypair_mode') === 'hardcore';
-            } catch (_) {
-                return false;
-            }
-        },
-
         _attestPending() {
             this._attestSyncIdentity();
-            if (this._attestRotatingKey()) return false;
             return !!this.pubkey && !this.attestBadge && !!this._attestEnrolling
                 && this._attestEnrollingFor === this.pubkey;
         },
@@ -263,7 +253,7 @@
             const force = !!(opts && opts.force);
             this._attestSyncIdentity();
             const pk = this.pubkey;
-            if (!pk || this._attestRotatingKey()) return null;
+            if (!pk) return null;
             if (this._attestEnrolling && this._attestEnrollingFor === pk) return this._attestEnrolling;
 
             const existing = this._loadAttestBadge();
@@ -359,7 +349,6 @@
 
         async awaitAttestBadge(maxMs) {
             this._attestSyncIdentity();
-            if (this._attestRotatingKey()) return null;
             if (this.attestBadge) return this.attestBadge;
             const pk = this.pubkey;
             if (!pk) return null;
@@ -377,7 +366,7 @@
 
         attachAttestTag(event) {
             this._attestSyncIdentity();
-            if (!event || !Array.isArray(event.tags) || !this.attestBadge || this._attestRotatingKey()) return event;
+            if (!event || !Array.isArray(event.tags) || !this.attestBadge) return event;
             if (event.pubkey && event.pubkey !== this.pubkey) return event;
             const tag = this.ATTEST_BADGE_TAG;
             if (event.tags.some(t => Array.isArray(t) && t[0] === tag)) return event;
@@ -388,7 +377,7 @@
         // Tags to attach to an outgoing channel message.
         attestTagsForEvent() {
             this._attestSyncIdentity();
-            return this.attestBadge && !this._attestRotatingKey() ? [[BADGE_TAG, this.attestBadge]] : [];
+            return this.attestBadge ? [[BADGE_TAG, this.attestBadge]] : [];
         }
     });
 })();

@@ -47,7 +47,6 @@ class SendAsAccount {
     this.pubkey = '',
     this.method = '',
     this.nym = '',
-    this.keypairMode = '',
     this.signer = 'none',
     this.aiConsent = '',
   });
@@ -57,7 +56,6 @@ class SendAsAccount {
         pubkey: '${j['pubkey'] ?? ''}',
         method: '${j['method'] ?? ''}',
         nym: '${j['nym'] ?? ''}',
-        keypairMode: '${j['keypairMode'] ?? ''}',
         signer: '${j['signer'] ?? 'none'}',
         aiConsent: '${j['aiConsent'] ?? ''}',
       );
@@ -66,7 +64,6 @@ class SendAsAccount {
   final String pubkey;
   final String method;
   final String nym;
-  final String keypairMode;
   final String signer;
   final String aiConsent;
 }
@@ -105,14 +102,12 @@ class SendAsRow {
 
 bool canSendAs({
   bool loggedIn = false,
-  bool anonymousActive = false,
   String surface = 'channel',
   bool editing = false,
   bool mesh = false,
   bool command = false,
 }) =>
     loggedIn &&
-    !anonymousActive &&
     surface == 'channel' &&
     !editing &&
     !mesh &&
@@ -135,9 +130,6 @@ String sendAsSignerState({
 String sendAsSecretKey(String method) =>
     method == 'ephemeral' ? 'nym_session_nsec' : 'nym_nostr_login_nsec';
 
-bool isThrowawayKeypairMode(String mode) =>
-    mode == 'random' || mode == 'hardcore';
-
 List<SendAsRow> sendAsRows({
   required String? activeId,
   required List<SendAsAccount> accounts,
@@ -156,9 +148,6 @@ List<SendAsRow> sendAsRows({
       continue;
     }
     if (!kSendAsMethods.contains(a.method)) continue;
-    if (a.method == 'ephemeral' && isThrowawayKeypairMode(a.keypairMode)) {
-      continue;
-    }
     if (a.signer == 'none') continue;
     final String state;
     final String reason;

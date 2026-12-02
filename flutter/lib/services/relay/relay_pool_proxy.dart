@@ -1717,8 +1717,6 @@ class RelayPoolProxy implements PoolTransport {
 
   List<NostrEvent> get heldEvents => _held.events;
 
-  set heldDrops(bool Function(NostrEvent event)? fn) => _held.drops = fn;
-
   int _broadcast(String frame, {String? eventId}) {
     var n = 0;
     for (final sock in _sockets) {

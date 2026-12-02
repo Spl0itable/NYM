@@ -74,8 +74,6 @@ class MeshService {
 
   bool Function(MeshPrivateMessage msg)? acksPrivateMessage;
 
-  bool Function(Uint8List plaintext)? dropsQueued;
-
   @visibleForTesting
   Future<void> dispatchNoisePayloadForTest(
           String senderPeerID, Uint8List plaintext) =>
@@ -1040,9 +1038,7 @@ class MeshService {
   Future<void> _flushPending(String peerID) async {
     final queued = _pendingPlaintext.remove(peerID);
     if (queued == null) return;
-    final drop = dropsQueued;
     for (final plaintext in queued) {
-      if (drop != null && drop(plaintext)) continue;
       try {
         final ciphertext = await _noise.encrypt(peerID, plaintext);
         await _sendDirected(

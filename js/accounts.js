@@ -2,7 +2,7 @@
     const MAX_ACCOUNTS = 10;
     const INDEX_KEY = 'nymacct:index';
     const NS_PREFIX = 'nymacct:';
-    const METHODS = ['nsec', 'extension', 'nip46', 'ephemeral', 'anonymous'];
+    const METHODS = ['nsec', 'extension', 'nip46', 'ephemeral'];
     const CACHE_DB = 'nym-cache';
     const STASH_DB = 'nym-accounts';
     const MAP_DB = 'nym-map';
@@ -42,10 +42,7 @@
     function methodFromStorage(get) {
         const m = get('nym_nostr_login_method');
         if (m === 'nsec' || m === 'extension' || m === 'nip46') return m;
-        if (get('nym_auto_ephemeral') === 'true') {
-            return get('nym_random_keypair_per_session') === 'true' ? 'anonymous' : 'ephemeral';
-        }
-        return '';
+        return get('nym_auto_ephemeral') === 'true' ? 'ephemeral' : '';
     }
 
     function nymFromStorage(get, method) {
@@ -78,7 +75,7 @@
         if (!j || typeof j !== 'object' || !Array.isArray(j.accounts)) return null;
         const accounts = j.accounts.filter((a) => a && typeof a.id === 'string' && /^[0-9a-z]{1,32}$/.test(a.id)).map((a) => newAccount({
             id: a.id, ns: typeof a.ns === 'string' ? a.ns : a.id,
-            pubkey: typeof a.pubkey === 'string' ? a.pubkey : '', method: typeof a.method === 'string' ? a.method : '',
+            pubkey: typeof a.pubkey === 'string' ? a.pubkey : '', method: a.method === 'anonymous' ? 'ephemeral' : (typeof a.method === 'string' ? a.method : ''),
             nym: ownNym(a.nym, a.pubkey), avatar: typeof a.avatar === 'string' && a.avatar.length <= AVATAR_MAX ? a.avatar : '',
             addedAt: Number(a.addedAt) || 0, notifyInactive: a.notifyInactive === true, unread: Math.max(0, Number(a.unread) || 0),
             returnTo: typeof a.returnTo === 'string' ? a.returnTo : null
@@ -202,7 +199,7 @@
             case 'notify': {
                 const target = index.accounts.find((a) => a.id === op.id);
                 if (!target) return refuse(index, 'unknown');
-                if (op.on && (target.method === 'anonymous' || !target.pubkey)) return refuse(index, 'unsupported');
+                if (op.on && !target.pubkey) return refuse(index, 'unsupported');
                 const accounts = index.accounts.map((a) => (a.id === op.id ? Object.assign({}, a, { notifyInactive: !!op.on }) : a));
                 return { ok: true, effects: [], index: { v: 1, active: index.active, accounts, journal: null } };
             }

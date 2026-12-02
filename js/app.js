@@ -2756,109 +2756,6 @@ function onAutoEphemeralChange(el) {
 }
 window.onAutoEphemeralChange = onAutoEphemeralChange;
 
-const KEYPAIR_MODE_CONFIRM = {
-    persistent: {
-        title: 'Keep this identity?',
-        body: "Nymchat will save this identity's private key (nsec) on this device, so the same nym comes back every time you open Nymchat here.",
-        ok: 'Keep identity',
-        danger: false,
-    },
-    random: {
-        title: 'New identity every session?',
-        body: "Nymchat deletes this identity's private key (nsec) from this device. The next time you reload or reopen Nymchat you get a new random identity, and this one, with its PMs and group chats, can't be recovered unless you back up its nsec first. Settings also stop syncing across devices.",
-        ok: 'Delete key',
-        danger: true,
-    },
-    hardcore: {
-        title: 'New keypair for every message?',
-        body: "Nymchat deletes this identity's private key (nsec) from this device and switches to a new identity after every message you send. PMs and group chats won't work reliably, settings stop syncing across devices, and this identity can't be recovered unless you back up its nsec first.",
-        ok: 'Delete key',
-        danger: true,
-    },
-};
-
-const KEYPAIR_MODE_SWITCH = {
-    random: {
-        title: 'New identity every session?',
-        body: "Nymchat keeps this identity until you reload or reopen it, then starts a new random identity each session. Settings still don't sync across devices.",
-        ok: 'Change mode',
-        danger: false,
-    },
-    hardcore: {
-        title: 'New keypair for every message?',
-        body: "Nymchat switches to a new identity after every message you send instead of once per session. PMs and group chats won't work reliably, and settings still don't sync across devices.",
-        ok: 'Change mode',
-        danger: false,
-    },
-};
-
-function keypairModeConfirm(prev, next) {
-    const rotating = (m) => m === 'random' || m === 'hardcore';
-    if (rotating(prev) && rotating(next)) return KEYPAIR_MODE_SWITCH[next];
-    return KEYPAIR_MODE_CONFIRM[next] || null;
-}
-
-function applyKeypairMode(mode) {
-    const addedBefore = typeof nym._addedRelaysInUse === 'function' ? nym._addedRelaysInUse() : null;
-    localStorage.setItem('nym_keypair_mode', mode);
-    if (mode === 'random' || mode === 'hardcore') {
-        localStorage.setItem('nym_random_keypair_per_session', 'true');
-        nymSecretRemove('nym_session_nsec');
-    } else {
-        localStorage.removeItem('nym_random_keypair_per_session');
-        if (nym.privkey && !nymSecretGet('nym_session_nsec')) {
-            try {
-                nymSecretSet('nym_session_nsec', window.NostrTools.nip19.nsecEncode(nym.privkey));
-            } catch (_) { }
-        }
-        if (nym.nym && !(typeof nym.isReservedNick === 'function' && nym.isReservedNick(nym.nym))) {
-            try { localStorage.setItem('nym_auto_ephemeral_nick', nym.nym); } catch (_) { }
-        }
-        if (typeof nym._throwawayNeedles === 'function') nym._throwawayNeedles();
-    }
-    if (addedBefore) nym._addedRelayUseChanged(addedBefore);
-}
-
-async function onRandomKeypairChange(el) {
-    if (!el || typeof nym === 'undefined' || !nym || isNostrLoggedIn()) return;
-    const prev = el.dataset.prevValue || localStorage.getItem('nym_keypair_mode') || 'persistent';
-    const mode = el.value;
-    const warn = document.getElementById('hardcoreKeypairWarning');
-    const showWarning = (m) => { if (warn) warn.style.display = m === 'hardcore' ? 'block' : 'none'; };
-    if (el.dataset.asking === '1') return;
-    const c = keypairModeConfirm(prev, mode);
-    if (!c || mode === prev) { el.value = prev; showWarning(prev); return; }
-    const ui = (t) => (typeof nym.uiText === 'function' ? nym.uiText(t) : t);
-    el.dataset.asking = '1';
-    let ok = false;
-    try {
-        ok = await window.showAppConfirm(ui(c.body), { title: ui(c.title), okLabel: ui(c.ok), danger: c.danger });
-    } catch (_) { ok = false; }
-    delete el.dataset.asking;
-    if (!ok) {
-        el.value = prev;
-        showWarning(prev);
-        return;
-    }
-    applyKeypairMode(mode);
-    el.dataset.prevValue = mode;
-    showWarning(mode);
-    syncReadReceiptsControl();
-}
-window.onRandomKeypairChange = onRandomKeypairChange;
-
-function syncReadReceiptsControl() {
-    const sel = document.getElementById('readReceiptsSelect');
-    if (!sel || typeof nym === 'undefined' || !nym) return;
-    const off = typeof nym._receiptsOff === 'function' && nym._receiptsOff();
-    const scope = nym.settings && nym.settings.readReceiptsScope;
-    sel.disabled = off;
-    sel.value = off ? 'disabled' : (['disabled', 'pms', 'groups', 'pms-groups', 'everywhere'].includes(scope) ? scope : 'everywhere');
-    const hint = document.getElementById('readReceiptsHardcoreHint');
-    if (hint) hint.classList.toggle('nm-hidden', !off);
-}
-window.syncReadReceiptsControl = syncReadReceiptsControl;
-
 function onTransparencyChange(value) {
     const enabled = value === 'true' || value === true;
     nym.settings.transparencyEnabled = enabled;
@@ -3363,7 +3260,7 @@ async function changeNick() {
             nym.lightningAddress = newLn || null;
             nym._lnStore(newLn, true);
             nym.updateLightningAddressDisplay();
-            if (!nym._settingsSyncLocal()) nym.notePrefChanged('lightningAddress');
+            nym.notePrefChanged('lightningAddress');
             profileDirty = true;
         }
     }
@@ -4032,30 +3929,6 @@ async function showSettings() {
         autoEphemeralSelect.value = autoEphemeral ? 'true' : 'false';
     }
 
-    const randomKeypairSelect = document.getElementById('randomKeypairSelect');
-    if (randomKeypairSelect) {
-        if (isNostrLoggedIn()) {
-            // Keypair rotation would conflict with a logged-in identity.
-            randomKeypairSelect.value = 'persistent';
-            randomKeypairSelect.disabled = true;
-            randomKeypairSelect.title = 'Not available while logged in with a Nostr identity';
-        } else {
-            randomKeypairSelect.disabled = false;
-            randomKeypairSelect.title = '';
-            const keypairMode = localStorage.getItem('nym_keypair_mode');
-            if (keypairMode) {
-                randomKeypairSelect.value = keypairMode;
-            } else {
-                // Migrate legacy boolean setting.
-                const randomKeypair = localStorage.getItem('nym_random_keypair_per_session') === 'true';
-                randomKeypairSelect.value = randomKeypair ? 'random' : 'persistent';
-            }
-        }
-        randomKeypairSelect.dataset.prevValue = randomKeypairSelect.value;
-        const hardcoreWarning = document.getElementById('hardcoreKeypairWarning');
-        if (hardcoreWarning) hardcoreWarning.style.display = randomKeypairSelect.value === 'hardcore' ? 'block' : 'none';
-    }
-
     const translateLangSelect = document.getElementById('translateLanguageSelect');
     if (translateLangSelect) {
         translateLangSelect.value = nym.settings.translateLanguage || '';
@@ -4404,7 +4277,6 @@ async function showSettings() {
     if (readReceiptsSel) {
         const scope = nym.settings.readReceiptsScope;
         readReceiptsSel.value = VALID_INDICATOR_SCOPES.includes(scope) ? scope : 'everywhere';
-        syncReadReceiptsControl();
     }
 
     const typingIndicatorsSel = document.getElementById('typingIndicatorsSelect');
@@ -5107,6 +4979,21 @@ async function sendAboutContact() {
     }
 }
 
+let legacyKeypairRotating = null;
+
+function takeLegacyKeypairMode() {
+    if (legacyKeypairRotating !== null) return legacyKeypairRotating;
+    let rotating = false;
+    try {
+        const mode = localStorage.getItem('nym_keypair_mode');
+        rotating = mode === 'random' || mode === 'hardcore' || (!mode && localStorage.getItem('nym_random_keypair_per_session') === 'true');
+        localStorage.removeItem('nym_keypair_mode');
+        localStorage.removeItem('nym_random_keypair_per_session');
+    } catch (_) { }
+    legacyKeypairRotating = rotating;
+    return rotating;
+}
+
 async function checkSavedConnection() {
     localStorage.removeItem('nym_connection_mode');
     localStorage.removeItem('nym_nsec');
@@ -5219,7 +5106,7 @@ async function checkSavedConnection() {
             setupModal.classList.remove('active');
 
             let isDeveloperLogin = false;
-            const randomKeypairPerSession = localStorage.getItem('nym_random_keypair_per_session') === 'true';
+            const wasRotating = takeLegacyKeypairMode();
 
             const storedNick = localStorage.getItem('nym_auto_ephemeral_nick');
             const savedNick = storedNick ? window.NymSuffix.cap(storedNick) : storedNick;
@@ -5242,25 +5129,26 @@ async function checkSavedConnection() {
                     nym.nym = nym.generateRandomNym();
                     nym.connectionMode = 'ephemeral';
                 }
-            } else if (!randomKeypairPerSession) {
-                const savedNsec = nymSecretGet('nym_session_nsec');
+            } else {
+                const savedNsec = wasRotating ? null : nymSecretGet('nym_session_nsec');
+                const keptNick = wasRotating ? null : savedNick;
                 if (savedNsec) {
                     try {
                         const secretKey = nym.decodeNsec(savedNsec);
                         const pubkey = window.NostrTools.getPublicKey(secretKey);
                         nym.privkey = secretKey;
                         nym.pubkey = pubkey;
-                        nym.nym = savedNick || nym.generateRandomNym();
+                        nym.nym = keptNick || nym.generateRandomNym();
                         nym.connectionMode = 'ephemeral';
                     } catch (e) {
                         nymSecretRemove('nym_session_nsec');
                         await nym.generateKeypair();
-                        nym.nym = savedNick || nym.generateRandomNym();
+                        nym.nym = keptNick || nym.generateRandomNym();
                         nym.connectionMode = 'ephemeral';
                     }
                 } else {
                     await nym.generateKeypair();
-                    nym.nym = savedNick || nym.generateRandomNym();
+                    nym.nym = keptNick || nym.generateRandomNym();
                     nym.connectionMode = 'ephemeral';
                     if (typeof nym.pqRootPresetNew === 'function') nym.pqRootPresetNew();
                     try {
@@ -5271,11 +5159,6 @@ async function checkSavedConnection() {
                 if (nym.nym && storedNick !== nym.nym) {
                     try { localStorage.setItem('nym_auto_ephemeral_nick', nym.nym); } catch (e) { }
                 }
-            } else {
-                // Random/hardcore keypair modes rotate the nick too.
-                await nym.generateKeypair();
-                nym.nym = nym.generateRandomNym();
-                nym.connectionMode = 'ephemeral';
             }
             document.getElementById('currentNym').innerHTML = nym.formatNymWithPubkey(nym.nym, nym.pubkey);
             nym.updateSidebarAvatar();
@@ -5297,7 +5180,7 @@ async function checkSavedConnection() {
 
             if (isDeveloperLogin) {
                 await nym.loadLightningAddress();
-            } else if (nym._settingsSyncLocal()) {
+            } else if (wasRotating) {
                 nym._lnDropStored();
                 nym._dropThrowawayLeftovers();
             } else {
@@ -5418,7 +5301,7 @@ async function initializeNym() {
         }
 
         localStorage.setItem('nym_auto_ephemeral', 'true');
-        if (!nymInput && !nostrPubkey && !isDeveloperLogin && nym.nym && localStorage.getItem('nym_random_keypair_per_session') !== 'true') {
+        if (!nymInput && !nostrPubkey && !isDeveloperLogin && nym.nym) {
             try { localStorage.setItem('nym_auto_ephemeral_nick', nym.nym); } catch (e) { }
         }
         if (nymInput) {
@@ -5481,7 +5364,7 @@ async function initializeNym() {
 
         if (isDeveloperLogin) {
             await nym.loadLightningAddress();
-        } else if (!nostrLoginActive && nym._settingsSyncLocal()) {
+        } else if (!nostrLoginActive && takeLegacyKeypairMode()) {
             nym._lnDropStored();
             nym._dropThrowawayLeftovers();
         } else if (!nostrLoginActive) {
@@ -7800,7 +7683,6 @@ async function signOut() {
     localStorage.removeItem('nym_auto_ephemeral_channel');
     localStorage.removeItem('nym_last_view');
     nymSecretRemove('nym_session_nsec');
-    localStorage.removeItem('nym_random_keypair_per_session');
     nymSecretRemove('nym_dev_nsec');
     localStorage.removeItem('nym_color_mode');
     localStorage.removeItem('nym_purchases_cache');
@@ -8981,16 +8863,12 @@ function rsPaintAddStatus() {
     if (!status) return;
     const msg = status.querySelector('.relay-stats-add-msg');
     const actions = status.querySelector('.relay-stats-add-actions');
-    const off = typeof nym !== 'undefined' && typeof nym._addedRelaysOff === 'function' && nym._addedRelaysOff();
-    const atCap = off || (typeof nym !== 'undefined' && typeof nym.addedRelayList === 'function' && typeof nym.addedRelayCap === 'function'
-        && nym.addedRelayList().length >= nym.addedRelayCap());
+    const atCap = typeof nym !== 'undefined' && typeof nym.addedRelayList === 'function' && typeof nym.addedRelayCap === 'function'
+        && nym.addedRelayList().length >= nym.addedRelayCap();
     let text = _rsAdd.text;
     let tone = _rsAdd.tone;
     const capped = atCap && _rsAdd.mode !== 'checking';
-    if (off) {
-        text = rsAddMsg('keypair', rsAddVars(''));
-        tone = 'warn';
-    } else if (capped) {
+    if (capped) {
         const capText = rsAddMsg('cap', rsAddVars(''));
         text = _rsAdd.mode === 'added' || _rsAdd.mode === 'restored' ? text + ' ' + capText : capText;
         tone = 'warn';
@@ -8998,7 +8876,7 @@ function rsPaintAddStatus() {
     if (msg.textContent !== text) msg.textContent = text;
     status.dataset.tone = tone || '';
     status.hidden = !text;
-    const sig = off ? 'keypair' : (capped ? 'cap' : _rsAdd.mode + '|' + _rsAdd.url);
+    const sig = capped ? 'cap' : _rsAdd.mode + '|' + _rsAdd.url;
     if (actions.dataset.sig !== sig) {
         actions.dataset.sig = sig;
         actions.textContent = '';

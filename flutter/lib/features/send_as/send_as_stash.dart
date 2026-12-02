@@ -97,12 +97,6 @@ class SendAsStash {
     }
   }
 
-  String get keypairMode {
-    final m = _read('nym_keypair_mode') ?? '';
-    if (m.isNotEmpty) return m;
-    return _read('nym_random_keypair_per_session') == 'true' ? 'random' : '';
-  }
-
   bool get vaultOn {
     final v = _read('nym_vault_enabled');
     return v == 'true' || v == '1';
@@ -196,7 +190,6 @@ class SendAsStash {
         pubkey: entry.pubkey,
         method: entry.method,
         nym: stripPubkeySuffix(nym),
-        keypairMode: keypairMode,
         signer: sendAsSignerState(
           method: entry.method,
           secret: secret,

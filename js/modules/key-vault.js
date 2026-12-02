@@ -466,7 +466,7 @@ Object.assign(NYM.prototype, {
     try { if (typeof this.acctForget === 'function' && await this.acctForget()) return; } catch (e) {}
     for (const name of [
       'nym_nostr_login_method', 'nym_nostr_login_pubkey', 'nym_nostr_login_npub',
-      'nym_random_keypair_per_session', 'nym_auto_ephemeral', 'nym_auto_ephemeral_nick',
+      'nym_auto_ephemeral', 'nym_auto_ephemeral_nick',
       'nym_auto_ephemeral_channel', 'nym_last_view', 'nym_purchases_cache', 'nym_active_style', 'nym_active_flair',
       'nym_bio', 'nym_lightning_address_global', 'nym_avatar_url', 'nym_banner_url'
     ]) { try { localStorage.removeItem(name); } catch (e) {} }

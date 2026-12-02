@@ -65,7 +65,6 @@
         offlineBlocked: "Send later needs the internet. You're offline.",
         signerBlocked: 'Send later in PMs and groups needs your key on this device.',
         serverBlocked: "Send later isn't available without the Nymchat server.",
-        hardcoreBlocked: "Send later isn't available in hardcore mode. Every message uses a new key, so a held message could not be changed or cancelled.",
         past: 'Pick a time in the future.',
         soon: 'Pick a time at least a minute from now.',
         far: 'You can schedule up to 30 days ahead.',
@@ -955,7 +954,6 @@
     function scheduleBlockReason(ctx) {
         const c = ctx || {};
         if (c.meshOnly) return STRINGS.meshBlocked;
-        if (c.hardcore) return STRINGS.hardcoreBlocked;
         if (!c.server) return STRINGS.serverBlocked;
         if (!c.online) return STRINGS.offlineBlocked;
         if ((c.kind === 'dm' || c.kind === 'group') && !c.localKey) return STRINGS.signerBlocked;

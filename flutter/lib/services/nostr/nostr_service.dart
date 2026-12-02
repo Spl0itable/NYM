@@ -401,10 +401,10 @@ class NostrService {
         apiClient: apiClient,
       );
 
-  /// Mutable so hardcore mode can swap the key in place; publishes read it at call time.
+  /// The signing identity; publishes read it at call time.
   Identity identity;
 
-  /// Active signer (local, NIP-46 or null) that every publish and wrap path routes through; mutable for rotation.
+  /// Active signer (local, NIP-46 or null) that every publish and wrap path routes through.
   EventSigner? signer;
 
   /// Attestation badge for outgoing channel messages; null until enrolled, and messages still send without it.
@@ -422,15 +422,6 @@ class NostrService {
   void setAttestBadge(String? badge, String pubkey) {
     _attestBadge = badge;
     _attestBadgeKey = badge == null || pubkey.isEmpty ? null : pubkey;
-  }
-
-  /// Swaps the signing identity in place for hardcore mode without reconnecting or re-subscribing, as the PWA does.
-  void rotateIdentity(Identity newIdentity, EventSigner? newSigner) {
-    _candidateGen++;
-    identity = newIdentity;
-    signer = newSigner;
-    _attestBadge = null;
-    _attestBadgeKey = null;
   }
 
   /// The active transport, swapped to direct if the proxy is unreachable and back on recovery.
@@ -546,32 +537,7 @@ class NostrService {
   /// The current pool after any swap.
   PoolTransport get pool => _quietHeld ? _QuietPool(_pool) : _pool;
 
-  late final DmOutbox _dmOutbox = DmOutbox(send: _sendDm, drop: dropsQueued);
-
-  bool Function()? receiptsOff;
-
-  static final LinkedHashSet<String> _receiptWrapIds = LinkedHashSet<String>();
-
-  static void noteReceiptWrap(String id) {
-    _receiptWrapIds.remove(id);
-    _receiptWrapIds.add(id);
-    while (_receiptWrapIds.length > 4000) {
-      _receiptWrapIds.remove(_receiptWrapIds.first);
-    }
-  }
-
-  static bool isReceiptWrap(String id) => _receiptWrapIds.contains(id);
-
-  @visibleForTesting
-  static int get receiptWrapCountForTest => _receiptWrapIds.length;
-
-  @visibleForTesting
-  static void forgetReceiptWrapsForTest() => _receiptWrapIds.clear();
-
-  bool dropsQueued(NostrEvent event) =>
-      (event.kind == EventKind.channelReceipt ||
-          _receiptWrapIds.contains(event.id)) &&
-      (receiptsOff?.call() ?? false);
+  late final DmOutbox _dmOutbox = DmOutbox(send: _sendDm);
 
   Future<int> _sendDm(NostrEvent e) async {
     final via = pool;
@@ -640,9 +606,7 @@ class NostrService {
   }
 
   void _wireOutbox(PoolTransport p) {
-    if (p is RelayPool) p.heldDrops = dropsQueued;
     if (p is RelayPoolProxy) {
-      p.heldDrops = dropsQueued;
       p.onPublishCharge = _dmOutbox.charge;
       p.onPublishRateLimited = (id) => _dmOutbox.refused(id);
       p.onPublishAccepted = _dmAccepted;
@@ -2699,7 +2663,6 @@ class NostrService {
     int? tier,
     String? queuedKey,
     EventSigner? signerOverride,
-    bool receipt = false,
   }) async {
     final wrap = await _buildWrap(rumor, recipientPubkey,
         expiration: expiration,
@@ -2709,7 +2672,6 @@ class NostrService {
         signerOverride: signerOverride);
     if (wrap == null) return null;
     if (queuedKey != null) QueuedSends.instance.register(wrap.id, queuedKey);
-    if (receipt) noteReceiptWrap(wrap.id);
     // Gift wraps publish via DM_EVENT so the proxy prioritizes default relays.
     publishDmQueued(wrap, tier: tier ?? rumorTier(rumor, 1));
     return wrap;
@@ -2914,8 +2876,7 @@ class NostrService {
     final wrap = await _wrapAndPublish(rumor, encryptToPubkey ?? recipientPubkey,
         recipientKemPublicKey: pq.kem,
         layered: pq.layered,
-        signerOverride: signerOverride,
-        receipt: true);
+        signerOverride: signerOverride);
     return wrap != null;
   }
 
