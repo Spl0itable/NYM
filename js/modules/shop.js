@@ -181,7 +181,7 @@ Object.assign(NYM.prototype, {
             }
             return this.botAnonRequest(action, extra, opts);
         }
-        const as = (opts && opts.as) || null;
+        const as = (opts && opts.as) || (typeof this._botRunAsFor === 'function' ? this._botRunAsFor(extra) : null);
         if (this.pubkey && !as) {
             try {
                 await this._ensureApiSocket();
@@ -2072,6 +2072,7 @@ ${bundleCodes || (code ? `
             delete transferSettings.notificationLastReadTime;
             delete transferSettings.userJoinedChannels;
             delete transferSettings.pinnedChannels;
+            delete transferSettings.keypairMode;
 
             const settingsPayload = {
                 fromPubkey: this.pubkey,

@@ -3,7 +3,16 @@
 
     Object.assign(NYM.prototype, {
         _awaySyncAllowed() {
-            return !!this.pubkey;
+            if (!this.pubkey) return false;
+            if (this.connectionMode === 'ephemeral') {
+                let mode = 'random';
+                try {
+                    mode = localStorage.getItem('nym_keypair_mode')
+                        || (localStorage.getItem('nym_random_keypair_per_session') === 'true' ? 'random' : 'persistent');
+                } catch (_) { mode = 'random'; }
+                if (mode === 'random' || mode === 'hardcore') return false;
+            }
+            return true;
         },
 
         _awayEnsureRestored() {

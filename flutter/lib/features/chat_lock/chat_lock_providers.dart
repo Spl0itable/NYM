@@ -80,6 +80,7 @@ final chatLockProvider = Provider<ChatLockService>((ref) {
       selfPubkey: () => ref.read(appStateProvider).selfPubkey,
       online: () => ref.read(appStateProvider).connectedRelays > 0,
       hydrated: () => ref.read(nostrControllerProvider).savesHydrated,
+      syncAllowed: () => ref.read(nostrControllerProvider).savedSyncAllowed,
       publishLocked: (p) =>
           ref.read(nostrControllerProvider).publishLockedChats(p),
       vaultMethod: () {

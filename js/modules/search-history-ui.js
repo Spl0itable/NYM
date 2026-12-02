@@ -12,22 +12,40 @@
             return s;
         },
 
+        _shLocal() {
+            return typeof this.savedMode === 'function' && this.savedMode() === 'local';
+        },
+
         _shVaultOn() {
             return typeof this.vaultEnabled === 'function' && this.vaultEnabled();
         },
 
+        _shMode() {
+            const local = this._shLocal();
+            if (this._shWasLocal !== undefined && this._shWasLocal !== local) {
+                this._shGen = (this._shGen || 0) + 1;
+                this._shSaveSeq = (this._shSaveSeq || 0) + 1;
+                this._shMem = null;
+                this._shCache = null;
+            }
+            this._shWasLocal = local;
+            return local;
+        },
+
         _shReady() {
+            if (this._shMode()) return true;
             return !!(this.pubkey && this._shCache && this._shCache.pk === this.pubkey && this._shCache.loaded);
         },
 
         _shItems() {
             if (!H()) return [];
+            if (this._shMode()) return this._shMem || (this._shMem = []);
             if (this._shCache && this._shCache.pk === this.pubkey) return this._shCache.items;
             return [];
         },
 
         _shFresh() {
-            if (!H() || this._shVaultOn() || !this.pubkey) return;
+            if (!H() || this._shMode() || this._shVaultOn() || !this.pubkey) return;
             let raw = null;
             try { raw = localStorage.getItem(H().KEYS.state + this.pubkey); } catch (_) { return; }
             if (raw && String(raw).startsWith('enc:v1:')) return;
@@ -37,6 +55,10 @@
 
         async _shLoad() {
             if (!H()) return false;
+            if (this._shMode()) {
+                if (!this._shMem) this._shMem = [];
+                return true;
+            }
             const pk = this.pubkey;
             if (!pk) return false;
             if (this._shReady()) return true;
@@ -60,6 +82,7 @@
         },
 
         _shPersist(items) {
+            if (this._shMode()) { this._shMem = items; return; }
             const pk = this.pubkey;
             if (!pk) return;
             this._shCache = { pk, items, loaded: true };
@@ -120,6 +143,7 @@
 
         _shClear() {
             if (!H()) return false;
+            if (this._shMode()) { this._shMem = []; return true; }
             const pk = this.pubkey;
             if (!pk) return false;
             this._shSaveSeq = (this._shSaveSeq || 0) + 1;
@@ -136,6 +160,7 @@
             this._shGen = (this._shGen || 0) + 1;
             if (off || !pk || lsGet(K.state + pk) === null) {
                 this._shSaveSeq = (this._shSaveSeq || 0) + 1;
+                this._shMem = [];
                 this._shCache = pk ? { pk, items: [], loaded: true } : null;
             } else {
                 this._shCache = null;

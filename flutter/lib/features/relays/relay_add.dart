@@ -83,6 +83,8 @@ class RelayAdd {
         '{relay} is unblocked and back in use as one of your added relays.',
     'restoredCap':
         '{relay} is unblocked and back with your added relays, but not in use yet.',
+    'keypair':
+        "Relays you add aren't used while Keypair Mode makes a new keypair each session or message: the same relays on every key would link them.",
   };
 
   static final RegExp _rxScheme = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*):\/\/');
@@ -280,7 +282,9 @@ class RelayAdd {
     required Iterable<String> defaults,
     Iterable<String> added = const [],
     Iterable<String> blocked = const [],
+    bool keypair = false,
   }) {
+    if (keypair) return const RelayAddCheck('keypair');
     final n = normalize(input);
     if (!n.ok) return RelayAddCheck(n.reason!, host: n.host);
     final url = n.url!;

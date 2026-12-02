@@ -1129,6 +1129,10 @@
             } catch (_) { }
         },
 
+        _pinSyncAllowed() {
+            return typeof this.savedMode !== 'function' || this.savedMode() === 'sync';
+        },
+
         pinnedChatKeys() {
             return N().pinList(this._pinState());
         },
@@ -1225,7 +1229,7 @@
         _pinCommit(state) {
             this._pinPersist(state);
             this._pinRev = (this._pinRev || 0) + 1;
-            this._pinSetPending(true);
+            this._pinSetPending(this._pinSyncAllowed());
             this._pinApply(true);
             this._pinSync();
         },
@@ -1254,7 +1258,7 @@
             if (next !== state) {
                 this._pinPersist(next);
                 this._pinRev = (this._pinRev || 0) + 1;
-                this._pinSetPending(true);
+                this._pinSetPending(this._pinSyncAllowed());
                 setTimeout(() => this._pinSync(), 0);
             }
             this._pinApply(false);
@@ -1520,6 +1524,7 @@
         },
 
         async _pinSync() {
+            if (!this._pinSyncAllowed()) return 'local';
             if (!this._pinPending()) return 'synced';
             const online = typeof this._ctOnline === 'function' ? this._ctOnline() : !!this.connected;
             if (!this.pubkey || !online || !this._settingsHydrated || this._acctGoing) return 'pending';
@@ -1561,7 +1566,7 @@
             const remoteNorm = N().mergePins(remote, null, Date.now());
             this._pinPersist(merged);
             this._pinRev = (this._pinRev || 0) + 1;
-            if (JSON.stringify(merged) !== JSON.stringify(remoteNorm)) {
+            if (JSON.stringify(merged) !== JSON.stringify(remoteNorm) && this._pinSyncAllowed()) {
                 this._pinSetPending(true);
                 setTimeout(() => { this._pinSync(); }, 0);
             }
@@ -1651,6 +1656,7 @@
             const online = !!this.connected && !(typeof navigator !== 'undefined' && navigator.onLine === false);
             const reason = N().scheduleBlockReason({
                 meshOnly: this._slMeshOnly(k),
+                hardcore: typeof this._hardcoreRotating === 'function' && !!this._hardcoreRotating(),
                 server: !!(typeof this._getApiHost === 'function' && this._getApiHost()) && !!this.pubkey,
                 online,
                 kind,

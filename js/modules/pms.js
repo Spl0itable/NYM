@@ -575,7 +575,7 @@ Object.assign(NYM.prototype, {
 
     async sendNIP17PM(content, recipientPubkey, options = {}) {
         const claim = options.claim || null;
-        const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+        const me = (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
         const nowMs = Date.now();
         const now = Math.floor(nowMs / 1000);
 
@@ -676,7 +676,7 @@ Object.assign(NYM.prototype, {
                     this._depositPMEvent(w);
                     return w;
                 }, async (part) => {
-                    const selfKemPk = this.pqSelfKeyFor();
+                    const selfKemPk = claim && claim.sk ? null : this.pqSelfKeyFor();
                     const w = await this.wrapAsSenderAsync(me, part, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs, supportWrapTags);
                     this.sendDMToRelays(['EVENT', w]);
                     retryWraps.push(['EVENT', w]);
@@ -701,7 +701,7 @@ Object.assign(NYM.prototype, {
             }
 
             if (recipientPubkey !== me.pubkey) {
-                const selfKemPk = this.pqSelfKeyFor();
+                const selfKemPk = claim && claim.sk ? null : this.pqSelfKeyFor();
                 const selfCopy = async () => {
                     const selfWrapped = await this.wrapAsSenderAsync(me, rumor, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs, supportWrapTags);
                     this.sendDMToRelays(['EVENT', selfWrapped]);
@@ -2709,6 +2709,7 @@ Object.assign(NYM.prototype, {
             const anonSent = !!(wrapped && this._anonLaneIds && this._anonLaneIds.has(wrapped));
             if (!anonSent && !options.anonLane && !(this.isVerifiedBot(recipientPubkey) && this.botAnonEnabled && this.botAnonEnabled())) this.recordOwnActivity('send', options.claim);
             if (this.isVerifiedBot(recipientPubkey)) {
+                if (typeof wrapped === 'string') this._botRunAsSet(wrapped, options.claim);
                 this._handleBotPM(content, typeof wrapped === 'string' ? wrapped : null, undefined, undefined, options.anonLane ? true : undefined);
             }
             return !!wrapped;
@@ -2721,7 +2722,7 @@ Object.assign(NYM.prototype, {
                 return false;
             }
             const failedId = 'failed-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-            const failedBy = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+            const failedBy = (typeof this._claimSender === 'function' ? this._claimSender(options.claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
             const _nowFail = Math.floor(Date.now() / 1000);
             const failedMsg = {
                 id: failedId,
@@ -2760,6 +2761,19 @@ Object.assign(NYM.prototype, {
         for (const k of Object.keys(body || {}).filter((k) => k !== 'auth').sort()) canonical[k] = body[k];
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(canonical)));
         return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    },
+
+    _botRunAsSet(id, claim) {
+        if (!id || !claim || !claim.sk) return;
+        if (!(this._botRunAs instanceof Map)) this._botRunAs = new Map();
+        this._botRunAs.set(String(id).toLowerCase(), claim);
+        while (this._botRunAs.size > 64) this._botRunAs.delete(this._botRunAs.keys().next().value);
+    },
+
+    _botRunAsFor(extra) {
+        if (!(this._botRunAs instanceof Map) || !extra) return null;
+        const id = extra.eventId || extra.replyTo;
+        return id ? this._botRunAs.get(String(id).toLowerCase()) || null : null;
     },
 
     async _signBotAuth(action, endpoint, payloadHash, as) {
@@ -2803,7 +2817,7 @@ Object.assign(NYM.prototype, {
         try {
             const apiHost = this._getApiHost();
             if (!apiHost) return;
-            await this._botMoneyRequest('clear-history', {}, lane ? { anon: true } : undefined);
+            await this._botMoneyRequest('clear-history', {}, lane ? { anon: true } : this._botClaimOpts(claim));
         } catch { /* best effort */ }
     },
 
@@ -3022,6 +3036,10 @@ Object.assign(NYM.prototype, {
         if (!anonOnly && this._pmArchiveAllowed() && ownIds.size) await send(ownIds, false);
     },
 
+    _botClaimOpts(claim) {
+        return claim && claim.sk ? { as: claim } : undefined;
+    },
+
     _clearBotPMHistory(claim, lane) {
         const pubkey = this.verifiedBot && this.verifiedBot.pubkey;
         if (!pubkey) return;
@@ -3097,7 +3115,7 @@ Object.assign(NYM.prototype, {
         try {
             const apiHost = this._getApiHost();
             if (!apiHost) return;
-            const { status, data } = await this._botMoneyRequest('transfer-credits', { targetPubkey }, anonRun ? { anon: true } : undefined);
+            const { status, data } = await this._botMoneyRequest('transfer-credits', { targetPubkey }, anonRun ? { anon: true } : this._botClaimOpts(claim));
             if (status >= 400 || !data || data.error) {
                 this.displaySystemMessage(this.uiText('Transfer failed: {error}', { error: (data && data.error) || this.uiText('request failed') }));
                 return;
@@ -3989,6 +4007,7 @@ Object.assign(NYM.prototype, {
         if (cmdAlias) reqExtra.cmdAlias = cmdAlias;
         if (proModel) reqExtra.proModel = proModel.key;
         const own = this._botOwnMessageForWrap(wrapId);
+        if (own && own.nymMessageId) this._botRunAsSet(own.nymMessageId, this._botRunAsFor({ eventId: wrapId }));
         const run = this._botRunStart({
             id: (own && own.nymMessageId) || wrapId,
             eventId: wrapId,
@@ -4035,7 +4054,7 @@ Object.assign(NYM.prototype, {
             }
             const anonLane = !!lane || (typeof this.botAnonReady === 'function' && this.botAnonReady());
             const key = this._botChipKey(anonLane);
-            const { status, data } = await this._botMoneyRequest('balance', {}, lane ? { anon: true } : undefined);
+            const { status, data } = await this._botMoneyRequest('balance', {}, lane ? { anon: true } : this._botClaimOpts(claim));
             if (status >= 400 || !data || data.error) {
                 if (display) this.displaySystemMessage(this.uiText('Nymbot: {error}', { error: (data && data.error) || this.uiText('could not check balance') }));
                 return null;
@@ -4753,7 +4772,8 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
                 return false;
             }
 
-            const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+            if (claim && claim.sk && !this._claimHolds(claim)) return false;
+            const me = (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
             const now = Math.floor(Date.now() / 1000);
             const nymMessageId = this._generateSharedEventId();
 

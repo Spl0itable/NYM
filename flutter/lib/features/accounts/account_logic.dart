@@ -215,6 +215,7 @@ class AccountLogic {
     'extension',
     'nip46',
     'ephemeral',
+    'anonymous',
   ];
   static const String cacheDb = 'nym-cache';
   static const String mapDb = 'nym-map';
@@ -374,7 +375,11 @@ class AccountLogic {
   static String methodFromStorage(String? Function(String) get) {
     final m = get('nym_nostr_login_method');
     if (m == 'nsec' || m == 'extension' || m == 'nip46') return m!;
-    if (get('nym_auto_ephemeral') == 'true') return 'ephemeral';
+    if (get('nym_auto_ephemeral') == 'true') {
+      return get('nym_random_keypair_per_session') == 'true'
+          ? 'anonymous'
+          : 'ephemeral';
+    }
     return '';
   }
 
@@ -393,8 +398,6 @@ class AccountLogic {
   }
 
   static AccountIndex emptyIndex() => const AccountIndex();
-
-  static String _method(String m) => m == 'anonymous' ? 'ephemeral' : m;
 
   static AccountIndex? parseIndex(String? raw) {
     if (raw == null || raw.isEmpty) return null;
@@ -422,7 +425,7 @@ class AccountLogic {
         id: id,
         ns: a['ns'] is String ? a['ns'] as String : id,
         pubkey: str(a['pubkey']),
-        method: _method(str(a['method'])),
+        method: str(a['method']),
         nym: withOwnNymSuffix(str(a['nym']), str(a['pubkey'])),
         avatar: str(a['avatar']),
         addedAt: number(a['addedAt']),
@@ -661,7 +664,7 @@ class AccountLogic {
       case NotifyOp(:final id, :final on):
         final target = index.byId(id);
         if (target == null) return _refuse(index, 'unknown');
-        if (on && target.pubkey.isEmpty) {
+        if (on && (target.method == 'anonymous' || target.pubkey.isEmpty)) {
           return _refuse(index, 'unsupported');
         }
         return AccountPlan(

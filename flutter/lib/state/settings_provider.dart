@@ -208,6 +208,24 @@ class SettingsController extends StateNotifier<Settings> {
     _changed(const ['dateFormat']);
   }
 
+  /// Applies the PWA's session-nsec side effects of a keypair-mode change; registered by the controller.
+  Future<void> Function(String mode)? onKeypairModeChanged;
+
+  /// Keypair-per-session mode: 'persistent' | 'random' | 'hardcore'.
+  void setKeypairMode(String mode) {
+    _kv.setString(StorageKeys.keypairMode, mode);
+    if (mode == 'random' || mode == 'hardcore') {
+      _kv.setBool(StorageKeys.randomKeypairPerSession, true);
+    } else {
+      _kv.remove(StorageKeys.randomKeypairPerSession);
+    }
+    final cb = onKeypairModeChanged;
+    if (cb != null) cb(mode);
+  }
+
+  String get keypairMode =>
+      _kv.getString(StorageKeys.keypairMode) ?? 'persistent';
+
   void setPowDifficulty(int bits) {
     _kv.setInt(StorageKeys.powDifficulty, bits);
     globals.appPowFilterBits = normalizePowDifficulty(bits);

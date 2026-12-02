@@ -58,6 +58,10 @@
             this._clSet(this._clPendingKey(), on ? '1' : null);
         },
 
+        _clSyncAllowed() {
+            return typeof this.savedMode !== 'function' || this.savedMode() === 'sync';
+        },
+
         lockedChatKeys() {
             return L().lockList(this._clState());
         },
@@ -137,7 +141,7 @@
         _clCommit(state) {
             this._clPersist(state);
             this._clRev = (this._clRev || 0) + 1;
-            this._clSetPending(true);
+            this._clSetPending(this._clSyncAllowed());
             this._clApply();
             this._clSync();
         },
@@ -156,6 +160,7 @@
         },
 
         async _clSync() {
+            if (!this._clSyncAllowed()) return 'local';
             if (!this._clPending()) return 'synced';
             const online = typeof this._ctOnline === 'function' ? this._ctOnline() : !!this.connected;
             if (!this.pubkey || !online || !this._settingsHydrated || this._acctGoing) return 'pending';
@@ -197,7 +202,7 @@
             const remoteNorm = C.mergeLocks(remote, null, Date.now());
             this._clPersist(merged);
             this._clRev = (this._clRev || 0) + 1;
-            if (JSON.stringify(merged) !== JSON.stringify(remoteNorm)) {
+            if (JSON.stringify(merged) !== JSON.stringify(remoteNorm) && this._clSyncAllowed()) {
                 this._clSetPending(true);
                 setTimeout(() => { this._clSync(); }, 0);
             }

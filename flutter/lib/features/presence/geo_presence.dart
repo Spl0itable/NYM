@@ -34,6 +34,7 @@ class GeoPresenceSendInput {
     required this.connected,
     required this.meshOnly,
     required this.locked,
+    required this.rotatingKey,
     this.showInCounts = true,
     this.anonymous = false,
     this.sendAs,
@@ -54,6 +55,7 @@ class GeoPresenceSendInput {
         connected: i['connected'] == true,
         meshOnly: i['meshOnly'] == true,
         locked: i['locked'] == true,
+        rotatingKey: i['rotatingKey'] == true,
         showInCounts: i['showInCounts'] == true,
         anonymous: i['anonymous'] == true,
         sendAs: i['sendAs'] is String ? i['sendAs'] as String : null,
@@ -72,6 +74,7 @@ class GeoPresenceSendInput {
   final bool connected;
   final bool meshOnly;
   final bool locked;
+  final bool rotatingKey;
   final bool showInCounts;
   final bool anonymous;
   final String? sendAs;
@@ -92,6 +95,7 @@ class GeoPresenceSendInput {
         connected: connected,
         meshOnly: meshOnly,
         locked: locked,
+        rotatingKey: rotatingKey,
         showInCounts: showInCounts,
         anonymous: anonymous,
         sendAs: sendAs,
@@ -312,6 +316,7 @@ class GeoPresence {
     }
     if (!o.onScreen) return no('not-on-screen');
     if (o.locked) return no('locked');
+    if (o.rotatingKey) return no('rotating-key');
     if (!o.foreground || !o.focused || o.idle) return no('inactive');
     if (!o.presence || o.status != 'online') return no('status');
     if (!o.showInCounts) return no('counts-off');

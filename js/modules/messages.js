@@ -3396,7 +3396,7 @@ Object.assign(NYM.prototype, {
 
     async publishEditedChannelMessage(newContent, originalEventId, claim) {
         try {
-            const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+            const me = (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
             const channelKey = this.currentGeohash || 'nymchat';
             const wire = this.channelWire(channelKey);
 
@@ -3420,7 +3420,8 @@ Object.assign(NYM.prototype, {
                 event = await this._minePow(event, editDifficulty);
             }
 
-            const signedEvent = await this.signEvent(event);
+            if (claim && claim.sk && !this._claimHolds(claim)) throw new Error('identity changed');
+            const signedEvent = await this._signClaimed(event, claim || {});
 
             this.editedMessages.set(`${this.pubkey}:${originalEventId}`, {
                 newContent,
@@ -3454,7 +3455,7 @@ Object.assign(NYM.prototype, {
             if (wire.isGeohash) this.ensureGeoRelayDelivery(signedEvent, channelKey);
 
             if (this.activeCosmetics && this.activeCosmetics.has('cosmetic-redacted')) {
-                const redactAs = claim || { pubkey: me.pubkey, nym: me.nym };
+                const redactAs = claim || { pubkey: me.pubkey, nym: me.nym, sk: null, chain: null };
                 setTimeout(() => { this.publishDeletionEvent(signedEvent.id, wire.kind, redactAs); }, 600000);
             }
 
@@ -3942,6 +3943,10 @@ Object.assign(NYM.prototype, {
                 return;
             }
             content = edited;
+            if (typeof this._hardcoreRotating === 'function' && this._hardcoreRotating()) {
+                this.displaySystemMessage(this.uiText('Editing is off in hardcore mode, since your key changes after every message. Send a new message instead.'));
+                return;
+            }
 
             if (edit.isGroup && edit.groupId) {
                 await this.sendEditedGroupMessage(content, edit.messageId, edit.groupId, edit.nymMessageId);
@@ -4008,11 +4013,13 @@ Object.assign(NYM.prototype, {
             } else {
                 if (this.inPMMode && this.currentGroup) {
                     channelClaim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
+                    this._takeTypingUnderClaim(channelClaim);
                     await this.sendGroupMessage(content, this.currentGroup, { threadRoot, claim: channelClaim });
                 } else if (this.inPMMode && this.currentPM && meshPm) {
                     await this.sendPMOverMesh(content, this.currentPM, meshPm);
                 } else if (this.inPMMode && this.currentPM) {
                     channelClaim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
+                    this._takeTypingUnderClaim(channelClaim);
                     await this.sendPM(content, this.currentPM, { threadRoot, claim: channelClaim, quoteSource });
                 } else if (this.currentGeohash) {
                     channelClaim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
@@ -4039,6 +4046,11 @@ Object.assign(NYM.prototype, {
         this.sendTypingStop(channelClaim);
         this.sendChannelTypingStop(undefined, channelClaim);
         input.focus();
+
+        // Hardcore mode: rotate keypair after every sent message.
+        if (this.connectionMode === 'ephemeral' && localStorage.getItem('nym_keypair_mode') === 'hardcore') {
+            if (!channelClaim || !channelClaim.sk) this._claimChannelKey();
+        }
     },
 
     _clearComposerForSend(input) {

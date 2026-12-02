@@ -2825,9 +2825,10 @@ Object.assign(NYM.prototype, {
     },
 
     async _sendGiftWrapsAsync(members, rumor, expirationTs, groupId = null, opts = {}) {
+        const claimSk = opts.claim && opts.claim.sk ? opts.claim.sk : null;
         if (groupId && typeof this._ensureOwnEphemeralSub === 'function') this._ensureOwnEphemeralSub();
         // Archive-only self copy so group messages also hydrate from D1.
-        if (groupId) this._archiveGroupRumorSelf(rumor, expirationTs);
+        if (groupId && !claimSk) this._archiveGroupRumorSelf(rumor, expirationTs);
 
         const depositToD1 = (!!groupId || opts.deposit === true) && this._isArchivableGroupRumor(rumor);
         const W = (typeof window !== 'undefined' && window.NymWrapOutbox) || null;
@@ -2841,7 +2842,7 @@ Object.assign(NYM.prototype, {
             members = [opts.newMember].concat(members.filter(pk => pk !== opts.newMember));
         }
 
-        const senderSk = this.privkey;
+        const senderSk = claimSk || this.privkey;
         const signer = senderSk ? null : this._signerOps();
         if (!senderSk && !signer) return 0;
         const sharedId = this.getNymMessageId(rumor);
@@ -2865,6 +2866,7 @@ Object.assign(NYM.prototype, {
                 }
                 const tier = tierFor(pubkey);
                 if (opts.queuedDom && typeof this._anyRelayOpen === 'function' && !this._anyRelayOpen()) this._noteQueuedSend(wrapped.id, opts.queuedDom);
+                if (opts.receipt && typeof this._noteReceiptWrap === 'function') this._noteReceiptWrap(wrapped.id);
                 this.sendDMToRelays(['EVENT', wrapped], { tier });
                 if (pubkey !== selfPk) toOthers++;
                 this._recordGiftWrapId(sharedId, wrapped.id);
@@ -2900,7 +2902,8 @@ Object.assign(NYM.prototype, {
         const claim = options.claim || (typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null);
 
         if (!this.groupConversations.get(groupId)) return false;
-        const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+        if (claim && claim.sk && !this._claimHolds(claim)) return false;
+        const me = (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
         if (typeof this._gtGroupSendBlocked === 'function' && !options.gtChecked) {
             const loc = window.NymGroupTools && window.NymGroupTools.parseLocation(content);
             const liveUpdate = !!(loc && loc.kind !== 'pin' && loc.seq > 0);
@@ -2962,7 +2965,7 @@ Object.assign(NYM.prototype, {
         await this._dmCatchupReady;
 
         const group = this.groupConversations.get(groupId);
-        if (!group) {
+        if (!group || (claim && claim.sk && !this._claimHolds(claim))) {
             this._groupSendingDrop(groupConvKey, msg);
             return false;
         }
@@ -5178,7 +5181,8 @@ Object.assign(NYM.prototype, {
 
             const group = this.groupConversations.get(groupId);
             if (!group) return false;
-            const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+            if (claim && claim.sk && !this._claimHolds(claim)) return false;
+            const me = (typeof this._claimSender === 'function' ? this._claimSender(claim) : { sk: this.privkey, pubkey: this.pubkey, nym: this.nym });
 
             const now = Math.floor(Date.now() / 1000);
             const nymMessageId = this._generateSharedEventId();

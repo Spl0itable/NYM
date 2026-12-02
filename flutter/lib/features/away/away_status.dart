@@ -7,6 +7,7 @@ import 'away_sync.dart';
 class AwayStatusEngine {
   AwayStatusEngine({
     required this.selfPubkey,
+    required this.syncAllowed,
     required this.read,
     required this.write,
     required this.reflect,
@@ -21,6 +22,7 @@ class AwayStatusEngine {
         _random = random ?? Random().nextDouble;
 
   final String? Function() selfPubkey;
+  final bool Function() syncAllowed;
   final String? Function(String key) read;
   final void Function(String key, String value) write;
   final void Function(String pubkey, AwayState? state) reflect;
@@ -54,7 +56,8 @@ class AwayStatusEngine {
     _restoredFor = pk;
     _cancelReplies();
     if (prev != null) reflect(prev, null);
-    final restored = AwaySync.decode(read(AwaySync.storageKey(pk)));
+    AwayState? restored;
+    if (syncAllowed()) restored = AwaySync.decode(read(AwaySync.storageKey(pk)));
     _state = restored;
     _pending = false;
     reflect(pk, restored);
@@ -62,6 +65,7 @@ class AwayStatusEngine {
 
   void _store(AwayState next) {
     _state = next;
+    if (!syncAllowed()) return;
     final pk = selfPubkey();
     final encoded = AwaySync.encode(next);
     if (pk == null || pk.isEmpty || encoded == null) return;
@@ -111,6 +115,7 @@ class AwayStatusEngine {
   }
 
   Future<bool> _sync() async {
+    if (!syncAllowed()) return false;
     final payload = AwaySync.payload(_state);
     if (payload == null) return false;
     if (!hydrated()) {
@@ -136,6 +141,7 @@ class AwayStatusEngine {
 
   Future<void> applyRemote(Object? raw) async {
     ensureRestored();
+    if (!syncAllowed()) return;
     final remote = AwaySync.normalize(raw);
     if (remote == null) return;
     final local = _state;

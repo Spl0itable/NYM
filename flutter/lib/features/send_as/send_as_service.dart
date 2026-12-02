@@ -171,6 +171,10 @@ class SendAsService {
     if (entry == null || entry.id == index.active) return null;
     if (entry.method != 'nsec' && entry.method != 'ephemeral') return null;
     final stash = SendAsStash(entry, StashKeyValueStore(p, entry.id).getString);
+    if (entry.method == 'ephemeral' &&
+        isThrowawayKeypairMode(stash.keypairMode)) {
+      return null;
+    }
     if (stash.vaultOn) return null;
     String? secret;
     try {

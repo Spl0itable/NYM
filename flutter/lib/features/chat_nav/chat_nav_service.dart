@@ -57,11 +57,13 @@ class ChatNavBlockContext {
     required this.server,
     required this.online,
     required this.localKey,
+    this.hardcore = false,
   });
   final bool meshOnly;
   final bool server;
   final bool online;
   final bool localKey;
+  final bool hardcore;
 }
 
 class ChatNavHooks {
@@ -70,6 +72,7 @@ class ChatNavHooks {
     this.selfWrapPq2,
     this.online = _never,
     this.hydrated = _always,
+    this.syncAllowed = _always,
     this.publishPinned,
     this.legacyPinnedChannels,
     this.applyPinnedChannels,
@@ -108,6 +111,7 @@ class ChatNavHooks {
   final String Function() selfPubkey;
   final bool Function() online;
   final bool Function() hydrated;
+  final bool Function() syncAllowed;
   final Future<bool> Function(Map<String, dynamic> pinned)? publishPinned;
   final List<String> Function()? legacyPinnedChannels;
   final void Function(List<String> channels, bool persist)? applyPinnedChannels;
@@ -1049,7 +1053,7 @@ class ChatNavService {
   void _commitPins(Map<String, dynamic> s) {
     _persistPins(s);
     _pinRev++;
-    _setPinPending(true);
+    _setPinPending(hooks.syncAllowed());
     _applyPins(true);
     unawaited(syncPins());
   }
@@ -1066,7 +1070,7 @@ class ChatNavService {
     if (!identical(next, s)) {
       _persistPins(next);
       _pinRev++;
-      _setPinPending(true);
+      _setPinPending(hooks.syncAllowed());
       Timer.run(() => unawaited(syncPins()));
     }
     _applyPins(false);
@@ -1078,7 +1082,7 @@ class ChatNavService {
     final remoteNorm = mergePins(remote, null, _nowMs);
     _persistPins(merged);
     _pinRev++;
-    if (jsonEncode(merged) != jsonEncode(remoteNorm)) {
+    if (jsonEncode(merged) != jsonEncode(remoteNorm) && hooks.syncAllowed()) {
       _setPinPending(true);
       Timer.run(() => unawaited(syncPins()));
     }
@@ -1086,7 +1090,7 @@ class ChatNavService {
   }
 
   Future<bool> syncPins() async {
-    if (_disposed) return false;
+    if (_disposed || !hooks.syncAllowed()) return false;
     if (!pinPending) return true;
     final publish = hooks.publishPinned;
     if (publish == null || !hooks.online() || !hooks.hydrated()) return false;
@@ -1213,6 +1217,7 @@ class ChatNavService {
       online: ctx.online,
       kind: kind,
       localKey: ctx.localKey,
+      hardcore: ctx.hardcore,
     );
     return r == null ? null : t(r);
   }

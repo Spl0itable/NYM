@@ -120,6 +120,8 @@ class ChatNavStrings {
       'Send later in PMs and groups needs your key on this device.';
   static const String serverBlocked =
       "Send later isn't available without the Nymchat server.";
+  static const String hardcoreBlocked =
+      "Send later isn't available in hardcore mode. Every message uses a new key, so a held message could not be changed or cancelled.";
   static const String past = 'Pick a time in the future.';
   static const String soon = 'Pick a time at least a minute from now.';
   static const String far = 'You can schedule up to 30 days ahead.';
@@ -186,6 +188,7 @@ class ChatNavStrings {
         'offlineBlocked': offlineBlocked,
         'signerBlocked': signerBlocked,
         'serverBlocked': serverBlocked,
+        'hardcoreBlocked': hardcoreBlocked,
         'past': past,
         'soon': soon,
         'far': far,
@@ -1652,8 +1655,10 @@ String? scheduleBlockReason({
   required bool online,
   required String kind,
   required bool localKey,
+  bool hardcore = false,
 }) {
   if (meshOnly) return ChatNavStrings.meshBlocked;
+  if (hardcore) return ChatNavStrings.hardcoreBlocked;
   if (!server) return ChatNavStrings.serverBlocked;
   if (!online) return ChatNavStrings.offlineBlocked;
   if ((kind == 'dm' || kind == 'group') && !localKey) {

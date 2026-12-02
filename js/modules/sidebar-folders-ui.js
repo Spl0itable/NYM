@@ -32,16 +32,22 @@
             return F().fill(text, vars);
         },
 
+        _sfLocal() {
+            return typeof this.savedMode === 'function' && this.savedMode() === 'local';
+        },
+
         _sfVaultOn() {
             return typeof this.vaultEnabled === 'function' && this.vaultEnabled();
         },
 
         _sfState() {
+            if (this._sfLocal()) return this._sfMem || (this._sfMem = F().emptyFolders());
             if (this._sfCache && this._sfCache.pk === this.pubkey) return this._sfCache.state;
             return F().emptyFolders();
         },
 
         _sfReady() {
+            if (this._sfLocal()) return true;
             return !!(this.pubkey && this._sfCache && this._sfCache.pk === this.pubkey && this._sfCache.loaded);
         },
 
@@ -51,6 +57,11 @@
 
         async _sfLoad() {
             this._sfStart();
+            if (this._sfLocal()) {
+                if (!this._sfMem) this._sfMem = F().emptyFolders();
+                this._sfRenderSoon(true);
+                return true;
+            }
             const pk = this.pubkey;
             if (!pk) return false;
             if (this._sfReady()) return true;
@@ -78,6 +89,7 @@
         },
 
         _sfPersist(state) {
+            if (this._sfLocal()) { this._sfMem = state; return; }
             const pk = this.pubkey;
             if (!pk) return;
             this._sfCache = { pk, state, loaded: true };
@@ -96,12 +108,12 @@
         },
 
         _sfPending() {
-            if (!this.pubkey) return false;
+            if (this._sfLocal() || !this.pubkey) return false;
             try { return localStorage.getItem(F().KEYS.pending + this.pubkey) === '1'; } catch (_) { return false; }
         },
 
         _sfSetPending(on) {
-            if (!this.pubkey) return;
+            if (this._sfLocal() || !this.pubkey) return;
             try {
                 if (on) localStorage.setItem(F().KEYS.pending + this.pubkey, '1');
                 else localStorage.removeItem(F().KEYS.pending + this.pubkey);
@@ -109,6 +121,7 @@
         },
 
         _sfCollapsed() {
+            if (this._sfLocal()) return new Set(this._sfMemCollapsed || []);
             if (!this.pubkey) return new Set();
             try {
                 const v = JSON.parse(localStorage.getItem(F().KEYS.collapsed + this.pubkey) || '[]');
@@ -119,6 +132,7 @@
         _sfSetCollapsed(set) {
             const live = this._sfState().folders;
             const list = [...set].filter((id) => F().validFid(id) && live[id]).sort();
+            if (this._sfLocal()) { this._sfMemCollapsed = list; return; }
             if (!this.pubkey) return;
             const key = F().KEYS.collapsed + this.pubkey;
             try {
@@ -138,9 +152,9 @@
             if (!this._sfReady()) return false;
             this._sfPersist(state);
             this._sfRev = (this._sfRev || 0) + 1;
-            this._sfSetPending(true);
+            if (!this._sfLocal()) this._sfSetPending(true);
             this._sfRenderSoon(true);
-            if (opts && opts.joinSettings) {
+            if (opts && opts.joinSettings && !this._sfLocal()) {
                 if (this._sfSyncTimer) { clearTimeout(this._sfSyncTimer); this._sfSyncTimer = null; }
                 this._sfJoin = true;
                 this._sfJoinAt = Date.now();
@@ -151,12 +165,13 @@
         },
 
         _sfSyncSoon(ms) {
+            if (this._sfLocal()) return;
             if (this._sfSyncTimer) clearTimeout(this._sfSyncTimer);
             this._sfSyncTimer = setTimeout(() => { this._sfSyncTimer = null; this._sfSync(); }, ms === undefined ? SYNC_DEBOUNCE_MS : ms);
         },
 
         _sfCanPublish() {
-            if (!this._sfReady() || !this._sfPending()) return false;
+            if (this._sfLocal() || !this._sfReady() || !this._sfPending()) return false;
             const online = typeof this._ctOnline === 'function' ? this._ctOnline() : !!this.connected;
             return !!(this.pubkey && online && this._settingsHydrated && !this._acctGoing);
         },
@@ -172,6 +187,7 @@
         },
 
         async _sfSync() {
+            if (this._sfLocal()) return 'local';
             if (!this._sfPending()) return 'synced';
             if (!this._sfCanPublish()) return 'pending';
             if (this._sfSyncing) { this._sfResync = true; return 'pending'; }
@@ -221,7 +237,7 @@
         },
 
         applySyncedFolders(remote) {
-            if (!remote || typeof remote !== 'object') return;
+            if (!remote || typeof remote !== 'object' || this._sfLocal()) return;
             const now = Date.now();
             if (!this._sfReady()) {
                 const pk = this.pubkey;

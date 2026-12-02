@@ -63,7 +63,7 @@ class InactiveWatch {
   void sync(Iterable<AccountEntry> want) {
     final next = <String, AccountEntry>{
       for (final a in want)
-        if (a.pubkey.length == 64) a.id: a,
+        if (a.pubkey.length == 64 && a.method != 'anonymous') a.id: a,
     };
     for (final id in _watches.keys.toList()) {
       final a = next[id];

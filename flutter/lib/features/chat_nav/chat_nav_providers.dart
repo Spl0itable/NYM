@@ -62,6 +62,7 @@ final chatNavProvider = Provider<ChatNavService>((ref) {
       selfWrapPq2: () => ref.read(nostrControllerProvider).selfWrapPq2,
       online: () => ref.read(appStateProvider).connectedRelays > 0,
       hydrated: () => ref.read(nostrControllerProvider).savesHydrated,
+      syncAllowed: () => ref.read(nostrControllerProvider).savedSyncAllowed,
       publishPinned: (p) =>
           ref.read(nostrControllerProvider).publishPinnedChats(p),
       legacyPinnedChannels: () =>

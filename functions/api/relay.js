@@ -7,7 +7,6 @@ import { reviewSpamReport, spamEngine, frameBadgeRefused } from './_spam.js';
 import { verifySignedEvent, clientIpKey, connectLimiter, CONNECT_LIMIT_CODE, CONNECT_LIMIT_REASON, eventBudget } from './relay-pool.js';
 import { isEncryptedBlobChannelEvent } from './_encrypted-blob.js';
 import { isBridgeBlockedEvent, isBridgeBlockedFrame } from './_bridge-block.js';
-import { outboundGate } from './_outbound.js';
 
 const RX_BLOB_KIND_FRAME = /"kind"\s*:\s*(?:20000|23333)\b/;
 const RX_REPORT_KIND_FRAME = /"kind"\s*:\s*1984\b/;
@@ -122,7 +121,6 @@ export async function onRequest(context) {
   const gateLoad = filterSet(env);
   let gate = null;
   const spam = spamEngine(env, context);
-  const outbound = outboundGate(env, { verify: verifySignedEvent, keep: (p) => context.waitUntil(p), label: 'Relay proxy' });
   let sockHeld = null;
   const gateTimer = setInterval(() => { filterSet(env).then((s) => { gate = s; }, () => { }); }, 30000);
 
@@ -157,14 +155,7 @@ export async function onRequest(context) {
       mode = eventHit(gate, ev);
       if (mode && typeof ev.pubkey === 'string' && gate.p.has(ev.pubkey.toLowerCase())) sockHeld = mode;
     }
-    if (!mode) {
-      const why = outbound.check(ev);
-      if (!why) return false;
-      if (typeof ev.id === 'string') {
-        try { server.send(JSON.stringify(['OK', ev.id, false, why])); } catch {}
-      }
-      return true;
-    }
+    if (!mode) return false;
     if (typeof ev.id === 'string') {
       try {
         server.send(JSON.stringify(mode === 'reject'

@@ -15,11 +15,13 @@ class PanicIdentity {
     required this.id,
     required this.pubkey,
     required this.active,
+    this.method = '',
   });
 
   final String id;
   final String pubkey;
   final bool active;
+  final String method;
 }
 
 class PanicIdentityPurge {
@@ -69,7 +71,8 @@ class PanicIdentityPurge {
           PanicIdentity(
               id: a.id,
               pubkey: a.pubkey,
-              active: a.id == index.active),
+              active: a.id == index.active,
+              method: a.method),
       ],
       storedNsec: accounts.storedNsec,
       send: send,
@@ -106,8 +109,8 @@ class PanicIdentityPurge {
 
   int get expected => identities.where((i) => i.pubkey.isNotEmpty).length;
 
-  Iterable<PanicIdentity> get _deletable =>
-      identities.where((i) => i.pubkey.isNotEmpty);
+  Iterable<PanicIdentity> get _deletable => identities.where(
+      (i) => i.pubkey.isNotEmpty && (i.active || i.method != 'anonymous'));
 
   Future<bool> _usable(PanicIdentity identity) async {
     try {
@@ -172,6 +175,9 @@ class PanicIdentityPurge {
   }
 
   Future<({Future<bool> done})?> _launch(PanicIdentity identity) async {
+    if (!identity.active && identity.method == 'anonymous') {
+      return identity.pubkey.isEmpty ? null : (done: Future.value(false));
+    }
     Uint8List? sk;
     try {
       final nsec = await storedNsec(identity.id);

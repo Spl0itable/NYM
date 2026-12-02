@@ -1443,6 +1443,7 @@ Object.assign(NYM.prototype, {
     },
 
     async sendBitchatReceipt(messageId, receiptType, recipientPubkey) {
+        if (this._receiptsOff()) return;
         if (!this.privkey || !this.bitchatUsers.has(recipientPubkey)) return;
 
         if (receiptType === 0x02 && !this.isReadReceiptAllowedFor('pm')) {
@@ -1461,6 +1462,7 @@ Object.assign(NYM.prototype, {
         };
 
         const wrapped = await this.bitchatWrapEventAsync(rumor, this.privkey, recipientPubkey, null);
+        this._noteReceiptWrap(wrapped && wrapped.id);
         this.sendDMToRelays(['EVENT', wrapped], { tier: 2 });
     },
 
@@ -1516,6 +1518,7 @@ Object.assign(NYM.prototype, {
 
     // NIP-17 rumor of custom kind 69420 (not 14, so other clients show no blank DMs) with x and receipt tags.
     async sendNymReceipt(messageId, receiptType, recipientPubkey, context = 'pm', groupId = null) {
+        if (this._receiptsOff()) return;
         if (!this._canSendGiftWraps()) return;
         if (context !== 'group' && this.botAnonSuppressSendTo && this.botAnonSuppressSendTo(recipientPubkey)) return;
         if (context !== 'group' && typeof this._anonLaneMessageIds === 'function' && this._anonLaneMessageIds(recipientPubkey, messageId)) return;
@@ -1541,15 +1544,16 @@ Object.assign(NYM.prototype, {
 
         // Group receipts go to the ephemeral key so they don't expose the real-pubkey membership set.
         if (context === 'group' && groupId) {
-            await this._sendGiftWrapsAsync([recipientPubkey], rumor, null, groupId);
+            await this._sendGiftWrapsAsync([recipientPubkey], rumor, null, groupId, { receipt: true });
             return;
         }
 
         if (this.privkey) {
             const wrapped = await this._pmSignalWrapAsync(rumor, recipientPubkey);
+            this._noteReceiptWrap(wrapped && wrapped.id);
             this.sendDMToRelays(['EVENT', wrapped], { tier: 2 });
         } else {
-            await this._sendGiftWrapsAsync([recipientPubkey], rumor, null, null);
+            await this._sendGiftWrapsAsync([recipientPubkey], rumor, null, null, { receipt: true });
         }
     },
 
@@ -1841,7 +1845,8 @@ Object.assign(NYM.prototype, {
 
     async _sendTypingEventTo(dest, status, activity, claim, threadRoot) {
         if (!this._canSendGiftWraps()) return;
-        const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+        if (claim && claim.sk && !this._claimHolds(claim)) return;
+        const me = this._claimSender(claim);
 
         const now = Math.floor(Date.now() / 1000);
         const UA = window.NymUploadActivity;
@@ -2236,6 +2241,7 @@ Object.assign(NYM.prototype, {
     },
 
     async sendChannelReadReceipt(messageId, authorPubkey, geohash) {
+        if (this._receiptsOff()) return;
         if (!this.isReadReceiptAllowedFor('channel')) return;
         if (!messageId || !authorPubkey || !geohash) return;
         if (authorPubkey === this.pubkey) return;
@@ -2717,6 +2723,7 @@ Object.assign(NYM.prototype, {
             const switched = this.pubkey !== pk;
             this.privkey = sk;
             this.pubkey = pk;
+            if (typeof this._throwawayNeedles === 'function') this._throwawayNeedles();
             if (switched && typeof this.pqResetIdentityState === 'function') this.pqResetIdentityState();
             if (switched && typeof this._notifOwnerReset === 'function') this._notifOwnerReset();
 
@@ -2787,7 +2794,8 @@ Object.assign(NYM.prototype, {
                 this.displaySystemMessage(this.uiText('Deleting is off on anonymous Nymbot messages: a deletion would be signed by your real key and would link the chat to you.'));
                 return false;
             }
-            if (claim && claim.pubkey !== this.pubkey) return;
+            if (claim && !claim.sk && claim.pubkey !== this.pubkey) return;
+            if (!claim && this._hardcoreRotating()) return;
             const createdAt = Math.floor(Date.now() / 1000);
             const tags = [['e', messageId]];
             if (originalKind) {
@@ -2803,7 +2811,7 @@ Object.assign(NYM.prototype, {
                 pubkey: claim ? claim.pubkey : this.pubkey
             };
 
-            const signedEvent = await this.signEvent(event);
+            const signedEvent = await (claim ? this._signClaimed(event, claim) : this.signEvent(event));
             this.sendToRelay(['EVENT', signedEvent]);
 
             // Mirror to D1 so the event doesn't resurrect on reload or another device.
@@ -3411,7 +3419,53 @@ Object.assign(NYM.prototype, {
     },
 
     _claimChannelKey() {
-        return { pubkey: this.pubkey, nym: this.nym };
+        const claim = { pubkey: this.pubkey, nym: this.nym, sk: null, chain: null };
+        if (!this.privkey || !this._geoPresenceRotatingKey()) return claim;
+        const chain = this._keyChain && this._keyChain.head === this.pubkey ? this._keyChain : { head: this.pubkey };
+        claim.sk = this.privkey;
+        claim.chain = chain;
+        this._rotateHardcoreKey();
+        chain.head = this.pubkey;
+        this._keyChain = chain;
+        return claim;
+    },
+
+    _hardcoreRotating() {
+        return !!(this.privkey && this._geoPresenceRotatingKey());
+    },
+
+    _receiptsOff() {
+        return this._geoPresenceRotatingKey();
+    },
+
+    _noteReceiptWrap(id) {
+        if (!id) return;
+        if (!this._receiptWrapIds) this._receiptWrapIds = new Set();
+        this._receiptWrapIds.add(id);
+        if (this._receiptWrapIds.size > 4000) this._receiptWrapIds = new Set(Array.from(this._receiptWrapIds).slice(-3000));
+    },
+
+    _dropsQueuedReceipt(id) {
+        return !!(this._receiptWrapIds && this._receiptWrapIds.has(id) && this._receiptsOff());
+    },
+
+    _takeTypingUnderClaim(claim) {
+        if (!claim || !claim.sk) return;
+        if (this._typingStartTimer) { clearTimeout(this._typingStartTimer); this._typingStartTimer = null; }
+        if (this._typingStopTimer) { clearTimeout(this._typingStopTimer); this._typingStopTimer = null; }
+    },
+
+    _rotateHardcoreKey() {
+        const sk = window.NostrTools.generateSecretKey();
+        this.privkey = sk;
+        this.pubkey = window.NostrTools.getPublicKey(sk);
+        if (typeof this._throwawayNeedles === 'function') this._throwawayNeedles();
+        this.nym = this.generateRandomNym();
+        if (typeof this.pqResetIdentityState === 'function') this.pqResetIdentityState();
+        const shown = typeof document !== 'undefined' && document && typeof document.getElementById === 'function'
+            ? document.getElementById('currentNym') : null;
+        if (shown && typeof this.formatNymWithPubkey === 'function') shown.innerHTML = this.formatNymWithPubkey(this.nym, this.pubkey);
+        if (typeof this.updateSidebarAvatar === 'function') this.updateSidebarAvatar();
     },
 
     _ownProfileKnown() {
@@ -3461,8 +3515,19 @@ Object.assign(NYM.prototype, {
         return value ? [['n', value]] : [];
     },
 
+    _claimSender(claim) {
+        if (claim && claim.sk) return { sk: claim.sk, pubkey: claim.pubkey, nym: claim.nym };
+        return { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
+    },
+
     _claimHolds(claim) {
-        return this.pubkey === claim.pubkey;
+        if (!claim.chain) return this.pubkey === claim.pubkey;
+        return this._keyChain === claim.chain && this.pubkey === claim.chain.head;
+    },
+
+    _signClaimed(event, claim) {
+        if (claim.sk) return window.NostrTools.finalizeEvent(event, claim.sk);
+        return this.signEvent(event);
     },
 
     CHANNEL_EVENT_TTL_SEC: 86400,
@@ -3582,7 +3647,7 @@ Object.assign(NYM.prototype, {
                 const difficulty = this._effectivePowDifficulty();
                 if (difficulty > 0) event = await this._minePow(event, difficulty);
                 if (!this._claimHolds(claim)) throw new Error('identity changed');
-                return await this.signEvent(event);
+                return await this._signClaimed(event, claim);
             }
 
             // A replay already has its bubble from the mesh send.
@@ -3610,7 +3675,7 @@ Object.assign(NYM.prototype, {
                     const difficulty = this._effectivePowDifficulty();
                     if (difficulty > 0) event = await this._minePow(event, difficulty);
                     if (!this._claimHolds(claim)) throw new Error('identity changed');
-                    const signedEvent = await this.signEvent(event);
+                    const signedEvent = await this._signClaimed(event, claim);
                     if (ahead) await ahead;
                     if (typeof this.recordEventProvenanceSource === 'function') {
                         this.recordEventProvenanceSource(signedEvent, 'THIS CLIENT');
@@ -4092,6 +4157,15 @@ Object.assign(NYM.prototype, {
         return ch && ch.type === 'geohash' ? ch.id : null;
     },
 
+    _geoPresenceRotatingKey() {
+        if (this.connectionMode !== 'ephemeral') return false;
+        try {
+            return localStorage.getItem('nym_keypair_mode') === 'hardcore';
+        } catch (_) {
+            return false;
+        }
+    },
+
     _geoPresenceInput(target) {
         const cur = this._presenceChannel();
         const ch = target || cur;
@@ -4119,6 +4193,7 @@ Object.assign(NYM.prototype, {
             connected: this._canPublishChannelEvent(),
             meshOnly: !!ch && typeof this.meshShouldCarry === 'function' && !!this.meshShouldCarry(ch.id),
             locked: false,
+            rotatingKey: this._geoPresenceRotatingKey(),
             showInCounts: !(this.settings && this.settings.channelCounts === false),
             sendAs: null
         };

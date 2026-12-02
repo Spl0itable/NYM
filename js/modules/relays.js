@@ -5433,7 +5433,7 @@ Object.assign(NYM.prototype, {
 
     _addedRelayHeldBack(url) {
         if (!this._isAddedRelay(url, true) || (this.defaultRelays || []).includes(url)) return false;
-        if (this._isAddedRelay(url) && !this._addedRelaysWaitForPool()) return false;
+        if (this._isAddedRelay(url) && !this._addedRelaysOff() && !this._addedRelaysWaitForPool()) return false;
         return !this._geoRelayWanted(url);
     },
 
@@ -5448,11 +5448,25 @@ Object.assign(NYM.prototype, {
     },
 
     addedRelayCheck(input) {
-        return NymRelayAdd.check(input, Object.assign(this._addedRelayContext(), { added: this._addedRelayAll() }));
+        return NymRelayAdd.check(input, Object.assign(this._addedRelayContext(), { added: this._addedRelayAll(), keypair: this._addedRelaysOff() }));
+    },
+
+    _addedRelaysOff() {
+        if (this.nostrLoginMethod) return false;
+        let mode = '';
+        try {
+            mode = localStorage.getItem('nym_keypair_mode')
+                || (localStorage.getItem('nym_random_keypair_per_session') === 'true' ? 'random' : 'persistent');
+        } catch (_) { }
+        return mode === 'random' || mode === 'hardcore';
     },
 
     _addedRelaysInUse() {
-        return this._addedRelayActive();
+        return this._addedRelaysOff() ? [] : this._addedRelayActive();
+    },
+
+    _addedRelayUseChanged(before) {
+        this._applyAddedRelayChanges(Array.isArray(before) ? before : [], this._addedRelaysInUse());
     },
 
     addRelay(input) {
@@ -5540,7 +5554,7 @@ Object.assign(NYM.prototype, {
             if (p) shard = { open: !!(p.ws && p.ws.readyState === WebSocket.OPEN), openedAgoMs: p._openedAt ? now - p._openedAt : null };
         }
         return NymRelayAdd.status({
-            paused: this._addedRelaysWaitForPool() && !poolOpen,
+            paused: (this._addedRelaysWaitForPool() && !poolOpen) || this._addedRelaysOff(),
             overCap: this.addedRelayOverCap(url),
             connected,
             addedAgoMs: at ? now - at : null,
@@ -5843,6 +5857,7 @@ Object.assign(NYM.prototype, {
         const now = Date.now();
         for (const h of list) {
             if (now - h.at > HELD_EVENTS_MS && !this._heldKept(h)) continue;
+            if (h.kind !== 'dm' && h.message && h.message[1] && h.message[1].kind === 24421 && typeof this._receiptsOff === 'function' && this._receiptsOff()) continue;
             if (h.kind === 'dm') this.sendDMToRelays(h.message);
             else this.broadcastEvent(h.message);
         }
@@ -6100,6 +6115,10 @@ Object.assign(NYM.prototype, {
         let sent = 0;
         while (this._dmOutboxSize()) {
             const head = this._dmOutbox[0].length ? this._dmOutbox[0] : (this._dmOutbox[1].length ? this._dmOutbox[1] : this._dmOutbox[2]);
+            if (typeof this._dropsQueuedReceipt === 'function' && this._dropsQueuedReceipt(head[0].id)) {
+                this._dmOutboxIds.delete(head.shift().id);
+                continue;
+            }
             if (W) {
                 const r = W.bucketTake(this._dmOutboxBucket, Date.now(), 1, this.DM_OUTBOX_BUCKET || W.RELAY_BUCKET);
                 this._dmOutboxBucket = r.state;

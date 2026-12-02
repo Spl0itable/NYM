@@ -39,6 +39,7 @@
         unblocked: '{relay} is unblocked and back in use as a default relay.',
         restored: '{relay} is unblocked and back in use as one of your added relays.',
         restoredCap: '{relay} is unblocked and back with your added relays, but not in use yet.',
+        keypair: "Relays you add aren't used while Keypair Mode makes a new keypair each session or message: the same relays on every key would link them.",
     });
 
     const RX_SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//;
@@ -221,6 +222,7 @@
 
     function check(input, ctx) {
         const c = ctx || {};
+        if (c.keypair) return { status: 'keypair' };
         const n = normalize(input);
         if (!n.ok) return n.host ? { status: n.reason, host: n.host } : { status: n.reason };
         const url = n.url;

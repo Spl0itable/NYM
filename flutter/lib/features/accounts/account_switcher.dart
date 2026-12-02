@@ -32,6 +32,8 @@ String accountMethodLabel(String method) {
       return tr('Extension (NIP-07)');
     case 'nip46':
       return tr('Bunker (NIP-46)');
+    case 'anonymous':
+      return tr('Anonymous');
     case 'ephemeral':
       return tr('Ephemeral');
   }
@@ -447,7 +449,7 @@ class _AccountRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.nym;
     final a = account;
-    final canNotify = a.pubkey.isNotEmpty;
+    final canNotify = a.pubkey.isNotEmpty && a.method != 'anonymous';
     final main = InkWell(
       onTap: onTap,
       child: Padding(

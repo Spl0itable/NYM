@@ -88,7 +88,6 @@ class IdentityService {
         try {
           final sk = bech32.decodeNsec(savedNsec);
           final pubkey = getPublicKeyHex(sk);
-          await dropLegacyKeypairMode();
           return Identity(
             pubkey: pubkey,
             privkey: sk,
@@ -137,37 +136,21 @@ class IdentityService {
 
   bool generatedFreshKey = false;
 
-  bool leftThrowawayMode = false;
-
-  bool _legacyThrowawayMode() {
-    final mode = _kv.getString(StorageKeys.keypairMode);
-    return mode == 'random' ||
-        mode == 'hardcore' ||
-        _kv.getBool(StorageKeys.randomKeypairPerSession, defaultValue: false);
-  }
-
-  Future<void> dropLegacyKeypairMode() async {
-    if (_kv.contains(StorageKeys.keypairMode)) {
-      await _kv.remove(StorageKeys.keypairMode);
-    }
-    if (_kv.contains(StorageKeys.randomKeypairPerSession)) {
-      await _kv.remove(StorageKeys.randomKeypairPerSession);
-    }
-  }
-
   Future<Identity> bootEphemeral({Map<String, String>? unlockedSecrets}) async {
     generatedFreshKey = false;
-    leftThrowawayMode = false;
-    final throwaway = _legacyThrowawayMode();
+    final randomPerSession =
+        _kv.getBool(StorageKeys.randomKeypairPerSession, defaultValue: false);
     final storedNick = _kv.getString(StorageKeys.autoEphemeralNick);
-    final savedNick =
-        throwaway || storedNick == null ? null : capNym(storedNick);
+    final savedNick = storedNick == null ? null : capNym(storedNick);
     final nickStyle = _kv.getString(StorageKeys.nickStyle) ?? 'fancy';
-    if (savedNick != null && savedNick.isNotEmpty && savedNick != storedNick) {
+    if (!randomPerSession &&
+        savedNick != null &&
+        savedNick.isNotEmpty &&
+        savedNick != storedNick) {
       await _kv.setString(StorageKeys.autoEphemeralNick, savedNick);
     }
 
-    if (!throwaway) {
+    if (!randomPerSession) {
       final savedNsec =
           await _secretGet(SecretKeys.sessionNsec, unlockedSecrets);
       if (savedNsec != null && savedNsec.isNotEmpty) {
@@ -180,7 +163,6 @@ class IdentityService {
           if (nym != storedNick && savedNick != null && savedNick.isNotEmpty) {
             await _kv.setString(StorageKeys.autoEphemeralNick, nym);
           }
-          await dropLegacyKeypairMode();
           return Identity(pubkey: pubkey, privkey: sk, nym: nym);
         } catch (_) {
           await _secure.remove(SecretKeys.sessionNsec);
@@ -191,18 +173,47 @@ class IdentityService {
     final sk = generatePrivateKey();
     final pubkey = getPublicKeyHex(sk);
     generatedFreshKey = true;
-    leftThrowawayMode = throwaway;
-    final nym = (savedNick != null && savedNick.isNotEmpty)
+    final nym = (!randomPerSession && savedNick != null && savedNick.isNotEmpty)
         ? withOwnNymSuffix(savedNick, pubkey)
         : _nymGen.generate(pubkey, style: nickStyle);
 
-    await _secretSet(SecretKeys.sessionNsec, bech32.encodeNsecBytes(sk));
-    if (nym != storedNick) {
-      await _kv.setString(StorageKeys.autoEphemeralNick, nym);
+    if (!randomPerSession) {
+      await _secretSet(SecretKeys.sessionNsec, bech32.encodeNsecBytes(sk));
+      if (nym != storedNick) {
+        await _kv.setString(StorageKeys.autoEphemeralNick, nym);
+      }
     }
-    await dropLegacyKeypairMode();
 
     return Identity(pubkey: pubkey, privkey: sk, nym: nym);
+  }
+
+  /// Hardcore mode: fresh keypair and random nym per message; durable logins are returned unchanged.
+  Future<Identity> rotateEphemeral(Identity current) async {
+    final next = nextEphemeral(current);
+    if (identical(next, current)) return current;
+    await keepEphemeral(next);
+    return next;
+  }
+
+  Identity nextEphemeral(Identity current) {
+    if (current.loginMethod != null) return current;
+    final nickStyle = _kv.getString(StorageKeys.nickStyle) ?? 'fancy';
+    final sk = generatePrivateKey();
+    final pubkey = getPublicKeyHex(sk);
+    return Identity(
+        pubkey: pubkey,
+        privkey: sk,
+        nym: _nymGen.generate(pubkey, style: nickStyle));
+  }
+
+  Future<void> keepEphemeral(Identity next) async {
+    final sk = next.privkey;
+    if (sk == null ||
+        _kv.getBool(StorageKeys.randomKeypairPerSession, defaultValue: false)) {
+      return;
+    }
+    await _secretSet(SecretKeys.sessionNsec, bech32.encodeNsecBytes(sk));
+    await _kv.setString(StorageKeys.autoEphemeralNick, next.nym);
   }
 
   Future<void> setNym(Identity identity, String nym) async {

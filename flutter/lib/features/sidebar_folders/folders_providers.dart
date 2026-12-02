@@ -28,6 +28,7 @@ final sidebarFoldersProvider = Provider<SidebarFoldersService>((ref) {
     SealedKeyValue(kv, blocked: () => PanicWipe.inProgress),
     SidebarFoldersHooks(
       selfPubkey: () => ref.read(appStateProvider).selfPubkey,
+      syncAllowed: () => ref.read(nostrControllerProvider).savedSyncAllowed,
       online: () => ref.read(appStateProvider).connectedRelays > 0,
       hydrated: () => ref.read(nostrControllerProvider).savesHydrated,
       publish: (s, ping) =>

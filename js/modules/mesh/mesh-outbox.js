@@ -74,7 +74,7 @@ Object.assign(NYM.prototype, {
     },
 
     // Only offline sends belong here (`_sendChannelOverMesh` checks); `#mesh` is a real kind-20000 channel.
-    meshOutboxQueue(entry) {
+    meshOutboxQueue(entry, claim) {
         if (!entry || !entry.localId || !entry.target || !entry.content) return;
         if (entry.kind !== 'channel') return;
         const list = this._meshOutboxLoad();
@@ -95,6 +95,9 @@ Object.assign(NYM.prototype, {
             attempts: 0,
         };
         list.push(record);
+        if (claim && claim.sk && claim.pubkey === record.owner) {
+            (this._meshOutboxClaims || (this._meshOutboxClaims = new WeakMap())).set(record, claim);
+        }
         while (list.length > MESH_OUTBOX_CAP) this._meshOutboxDropped(list.shift());
         this._meshOutboxSave();
     },
@@ -123,6 +126,7 @@ Object.assign(NYM.prototype, {
                 } catch (_) { sent = false; }
                 if (sent) {
                     this._meshOutbox = this._meshOutbox.filter(e => e !== entry);
+                    if (this._keyChain && this._keyChain.queued) this._keyChain.queued.delete(entry.localId);
                 } else {
                     entry.attempts = (entry.attempts || 0) + 1;
                     if (entry.attempts >= MESH_OUTBOX_MAX_ATTEMPTS) {
@@ -145,7 +149,10 @@ Object.assign(NYM.prototype, {
 
     _meshOutboxMine(entry) {
         const who = this._meshOutboxWho(entry);
-        return !!who && who === this.pubkey;
+        if (!who) return false;
+        if (who === this.pubkey) return true;
+        const chain = this._keyChain;
+        return !!(chain && chain.head === this.pubkey && chain.queued && chain.queued.has(entry.localId));
     },
 
     // Channels only (offline PMs are refused in `sendMessage`); the relay proxy archives it to D1.
@@ -165,11 +172,13 @@ Object.assign(NYM.prototype, {
             }
         }
         if (typeof this.publishMessage !== 'function') return false;
-        if (this._meshOutboxWho(entry) !== this.pubkey) return false;
+        const claim = this._meshOutboxClaims ? this._meshOutboxClaims.get(entry) : null;
+        if (!claim && this._meshOutboxWho(entry) !== this.pubkey) return false;
         // The `nymmesh` tag lets radio recipients drop the Nostr copy.
         return !!await this.publishMessage(
             entry.content, entry.target, entry.target, null, entry.threadRoot || null,
             {
+                ...(claim ? { claim } : {}),
                 createdAt: entry.createdAt,
                 localId: entry.localId,
                 extraTags: entry.meshMessageId ? [['nymmesh', entry.meshMessageId]] : [],

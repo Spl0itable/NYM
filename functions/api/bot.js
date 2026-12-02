@@ -3,7 +3,6 @@ import { archiveChannelKey } from "./_channel-key.js";
 import { isEncryptedBlobChannelEvent } from "./_encrypted-blob.js";
 import { isBridgeBlockedEvent } from "./_bridge-block.js";
 import { closestRelayUrls, loadGeoDirectory } from "./_georelays.js";
-import { APP_RELAY, connectUrlFor } from "./_schedule.js";
 import { voucherConfigured, voucherKeysetPublic, voucherIssue, voucherRedeem } from "./_voucher.js";
 import { translateText, PUBLIC_CACHE_TTL } from "./_translate.js";
 import { btcPriceGet, btcPriceSane, BtcPriceUnavailable } from "./_btcprice.js";
@@ -181,42 +180,18 @@ async function publishEventToRelays(evt) {
   return results.some(function (ok) { return ok; });
 }
 
-var BOT_REPLY_WRITE_RELAYS = ["wss://sendit.nosflare.com"];
-var BOT_REPLY_CONCURRENCY = 6;
-var BOT_REPLY_TIMEOUT_MS = 4000;
-
-async function botReplyRelays(channelKey) {
-  var urls = [APP_RELAY];
+async function botPublishChannelReply(evt, channelKey) {
+  if (isEncryptedBlobChannelEvent(evt)) return false;
+  var urls = FETCH_RELAYS.slice();
   if (isGeohashName(channelKey)) {
     var near = [];
     try { near = closestRelayUrls(channelKey, await loadGeoDirectory()); } catch (e) { near = []; }
     for (var i = 0; i < near.length; i++) if (urls.indexOf(near[i]) === -1) urls.push(near[i]);
   }
-  var rest = BOT_REPLY_WRITE_RELAYS.concat(FETCH_RELAYS);
-  for (var j = 0; j < rest.length; j++) if (urls.indexOf(rest[j]) === -1) urls.push(rest[j]);
-  return urls;
-}
-
-async function botPublishChannelReply(evt, channelKey, env) {
-  if (isEncryptedBlobChannelEvent(evt)) return false;
-  var urls = await botReplyRelays(channelKey);
-  var targets = [];
-  for (var i = 0; i < urls.length; i++) {
-    var connect = connectUrlFor(env, urls[i]);
-    if (connect) targets.push(connect);
-  }
-  var ok = false;
-  var next = 0;
-  async function lane() {
-    while (next < targets.length) {
-      var url = targets[next++];
-      if (await publishEventToRelay(url, evt, BOT_REPLY_TIMEOUT_MS)) ok = true;
-    }
-  }
-  var lanes = [];
-  for (var l = 0; l < Math.min(BOT_REPLY_CONCURRENCY, targets.length); l++) lanes.push(lane());
-  await Promise.all(lanes);
-  return ok;
+  var results = await Promise.all(urls.map(function (url) {
+    return publishEventToRelay(url, evt, 4000);
+  }));
+  return results.some(function (ok) { return ok; });
 }
 
 // Only called with an already verified event; INSERT OR IGNORE dedupes and reads take the newest created_at.
@@ -5642,7 +5617,7 @@ async function onRequest(context) {
     return botJsonResponse(504, { error: "Timed out" });
   }
   var signed = signEvent(event, privkey);
-  var shared = botPublishChannelReply(signed, channelKey, context.env).catch(function () { return false; });
+  var shared = botPublishChannelReply(signed, channelKey).catch(function () { return false; });
   if (context && typeof context.waitUntil === "function") context.waitUntil(shared);
 
   return new Response(JSON.stringify({ event: signed }), {

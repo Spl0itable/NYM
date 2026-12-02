@@ -24,7 +24,7 @@
     const STATIC_BLOCKED = new Set(['wss://relay.nosflare.com', 'wss://relay.nostraddress.com', 'wss://nostr-server-production.up.railway.app']);
     const SEND_KEYS = [
         'nym_nostr_login_nsec', 'nym_session_nsec', 'nym_dev_nsec', 'nym_vault_enabled',
-        'nym_ai_consent',
+        'nym_keypair_mode', 'nym_random_keypair_per_session', 'nym_ai_consent',
         'nym_nostr_login_profile', 'nym_auto_ephemeral_nick', 'nym_pow_difficulty',
         'nym_attest_badge', 'nym_custom_emojis', 'nym_custom_emoji_packs', 'nym_custom_emoji_pinned', 'nym_show_status',
         'nym_shop_record', 'nym_remote_panic', 'nym_panic_login_at', 'nym_blocked_relays',
@@ -46,6 +46,19 @@
             return S ? S.text(t, nym || '') : t;
         },
 
+        _sendAsAnonActive() {
+            let method = '';
+            try { method = typeof this._acctLiveMethod === 'function' ? this._acctLiveMethod() : ''; } catch (_) { method = ''; }
+            if (method === 'anonymous') return true;
+            if (method !== 'ephemeral') return false;
+            let mode = '';
+            try {
+                mode = localStorage.getItem('nym_keypair_mode')
+                    || (localStorage.getItem('nym_random_keypair_per_session') === 'true' ? 'random' : '');
+            } catch (_) { mode = ''; }
+            return mode === 'random' || mode === 'hardcore';
+        },
+
         _sendAsComposerText() {
             const input = typeof document !== 'undefined' ? document.getElementById('messageInput') : null;
             if (!input) return '';
@@ -60,6 +73,7 @@
             const enabled = typeof this.acctEnabled === 'function' && this.acctEnabled();
             return {
                 loggedIn: !!this.pubkey && enabled,
+                anonymousActive: this._sendAsAnonActive(),
                 surface,
                 editing: !!this.pendingEdit,
                 mesh,
@@ -148,7 +162,7 @@
                         if (sk) sk.fill(0);
                         else signer = 'none';
                     }
-                    rows.set(a.id, { signer, aiConsent: get('nym_ai_consent') || '', nym: Mo.nymFrom(get, a.method, a.nym) });
+                    rows.set(a.id, { signer, keypairMode: Mo.keypairMode(get), aiConsent: get('nym_ai_consent') || '', nym: Mo.nymFrom(get, a.method, a.nym) });
                 }
                 this._sendAsCache = { sig, rows };
                 return this._sendAsCache;
@@ -168,6 +182,7 @@
                 return {
                     id: a.id, pubkey: a.pubkey, method: a.method, avatar: a.avatar,
                     nym: p ? p.nym : a.nym,
+                    keypairMode: p ? p.keypairMode : '',
                     signer: p ? p.signer : 'none',
                     aiConsent: p ? p.aiConsent : '',
                 };
@@ -204,6 +219,8 @@
         _sendAsSenderFrom(acct, get) {
             const Mo = M();
             if (!Mo || !acct || !HEX.test(acct.pubkey || '') || !Mo.METHODS.includes(acct.method)) return null;
+            const mode = Mo.keypairMode(get);
+            if (acct.method === 'ephemeral' && (mode === 'random' || mode === 'hardcore')) return null;
             if (Mo.signerState(acct.method, get) !== 'key') return null;
             let sk = this._sendAsKeyFor(acct, get);
             if (!sk) return null;

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/crypto/keys.dart';
 import '../../../core/theme/nym_colors.dart';
 import '../../../state/nostr_controller.dart';
+import '../../../state/settings_provider.dart';
 import '../../../widgets/common/brand_buttons.dart';
 import '../../i18n/i18n.dart';
 import '../../settings/settings_widgets.dart';
@@ -16,7 +17,9 @@ bool hasLocalBackupKey(WidgetRef ref) {
   final identity = ref.read(nostrControllerProvider).identity;
   if (identity?.privkey == null) return false;
   final method = identity?.loginMethod;
-  return method == 'nsec' || method == null;
+  if (method == 'nsec') return true;
+  return method == null &&
+      ref.read(settingsProvider.notifier).keypairMode == 'persistent';
 }
 
 PasskeyBackupService? watchPasskeyBackup(WidgetRef ref) =>

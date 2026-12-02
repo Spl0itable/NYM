@@ -23,7 +23,7 @@ class MemoryChatToolsPrefs implements ChatToolsPrefs {
   void remove(String key) => values.remove(key);
 }
 
-enum SavedStatus { synced, pending }
+enum SavedStatus { synced, pending, local }
 
 enum SaveResult { saved, once, missing }
 
@@ -69,6 +69,7 @@ class ChatToolsHooks {
     required this.selfPubkey,
     this.online = _never,
     this.hydrated = _always,
+    this.syncAllowed = _always,
     this.publishSaved,
     this.publishKeep,
     this.meshPeerFor,
@@ -91,6 +92,7 @@ class ChatToolsHooks {
   final String Function() selfPubkey;
   final bool Function() online;
   final bool Function() hydrated;
+  final bool Function() syncAllowed;
   final Future<bool> Function(Map<String, dynamic> saved)? publishSaved;
   final Future<bool> Function(String storageKey, String nid, bool kept, int at)?
       publishKeep;
@@ -170,8 +172,10 @@ class ChatToolsService {
     }
   }
 
-  SavedStatus get savedStatus =>
-      savedPending ? SavedStatus.pending : SavedStatus.synced;
+  SavedStatus get savedStatus {
+    if (!hooks.syncAllowed()) return SavedStatus.local;
+    return savedPending ? SavedStatus.pending : SavedStatus.synced;
+  }
 
   bool isMessageSaved(Message m) =>
       isSaved(savedState(), m.nymMessageId ?? m.id);
@@ -190,7 +194,7 @@ class ChatToolsService {
     if (entry == null) return SaveResult.missing;
     _persistSaved(addSaved(savedState(), entry, _nowMs));
     _savedRev++;
-    _setPending(true);
+    _setPending(hooks.syncAllowed());
     hooks.notice?.call(savedStatus == SavedStatus.pending && !hooks.online()
         ? 'Saved. It will sync to your other devices when you are back online.'
         : 'Saved to Saved messages.');
@@ -209,7 +213,7 @@ class ChatToolsService {
     }
     _persistSaved(removeSaved(before, id, _nowMs));
     _savedRev++;
-    _setPending(true);
+    _setPending(hooks.syncAllowed());
     _changed();
     unawaited(syncSaved());
     return entry;
@@ -228,12 +232,13 @@ class ChatToolsService {
     if (past > at) at = past;
     _persistSaved(addSaved(state, {...entry, 'sv': at}, now));
     _savedRev++;
-    _setPending(true);
+    _setPending(hooks.syncAllowed());
     _changed();
     unawaited(syncSaved());
   }
 
   Future<SavedStatus> syncSaved() async {
+    if (!hooks.syncAllowed()) return SavedStatus.local;
     if (!savedPending) return SavedStatus.synced;
     final publish = hooks.publishSaved;
     if (publish == null || !hooks.online() || !hooks.hydrated()) {
@@ -270,7 +275,7 @@ class ChatToolsService {
     final remoteNorm = mergeSaved(remote, null, _nowMs);
     _persistSaved(merged);
     _savedRev++;
-    if (jsonEncode(merged) != jsonEncode(remoteNorm)) {
+    if (jsonEncode(merged) != jsonEncode(remoteNorm) && hooks.syncAllowed()) {
       _setPending(true);
       Timer.run(() => unawaited(syncSaved()));
     }

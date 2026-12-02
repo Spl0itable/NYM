@@ -28,7 +28,7 @@ const NYM_SETTINGS_SECTION_KEYS = {
     data: ['lowDataMode', 'cachePMs', 'tutorialSeen', 'botPmWelcomed', 'botPmClearedAt', 'botMaxRuns', 'botAnonEnabled', 'botProModel', 'reportedTargets']
 };
 
-const NYM_SETTINGS_NEVER_SYNCED = new Set(['connectionMode', 'relayUrl', 'relayDirectMode', 'relayDirectAck', 'relayFallbackNoticeOff', 'meshEnabled', 'meshGhostMode', 'ghostMode', 'attestAuthority', 'sidebarSectionCollapsed', 'settingsSectionsCollapsed', 'settingsSectionsSplit', 'globalEmojiBlocks', 'globalEmojiBlockUrls', 'aiConsent', 'aiTranslateConsent', 'autoEphemeral', 'vault', 'screenSecurity', 'incognitoKeyboard', 'syncDevice', 'pqDeviceId', 'backgroundConnectivity', 'backgroundConnectivityChosen', 'backgroundConnectivityTs', 'backgroundConnectivityFp', 'rememberSearches']);
+const NYM_SETTINGS_NEVER_SYNCED = new Set(['connectionMode', 'relayUrl', 'relayDirectMode', 'relayDirectAck', 'relayFallbackNoticeOff', 'meshEnabled', 'meshGhostMode', 'ghostMode', 'attestAuthority', 'sidebarSectionCollapsed', 'settingsSectionsCollapsed', 'settingsSectionsSplit', 'globalEmojiBlocks', 'globalEmojiBlockUrls', 'aiConsent', 'aiTranslateConsent', 'keypairMode', 'randomKeypairPerSession', 'autoEphemeral', 'vault', 'screenSecurity', 'incognitoKeyboard', 'syncDevice', 'pqDeviceId', 'backgroundConnectivity', 'backgroundConnectivityChosen', 'backgroundConnectivityTs', 'backgroundConnectivityFp', 'rememberSearches']);
 
 // Sealed classically, never to the root-derived key (a circular lock). Spec §5.1.
 const NYM_PQ_ROOT_CATEGORY = 'nymchat-pq-root';
@@ -80,7 +80,38 @@ Object.assign(NYM.prototype, {
         return this.isIndicatorAllowedFor(this.settings?.typingIndicatorsScope, context);
     },
 
+    _throwawayNeedles() {
+        if (!this._settingsSyncLocal()) {
+            const was = this._twNeedles;
+            this._twNeedles = null;
+            if (was && was.pks.size) this._releaseThrowaway(was);
+            return null;
+        }
+        const st = this._twNeedles || (this._twNeedles = { pks: new Set(), list: [] });
+        const pk = this.pubkey;
+        if (typeof pk === 'string' && /^[0-9a-f]{64}$/.test(pk) && !st.pks.has(pk)) {
+            st.pks.add(pk);
+            st.list.push(pk);
+            try { st.list.push(window.NostrTools.nip19.npubEncode(pk)); } catch (_) { }
+        }
+        return st.list;
+    },
+
+    _releaseThrowaway(st) {
+        const S = window.NymStorage;
+        if (!S || typeof S.releaseSession !== 'function') return;
+        const cur = this.pubkey;
+        const retired = [];
+        for (const p of st.pks) {
+            if (p === cur) continue;
+            retired.push(p);
+            try { retired.push(window.NostrTools.nip19.npubEncode(p)); } catch (_) { }
+        }
+        S.releaseSession(retired);
+    },
+
     _dropThrowawayLeftovers() {
+        if (!this._settingsSyncLocal()) return;
         const self = this.pubkey || '';
         const rx = /^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_last_pm_sync_|nym_nickname_|nym_image_blur_|nym_pq_link_prompt_|nym_pm_support_tokens_|nym_botanon_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_scheduled_cache:|nym_seen_marks:|nym_seen_first:|nym_unread_mentions:|nym_sidebar_folders_pending:|nym_search_history:)([0-9a-f]{64})$/;
         const old = new Set();
@@ -115,8 +146,20 @@ Object.assign(NYM.prototype, {
         if (typeof this._cacheDropNaming === 'function') this._cacheDropNaming([...old]);
     },
 
+    _settingsSyncLocal() {
+        if (this.connectionMode !== 'ephemeral') return false;
+        let keypairMode = 'random';
+        try {
+            keypairMode = localStorage.getItem('nym_keypair_mode') || (localStorage.getItem('nym_random_keypair_per_session') === 'true' ? 'random' : 'persistent');
+        } catch (_) { }
+        return keypairMode === 'random' || keypairMode === 'hardcore';
+    },
+
     async saveSyncedSettings() {
         if (!this.pubkey) return;
+
+        // Skip sync for hardcore mode (keypair changes every message) and random-per-session.
+        if (this._settingsSyncLocal()) return;
 
         try {
             await this._publishEncryptedSettings(this._buildSettingsPayload());
@@ -614,6 +657,7 @@ Object.assign(NYM.prototype, {
 
     // Clear the ephemeral keys (security-relevant) but keep history wraps so the user's backlog stays in D1.
     _clearGroupSyncData(groupId) {
+        if (this._settingsSyncLocal()) return;
         try { this._saveSettingsBlobToD1(this._groupSyncDTag('nymchat-keys', groupId), JSON.stringify({})); } catch (_) { }
     },
 
@@ -1979,6 +2023,7 @@ Object.assign(NYM.prototype, {
         if (key && this._readMarkQuiet(key)) return;
         const flush = () => {
             this._readStateSyncTimer = null;
+            if (this._settingsSyncLocal()) return;
             const threadLastRead = this._threadReadsForSync();
             const seenMarks = this._seenMarksForSync();
             let entries = [];
@@ -2856,4 +2901,8 @@ if (typeof window !== 'undefined') {
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchSettingsModal);
         else watchSettingsModal();
     }
+}
+
+if (typeof self !== 'undefined' && self.NymStorage) {
+    self.NymStorage.sessionNeedles = () => (self.nym && typeof self.nym._throwawayNeedles === 'function' ? self.nym._throwawayNeedles() : null);
 }

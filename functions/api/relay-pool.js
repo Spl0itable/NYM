@@ -8,7 +8,7 @@ import { isNymchatClient, clientOriginAllowed } from './_client.js';
 import { closestRelayUrls, loadGeoDirectory } from './_georelays.js';
 import { filterSet, frameHit, eventHit, noteReport, packHit, reportEventIds, reportIdsCheckable, reportTargetsArchived } from './_filters.js';
 import { spamEngine, ioReserve, reviewSpamReport, hiddenEventIds, badgeGateRefuses, badgeTierFor, nymbotPubkeys, nymbotWhoHereReply } from './_spam.js';
-import { outboundGate } from './_outbound.js';
+import { verifyBadge, authorityPubkey } from './_attest.js';
 
 function bytesHex(b) {
   let out = '';
@@ -2213,12 +2213,27 @@ export async function onRequest(context) {
     return true;
   }
 
-  const outbound = outboundGate(env, { verify: verifySignedEvent, keep: runArchive, label: 'Pool' });
+  const BADGE_GATED_KINDS = new Set([20000, 23333]);
+  const poolBadgeMode = (() => {
+    const raw = env && typeof env.NYMCHAT_POOL_BADGE_MODE === 'string' ? env.NYMCHAT_POOL_BADGE_MODE.trim().toLowerCase() : '';
+    return raw === 'off' || raw === 'enforce' ? raw : 'log';
+  })();
+  const poolBadgeAuthority = poolBadgeMode === 'off' ? null : authorityPubkey(env);
 
-  function outboundRefused(ev) {
-    const why = outbound.check(ev);
-    if (!why) return false;
-    if (ev && typeof ev.id === 'string') sendToClient(JSON.stringify(['OK', ev.id, false, why]));
+  function outboundBadgeRefused(ev) {
+    if (poolBadgeMode === 'off' || !poolBadgeAuthority) return false;
+    if (!ev || typeof ev !== 'object' || !BADGE_GATED_KINDS.has(ev.kind)) return false;
+    if (nymbotPubkeys(env).has(ev.pubkey) && verifySignedEvent(ev)) return false;
+    const tags = Array.isArray(ev.tags) ? ev.tags : [];
+    const tag = tags.find((t) => Array.isArray(t) && t[0] === 'nymattest' && typeof t[1] === 'string');
+    const verified = tag ? verifyBadge(tag[1], ev.pubkey, poolBadgeAuthority, Date.now()) : null;
+    if (verified) return false;
+    const why = tag ? 'invalid badge' : 'no badge';
+    console.log(`Pool ${poolBadgeMode === 'enforce' ? 'refused' : 'would refuse'} event ${ev.id || '-'} (${why}) kind=${ev.kind} pubkey=${ev.pubkey || '-'}`);
+    if (poolBadgeMode !== 'enforce') return false;
+    if (typeof ev.id === 'string') {
+      sendToClient(JSON.stringify(['OK', ev.id, false, `restricted: attestation badge required (${why})`]));
+    }
     return true;
   }
 
@@ -2438,7 +2453,7 @@ export async function onRequest(context) {
             if (outboundBlobRefused(msg[1])) return;
             if (outboundBridgeRefused(msg[1])) return;
             if (heldOutbound(msg[1])) return;
-            if (outboundRefused(msg[1])) return;
+            if (outboundBadgeRefused(msg[1])) return;
             const evtKind = msg[1] && typeof msg[1].kind === 'number' ? msg[1].kind : -1;
             if (archiveEnabled) { archiveOutgoingEvent(msg[1]); archiveOutgoingEmoji(msg[1]); }
             const sendEvent = () => {
@@ -2458,7 +2473,7 @@ export async function onRequest(context) {
             if (outboundBlobRefused(geoEvt)) return;
             if (outboundBridgeRefused(geoEvt)) return;
             if (heldOutbound(geoEvt)) return;
-            if (outboundRefused(geoEvt)) return;
+            if (outboundBadgeRefused(geoEvt)) return;
             const evtKind = geoEvt && typeof geoEvt.kind === 'number' ? geoEvt.kind : -1;
             if (archiveEnabled) archiveOutgoingEvent(geoEvt);
             const sendGeo = () => {
@@ -2507,7 +2522,6 @@ export async function onRequest(context) {
             if (outboundBlobRefused(dmEvt)) return;
             if (outboundBridgeRefused(dmEvt)) return;
             if (heldOutbound(dmEvt)) return;
-            if (outboundRefused(dmEvt)) return;
             const sendDm = () => {
               if (isAppRelayOnlyEvent(dmEvt)) { sendAppRelayOnly(JSON.stringify(['EVENT', dmEvt])); return; }
               const evtKind = dmEvt && typeof dmEvt.kind === 'number' ? dmEvt.kind : -1;

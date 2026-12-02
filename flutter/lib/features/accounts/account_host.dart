@@ -546,11 +546,13 @@ void reportActiveAccount(T Function<T>(ProviderListenable<T> provider) read) {
     final durable = method == 'nsec' || method == 'extension' || method == 'nip46';
     final pubkey = durable && login.length == 64 ? login : st.selfPubkey;
     if (pubkey.length != 64) return;
+    final mode = read(settingsProvider.notifier).keypairMode;
+    final throwaway = !durable && (mode == 'random' || mode == 'hardcore');
     final stored = AccountLogic.nymFromStorage(kv.getString, method);
     final nym = stored.isNotEmpty ? stored : splitNymSuffix(st.selfNym).base;
     final avatar = st.users[pubkey]?.profile?.picture;
     unawaited(api.register(
-      pubkey: pubkey,
+      pubkey: throwaway ? '' : pubkey,
       method: method,
       nym: withOwnNymSuffix(nym, pubkey),
       avatar: avatar,

@@ -224,6 +224,7 @@ class _PendingDm {
 
   final UnsignedEvent rumor;
   final String recipientPubkey;
+  List<NostrEvent>? wraps;
   int attempts = 0;
   int lastAttemptMs;
 }
@@ -358,6 +359,8 @@ class NostrController {
 
   bool get addedRelaysWaitForPool => _service?.addedRelaysWaitForPool ?? false;
 
+  bool get addedRelaysOff => _ref.read(addedRelaysProvider.notifier).off;
+
   Future<RelayCheckResult> checkAddedRelay(String url) =>
       checkRelayReachable(url, viaPool: relayChecksViaPool);
 
@@ -367,7 +370,8 @@ class NostrController {
         status.entries.any((e) => e.value && RelayBlock.canon(e.key) == url);
     final svc = _service;
     final pool = svc?.pool;
-    final paused = addedRelaysWaitForPool && pool is! RelayPoolProxy;
+    final paused =
+        (addedRelaysWaitForPool && pool is! RelayPoolProxy) || addedRelaysOff;
     final overCap = _ref.read(addedRelaysProvider.notifier).overCap(url);
     if (svc == null) {
       return paused
@@ -404,11 +408,19 @@ class NostrController {
   }
 
   final Ref _ref;
-  Identity? _identity;
+  Identity? _identityValue;
+  Identity? get _identity => _identityValue;
+  set _identity(Identity? v) {
+    _identityValue = v;
+    try {
+      _throwawayNeedles();
+    } catch (_) {}
+  }
   NostrService? _service;
 
   late final AwayStatusEngine _away = AwayStatusEngine(
     selfPubkey: () => _identity?.pubkey,
+    syncAllowed: () => _identity != null && savedSyncAllowed,
     read: (k) => _ref.read(keyValueStoreProvider).getString(k),
     write: (k, v) => _ref.read(keyValueStoreProvider).setString(k, v),
     reflect: _reflectAway,
@@ -744,6 +756,12 @@ class NostrController {
   final Map<String, Timer> _typingStartTimers = {};
   final Map<String, Timer> _typingStopTimers = {};
   final Set<String> _typingStartedFor = <String>{};
+  final Map<String, String> _typists = {};
+
+  bool _typingKeyMoved(String key, String? pubkey) {
+    final by = _typists[key];
+    return by != null && by != pubkey;
+  }
 
   /// `messageId:emoji` → toggle rate-limit state: 3 toggles per 30s, then a 60s cooldown.
   final Map<String, _ReactionRateTracker> _reactionToggleTracker = {};
@@ -977,7 +995,6 @@ class NostrController {
         if (restored != null) {
           identity = restored.$1;
           signer = restored.$2;
-          await identityService.dropLegacyKeypairMode();
         } else {
           identity =
               await identityService.boot(unlockedSecrets: unlockedSecrets);
@@ -991,7 +1008,7 @@ class NostrController {
       }
       _identity = identity;
       _signer = signer;
-      if (signer != null) {
+      if (signer != null && !_attestRotatingKey()) {
         final attest =
             _attest ??= _newAttest();
         unawaited(attest.ensureBadge(signer));
@@ -1054,6 +1071,9 @@ class NostrController {
       // Scopes the per-identity image-blur read.
       settings.activePubkey = identity.pubkey;
 
+      // Keypair-mode side effects on the session nsec; skipped for durable logins.
+      settings.onKeypairModeChanged = _onKeypairModeChanged;
+
       // Mirror Low Data Mode onto the relay layer whenever it flips, including via sync.
       settings.onLowDataModeChanged = _onLowDataModeChanged;
 
@@ -1086,6 +1106,7 @@ class NostrController {
       _wireBlobDrops(service);
       _wireSignerHooks(service);
       service.onDmAccepted = _onDmAccepted;
+      service.receiptsOff = () => receiptsOff;
       service.setBlockedRelays(_ref.read(blockedRelaysProvider));
       service.anonKeys = () => _anonBotPubkeys().toSet();
       service.anonLane = _anonBotLane;
@@ -1100,7 +1121,9 @@ class NostrController {
           _attest ??= _newAttest();
       appAttestAuthority = attest.authorityPubkey;
       final selfPubkey = signer?.pubkey;
-      if (selfPubkey != null && attest.restore(selfPubkey)) {
+      if (selfPubkey != null &&
+          !_attestRotatingKey() &&
+          attest.restore(selfPubkey)) {
         service.setAttestBadge(attest.badge, selfPubkey);
       }
       unawaited(_ensureAttestBadge());
@@ -1164,11 +1187,12 @@ class NostrController {
         );
       };
 
+      KeyValueStore.holdSessionKeysFor(this, _throwawayNeedles);
       _dropOtherInflight(identity.pubkey);
-      if (identityService.leftThrowawayMode) {
+      if (!savedSyncAllowed) {
         _dropStoredLightningKeys();
         _dropThrowawayLeftovers(identity.pubkey);
-        unawaited(_dropThrowawayGroupKeys(identity.pubkey));
+        unawaited(_dropThrowawayGroupKeys());
       }
       // Durable (logged-in) identities also use the PM archive; best-effort.
       _initStorageSync(identity, signer);
@@ -1346,6 +1370,7 @@ class NostrController {
     final attest = _attest;
     final pubkey = service?.signer?.pubkey;
     if (service == null || attest == null || pubkey == null) return;
+    if (_attestRotatingKey()) return;
     if (service.attestBadge != null && attest.badgeFor(pubkey) != null) return;
     if (attest.badgeFor(pubkey) == null && attest.inFlight == null) {
       await _ensureAttestBadge();
@@ -1354,12 +1379,18 @@ class NostrController {
     if (identical(_service, service)) service.setAttestBadge(badge, pubkey);
   }
 
+  bool _attestRotatingKey() => _geoPresenceRotatingKey();
+
   Future<void>? _channelSendTail;
+
+  _KeyChain? _keyChain;
+
+  Future<void>? _ephemeralKeepTail;
 
   bool _attestPendingFor(NostrService service) {
     final attest = _attest;
     final pubkey = service.signer?.pubkey;
-    if (attest == null || pubkey == null) return false;
+    if (attest == null || pubkey == null || _attestRotatingKey()) return false;
     return attest.badgeFor(pubkey) == null && attest.inFlight != null;
   }
 
@@ -1367,7 +1398,7 @@ class NostrController {
   Future<void> _ensureAttestBadge() async {
     final service = _service;
     final signer = service?.signer;
-    if (service == null || signer == null) return;
+    if (service == null || signer == null || _attestRotatingKey()) return;
     final attest =
         _attest ??= _newAttest();
     appAttestAuthority = attest.authorityPubkey;
@@ -2008,6 +2039,8 @@ class NostrController {
     _sentChannelReadReceipts.clear();
     _sentPmReadReceipts.clear();
     _reactionToggleTracker.clear();
+    _channelReactionSigners.clear();
+    _ref.read(appStateProvider.notifier).releaseOwnReactionKeys();
 
     // The sync binding captured the old signer.
     final settings = _ref.read(settingsProvider.notifier);
@@ -2015,6 +2048,7 @@ class NostrController {
     settings.onPrefChanged = null;
     // These hooks captured the old identity.
     settings.activePubkey = null;
+    settings.onKeypairModeChanged = null;
     settings.onLowDataModeChanged = null;
     settings.onGroupChatPMOnlyModeChanged = null;
     _mainGeohash = '';
@@ -2204,6 +2238,11 @@ class NostrController {
     if (_settingsSyncTimer == null || sync == null || !_settingsHydrated) {
       return;
     }
+    final mode = _ref.read(settingsProvider.notifier).keypairMode;
+    if (_identity?.loginMethod == null &&
+        (mode == 'random' || mode == 'hardcore')) {
+      return;
+    }
     _settingsSyncTimer?.cancel();
     _settingsSyncTimer = null;
     try {
@@ -2284,6 +2323,7 @@ class NostrController {
       StorageKeys.autoEphemeralNick,
       StorageKeys.autoEphemeralChannel,
       StorageKeys.lastView,
+      StorageKeys.randomKeypairPerSession,
       StorageKeys.colorMode,
       StorageKeys.purchasesCache,
       StorageKeys.activeStyle,
@@ -4579,7 +4619,10 @@ class NostrController {
     // Apply through the sync path, then republish our own sync.
     _applySyncedSettings(transfer.settings, userAcceptedTransfer: true);
     final lightning = transfer.settings['lightningAddress'];
-    if (lightning is String && lightning.isNotEmpty && identity != null) {
+    if (lightning is String &&
+        lightning.isNotEmpty &&
+        identity != null &&
+        savedSyncAllowed) {
       _ref.read(keyValueStoreProvider).setString(
           StorageKeys.lightningAddressFor(identity.pubkey), lightning);
     }
@@ -4853,7 +4896,7 @@ class NostrController {
       if (blockedSender) return;
       _maybeBackfillProfiles(m.pubkey);
       // Best-effort delivery receipt to the sender.
-      if (!m.isOwn && !groupHidden && m.nymMessageId != null) {
+      if (!m.isOwn && !groupHidden && m.nymMessageId != null && !receiptsOff) {
         final ek = _groups?.keysFor(groupId);
         _service?.publishReceipt(
           messageId: m.nymMessageId!,
@@ -4977,6 +5020,7 @@ class NostrController {
         !m.anonLane &&
         !pmHidden &&
         m.nymMessageId != null &&
+        !receiptsOff &&
         !anonSuppressSendTo(m.pubkey)) {
       _service?.publishReceipt(
         messageId: m.nymMessageId!,
@@ -6021,6 +6065,7 @@ class NostrController {
     // Route slash commands to the command handler.
     if (isCommandLine(trimmed)) {
       _dispatcher.handle(trimmed);
+      _rotateAfterSend();
       return;
     }
 
@@ -6321,6 +6366,17 @@ class NostrController {
 
   bool isSendAsEvent(String id) => _sendAsIds.contains(id);
 
+  bool get sendAsAnonymousActive {
+    final identity = _identity;
+    if (identity == null) return true;
+    if (identity.loginMethod != null) return false;
+    final kv = _ref.read(keyValueStoreProvider);
+    if (isThrowawayKeypairMode(kv.getString(StorageKeys.keypairMode) ?? '')) {
+      return true;
+    }
+    return kv.getBool(StorageKeys.randomKeypairPerSession);
+  }
+
   bool get sendAsOnline => _ref.read(appStateProvider).connectedRelays > 0;
 
   Future<List<SendAsRow>> sendAsMenuRows(String content,
@@ -6346,7 +6402,7 @@ class NostrController {
         view.kind != ViewKind.channel ||
         isCommandLine(trimmed) ||
         PanicWipe.inProgress ||
-        _identity == null) {
+        sendAsAnonymousActive) {
       return const SendAsResult.refused();
     }
     final mesh = _ref
@@ -6712,6 +6768,7 @@ class NostrController {
             'ev': u.event.toJson(),
             't': u.tier,
             'dm': u.dm,
+            if (NostrService.isReceiptWrap(u.event.id)) 'rc': true,
           },
       ],
       'r': [
@@ -6742,6 +6799,7 @@ class NostrController {
       try {
         final ev = NostrEvent.fromJson(Map<String, dynamic>.from(x['ev'] as Map));
         if (ev.id.isEmpty || ev.sig.isEmpty) continue;
+        if (x['rc'] == true) NostrService.noteReceiptWrap(ev.id);
         final t = x['t'];
         out.add(UnsentEvent(ev,
             tier: t is int ? t : WrapTier.critical, dm: x['dm'] == true));
@@ -6990,6 +7048,10 @@ class NostrController {
 
   Future<void> _publishCarried(NostrService service) async {
     for (final u in List<UnsentEvent>.of(_carried)) {
+      if (service.dropsQueued(u.event)) {
+        _carried.removeWhere((c) => c.event.id == u.event.id);
+        continue;
+      }
       var n = 0;
       try {
         n = await service.pool.publish(u.event);
@@ -7003,6 +7065,7 @@ class NostrController {
 
   /// Sends the mesh carried while offline, published to Nostr once relays return; drops fail the bubble.
   late final MeshOutbox _meshOutbox = MeshOutbox(onDropped: (localId) {
+    _meshOutboxKeys.remove(localId);
     try {
       _ref.read(appStateProvider.notifier).markOptimisticFailed(localId);
     } catch (_) {}
@@ -7012,6 +7075,7 @@ class NostrController {
   bool _meshOutboxLoaded = false;
   bool _flushingMeshOutbox = false;
   bool _meshOutboxFlushAgain = false;
+  final Map<String, MeshChannelKey> _meshOutboxKeys = {};
   final Map<String, Future<NostrEvent?>> _meshOutboxSigning = {};
 
   /// Loads the persisted outbox so sends queued before a kill survive the restart.
@@ -7033,12 +7097,13 @@ class NostrController {
   }
 
   /// Retains a mesh-carried send for republishing; the caller excludes ghost-pinned and mesh-only peers.
-  void enqueueMeshOutbox(MeshOutboxEntry entry) {
+  void enqueueMeshOutbox(MeshOutboxEntry entry, {MeshChannelKey? key}) {
     _loadMeshOutbox();
     final owner = _identity?.pubkey;
     _meshOutbox.add(entry.owner == null && owner != null && owner.isNotEmpty
         ? entry.ownedBy(owner)
         : entry);
+    if (key != null && key.signer != null) _meshOutboxKeys[entry.localId] = key;
     _persistMeshOutbox();
   }
 
@@ -7064,13 +7129,16 @@ class NostrController {
     for (final e in held) {
       if (!e.ownerless) continue;
       _meshOutbox.remove(e.localId);
+      _meshOutboxKeys.remove(e.localId);
       try {
         _ref.read(appStateProvider.notifier).markOptimisticFailed(e.localId);
       } catch (_) {}
     }
     final due = [
       for (final e in held)
-        if (!attempted.contains(e.localId) && e.belongsTo(identity.pubkey))
+        if (!attempted.contains(e.localId) &&
+            (e.belongsTo(identity.pubkey) ||
+                _queuedUnderChain(e.localId, identity)))
           e,
     ];
     if (due.isEmpty) {
@@ -7084,6 +7152,8 @@ class NostrController {
         final sent = await _publishMeshOutboxEntry(entry, service, identity);
         if (sent) {
           _meshOutbox.remove(entry.localId);
+          _meshOutboxKeys.remove(entry.localId);
+          _keyChain?.queued.remove(entry.localId);
         } else {
           // `noteAttempt` drops and fails the bubble at the ceiling.
           _meshOutbox.noteAttempt(entry.localId);
@@ -7109,6 +7179,8 @@ class NostrController {
     required bool buildOnly,
     String? threadRoot,
     String? meshMessageId,
+    EventSigner? signer,
+    String? nym,
   }) {
     final isGeo = _ref
         .read(appStateProvider)
@@ -7118,7 +7190,8 @@ class NostrController {
       buildOnly: buildOnly,
       channelKey: channelKey,
       content: content,
-      nym: _wireNym(identity),
+      nym: nym ?? _wireNym(identity),
+      signerOverride: signer,
       geohash: isGeo ? channelKey : null,
       emojiTags: [
         ..._ref
@@ -7142,6 +7215,7 @@ class NostrController {
     required int createdAtSec,
     String? threadRoot,
     String? meshMessageId,
+    MeshChannelKey? key,
     String? localId,
   }) {
     final built = _buildMeshOutboxEvent(
@@ -7150,6 +7224,7 @@ class NostrController {
       createdAtSec: createdAtSec,
       threadRoot: threadRoot,
       meshMessageId: meshMessageId,
+      key: key,
     );
     if (localId == null || localId.isEmpty) return built;
     late final Future<NostrEvent?> signing;
@@ -7176,10 +7251,12 @@ class NostrController {
     required int createdAtSec,
     String? threadRoot,
     String? meshMessageId,
+    MeshChannelKey? key,
   }) async {
     final service = _service;
     final identity = _identity;
     if (service == null || identity == null) return null;
+    if (key != null && !key.holds) return null;
     try {
       final built = await _channelEventForOutbox(
         service: service,
@@ -7190,13 +7267,10 @@ class NostrController {
         threadRoot: threadRoot,
         meshMessageId: meshMessageId,
         buildOnly: true,
+        signer: key?.signer,
+        nym: key?.nym,
       );
-      final live = _identity;
-      if (!identical(_service, service) ||
-          live == null ||
-          !_sendKeyHolds(identity, live, service)) {
-        return null;
-      }
+      if (key != null && !key.holds) return null;
       return built;
     } catch (_) {
       return null;
@@ -7276,10 +7350,25 @@ class NostrController {
             }
             // Fall through and rebuild rather than lose the message.
           }
+          final key = _meshOutboxKeys[entry.localId];
+          if (key != null) {
+            final rebuilt = await _buildMeshOutboxEvent(
+              channelKey: entry.target,
+              content: entry.content,
+              createdAtSec: entry.createdAtSec,
+              threadRoot: entry.threadRoot,
+              meshMessageId: entry.meshMessageId,
+              key: key,
+            );
+            return rebuilt != null &&
+                await _replayMeshOutboxEvent(entry, rebuilt.toJson(), service);
+          }
           final live = _identity ?? identity;
+          final claim = _claimChannelKey(service, live);
           final signed = await _channelEventForOutbox(
             service: service,
             identity: live,
+            signer: claim.signer,
             channelKey: entry.target,
             content: entry.content,
             createdAtSec: entry.createdAtSec,
@@ -8376,6 +8465,9 @@ class NostrController {
     }
 
     final action = pqRootDecide(
+      throwawayKeypair: _ref
+          .read(keyValueStoreProvider)
+          .getBool(StorageKeys.randomKeypairPerSession, defaultValue: false),
       recordLoadSucceeded: sync.pqRootLoadSucceeded,
       recordPresent: rowPresent,
       recordReadable: recordReadable,
@@ -8471,6 +8563,9 @@ class NostrController {
     final seed = pqRootSeedForKey(
       holdRoot: _pqRoot != null,
       localKey: identity.privkey != null,
+      throwawayKeypair: _ref
+          .read(keyValueStoreProvider)
+          .getBool(StorageKeys.randomKeypairPerSession, defaultValue: false),
       pendingForThisKey: pending != null && pending.pubkey == identity.pubkey,
       freshKey: freshKey,
     );
@@ -8645,6 +8740,7 @@ class NostrController {
     required String recipientPubkey,
     void Function(NostrEvent wrap)? onWrap,
     String? queuedKey,
+    _ChannelClaim? claim,
     Identity? sender,
   }) async {
     final service = _service;
@@ -8655,18 +8751,18 @@ class NostrController {
     try {
       await ensurePqAnnouncement(recipientPubkey);
     } catch (_) {}
-    if (sender != null) {
+    if (claim != null) {
       final live = _identity;
       if (!identical(_service, service) ||
           live == null ||
-          !_sendKeyHolds(identity, live, service)) {
+          !_claimHolds(claim, identity, live, service)) {
         throw StateError('identity changed');
       }
     }
 
     final plan = _pmPlanFor(identity, recipientPubkey);
 
-    final signerSend = service.signer?.isRemote ?? false;
+    final signerSend = (claim?.signer ?? service.signer)?.isRemote ?? false;
     final noteBitchat =
         plan.bitchat && signerSend && recipientPubkey != identity.pubkey;
 
@@ -8709,12 +8805,13 @@ class NostrController {
       bitchatRumors: bitchatRumors,
       sendNymWrap: plan.nym,
       recipientKemPublicKey: plan.kemPublicKey,
-      selfKemPublicKey: pqSelfKey(),
+      selfKemPublicKey: claim?.signer != null ? null : pqSelfKey(),
       recipientLayered: plan.layered,
       // Our own copy: layered unless a live device on this account only opens the combined format.
       selfLayered: pqSelfUsesLayered(),
       wrapTags: PmLogic.supportWrapTags(supportToken),
       queuedKey: queuedKey,
+      signerOverride: claim?.signer,
     );
     if (sent && noteBitchat) {
       _noteSignerCannotReachBitchat(identity.pubkey, recipientPubkey);
@@ -8845,12 +8942,13 @@ class NostrController {
     required String nymMessageId,
     required UnsignedEvent rumor,
     required String recipientPubkey,
+    List<NostrEvent>? wraps,
   }) {
     _pendingDms[nymMessageId] = _PendingDm(
       rumor: rumor,
       recipientPubkey: recipientPubkey,
       lastAttemptMs: DateTime.now().millisecondsSinceEpoch,
-    );
+    )..wraps = wraps;
     _dmRetryTimer ??= Timer.periodic(
       const Duration(milliseconds: _kDmRetryCheckMs),
       (_) => _retryPendingDms(),
@@ -8910,6 +9008,13 @@ class NostrController {
   void debugRetryPendingDmsNow() => _retryPendingDmsOnReconnect();
 
   void _resendPendingDm(NostrService service, _PendingDm pending) {
+    final wraps = pending.wraps;
+    if (wraps != null) {
+      for (final w in wraps) {
+        unawaited(service.pool.publishDm(w));
+      }
+      return;
+    }
     unawaited(_publishDualPm(
       rumor: pending.rumor,
       recipientPubkey: pending.recipientPubkey,
@@ -8983,6 +9088,7 @@ class NostrController {
     final identity = _identity;
     final service = _service;
     if (identity == null || service == null || senderPubkey.isEmpty) return;
+    if (receiptsOff) return;
     final ek = groupId == null ? null : _groups?.keysFor(groupId);
     await service.publishReceipt(
       messageIds: [onceId],
@@ -9056,6 +9162,7 @@ class NostrController {
     final meshBridge = _ref.read(meshControllerProvider.notifier).bridge;
     if (meshBridge != null && meshBridge.shouldSendOverMesh(view)) {
       await meshBridge.sendFromComposer(view, trimmed, threadRoot: threadRoot);
+      if (view.kind != ViewKind.channel) _rotateAfterSend();
       return true;
     }
 
@@ -9066,7 +9173,8 @@ class NostrController {
       if (service == null || identity == null) return false;
       final isGeo = state.channels
           .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
-      final typed = _takeTypingForSend(view);
+      final claim = _claimChannelKey(service, identity);
+      final typed = _takeTypingForSend(view, identity);
       final ahead = _channelSendTail;
       final turn = Completer<void>();
       _channelSendTail = turn.future;
@@ -9088,13 +9196,14 @@ class NostrController {
         final live = _identity;
         if (!identical(_service, service) ||
             live == null ||
-            !_sendKeyHolds(identity, live, service)) {
+            !_claimHolds(claim, identity, live, service)) {
           throw StateError('identity changed');
         }
         final signed = await service.publishChannelMessage(
           channelKey: view.id,
           content: trimmed,
-          nym: _wireNym(live),
+          nym: claim.chain == null ? _wireNym(live) : identity.nym,
+          signerOverride: claim.signer,
           geohash: isGeo ? view.id : null,
           emojiTags: _contentTags(trimmed),
           // Clamped up to the Nymchat floor by the service.
@@ -9118,7 +9227,7 @@ class NostrController {
       } finally {
         if (!turn.isCompleted) turn.complete();
         if (identical(_channelSendTail, turn.future)) _channelSendTail = null;
-        if (typed) _stopTypingAfterSend(view, identity);
+        if (typed) _stopTypingAfterSend(view, identity, claim);
       }
       return true;
     }
@@ -9126,17 +9235,24 @@ class NostrController {
     if (view.kind == ViewKind.pm) {
       // Bot `?` control commands are handled on-device and never encrypted, published, shown or stored.
       if (isVerifiedBot(view.id)) {
+        final botClaim = service != null && identity != null
+            ? _claimChannelKey(service, identity)
+            : null;
+        final claimedSk = identity?.privkey;
+        final hardcore = botClaim?.signer != null && claimedSk != null
+            ? (pk: identity!.pubkey, sk: claimedSk)
+            : null;
         if (botPMCommandRe.hasMatch(canonicalizeCommandInput(trimmed))) {
           unawaited(_ref
               .read(botChatControllerProvider.notifier)
               .handleBotPMCommand(trimmed,
-                  threadRoot: threadRoot, quoteSource: quoteSource));
+                  hardcore: hardcore, threadRoot: threadRoot, quoteSource: quoteSource));
           return true;
         }
         // Route through the engine so exactly one bot-addressed wrap is published and its id rides the paid request.
         unawaited(_ref
             .read(botChatControllerProvider.notifier)
-            .sendUserBotPM(trimmed, quoteSource: quoteSource));
+            .sendUserBotPM(trimmed, hardcore: hardcore, quoteSource: quoteSource));
         return true;
       }
       if (appState.ownSendingWith(view.storageKey, trimmed,
@@ -9155,6 +9271,8 @@ class NostrController {
         appState.markOwnSendState(nymMessageId, DeliveryStatus.failed);
         return false;
       }
+      final claim = _claimChannelKey(service, identity);
+      final typed = _takeTypingUnderClaim(view, claim, identity);
       final base = PmLogic.buildPmRumor(
         selfPubkey: identity.pubkey,
         recipientPubkey: view.id,
@@ -9177,12 +9295,14 @@ class NostrController {
               tags: [...base.tags, ...emojiTags],
               content: base.content,
             );
+      final sentWraps = <NostrEvent>[];
       try {
         await _publishDualPm(
           rumor: rumor,
           recipientPubkey: view.id,
           onWrap: (w) {
             _archiveSentWrap(w);
+            sentWraps.add(w);
             _noteSendingWrap(nymMessageId, w);
             final to = w.tagValue('p');
             if (view.id == identity.pubkey ? to == view.id : to != view.id) {
@@ -9190,6 +9310,7 @@ class NostrController {
             }
           },
           queuedKey: nymMessageId,
+          claim: claim,
           sender: identity,
         );
         _armSendOk(nymMessageId);
@@ -9199,12 +9320,14 @@ class NostrController {
             nymMessageId: nymMessageId,
             rumor: rumor,
             recipientPubkey: view.id,
+            wraps: claim.chain == null ? null : List.of(sentWraps),
           );
         }
       } catch (_) {
         // Publish failed: flip the bubble to failed.
         if (echo != null) appState.markOptimisticFailed(echo.id);
       }
+      if (typed) _sendTypingStopUnderClaim(view, identity, claim);
       return true;
     }
 
@@ -9240,6 +9363,8 @@ class NostrController {
           viewOverride: view);
       groupEcho?.expiresAt = _msgSettings
           .expirationFor(DateTime.now().millisecondsSinceEpoch ~/ 1000);
+      final claim = _claimChannelKey(service, identity);
+      final typed = _takeTypingUnderClaim(view, claim, identity);
       final rumor = GroupLogic.buildGroupMessageRumor(
         group: group,
         selfPubkey: identity.pubkey,
@@ -9275,6 +9400,7 @@ class NostrController {
         // Partial PQ coverage must not read as protected, so the badge carries the count.
         rootSeededFor: pqPeerIsRootSeeded,
         queuedKey: nymMessageId,
+        signerOverride: claim.signer,
         onCoverage: (pq, total, root) => appState.markOwnMessagePq(nymMessageId,
             coverage: (pq: pq, total: total),
             // Our root matters too: the self-archive copy is sealed to it.
@@ -9284,15 +9410,65 @@ class NostrController {
       if (!reached && groupEcho != null) {
         appState.markOptimisticFailed(groupEcho.id);
       }
+      if (typed) _sendTypingStopUnderClaim(view, identity, claim);
       return reached;
     }
     return false;
   }
 
+  /// Random/hardcore removes the saved session nsec; persistent saves the current one if none is stored.
+  Future<void> _onKeypairModeChanged(String mode) async {
+    _throwawayNeedles();
+    _service?.setAddedRelays(_ref.read(addedRelaysProvider.notifier).inUse);
+    final identity = _identity;
+    // Durable logins never touch the ephemeral session key.
+    if (identity == null || identity.loginMethod != null) return;
+    final secure = SecureStore();
+    try {
+      if (mode == 'random' || mode == 'hardcore') {
+        await secure.remove(SecretKeys.sessionNsec);
+        await secure.remove('nym_ephemeral_keys_${identity.pubkey}');
+      } else {
+        _persistGroupStore();
+        final existing = await secure.get(SecretKeys.sessionNsec);
+        if ((existing == null || existing.isEmpty) &&
+            identity.privkey != null) {
+          await secure.set(
+            SecretKeys.sessionNsec,
+            bech32.encodeNsecBytes(identity.privkey!),
+          );
+        }
+      }
+    } catch (_) {
+      // Best-effort.
+    }
+  }
+
+  /// In hardcore ephemeral mode, swaps in a fresh keypair and nym after a send, keeping relay connections.
   void _forgetLastKeyNotifications() {
     notificationTaps.drop();
     NotificationService().takeInitialPayload();
     unawaited(NotificationService.cancelEverything());
+  }
+
+  _ChannelClaim _claimChannelKey(NostrService service, Identity identity) {
+    final signer = service.signer;
+    if (identity.loginMethod != null ||
+        identity.privkey == null ||
+        signer == null ||
+        signer.pubkey != identity.pubkey ||
+        !identical(_service, service) ||
+        !identical(_identity, identity) ||
+        _ref.read(settingsProvider.notifier).keypairMode != 'hardcore') {
+      return (signer: null, chain: null);
+    }
+    final held = _keyChain;
+    final chain = held != null && held.head == identity.pubkey
+        ? held
+        : _KeyChain(identity.pubkey);
+    chain.head = _rotateHardcoreIdentity(service, identity).pubkey;
+    _keyChain = chain;
+    return (signer: signer, chain: chain);
   }
 
   String _wireNym(Identity identity) {
@@ -9304,18 +9480,45 @@ class NostrController {
         : '';
   }
 
-  bool _sendKeyHolds(Identity identity, Identity live, NostrService service) =>
-      service.signer?.pubkey == live.pubkey && live.pubkey == identity.pubkey;
+  bool get _hardcoreRotating {
+    final identity = _identity;
+    return identity != null &&
+        identity.loginMethod == null &&
+        identity.privkey != null &&
+        _ref.read(settingsProvider.notifier).keypairMode == 'hardcore';
+  }
 
-  bool _takeTypingForSend(ChatView view) {
+  bool get hardcoreRotating => _hardcoreRotating;
+
+  EventSigner? _claimActionSigner() {
+    final service = _service;
+    final identity = _identity;
+    if (service == null || identity == null) return null;
+    return _claimChannelKey(service, identity).signer;
+  }
+
+  void _rotateAfterSend() {
+    final service = _service;
+    final identity = _identity;
+    if (service == null || identity == null) return;
+    _claimChannelKey(service, identity);
+  }
+
+  bool _takeTypingForSend(ChatView view, Identity sender) {
     final key = view.storageKey;
     _typingStopTimers.remove(key)?.cancel();
     _typingStartTimers.remove(key)?.cancel();
     _typingThrottle.remove(key);
-    return _typingStartedFor.remove(key);
+    return _typingStartedFor.remove(key) &&
+        !_typingKeyMoved(key, sender.pubkey);
   }
 
-  void _stopTypingAfterSend(ChatView view, Identity identity) {
+  void _stopTypingAfterSend(
+      ChatView view, Identity identity, _ChannelClaim claim) {
+    if (claim.signer != null) {
+      _sendTypingStopUnderClaim(view, identity, claim);
+      return;
+    }
     if (_identity?.pubkey != identity.pubkey) return;
     unawaited(_sendTypingStop(view));
   }
@@ -9325,6 +9528,82 @@ class NostrController {
     _typingStopTimers.remove(key)?.cancel();
     _typingStartTimers.remove(key)?.cancel();
     _typingStartedFor.remove(key);
+  }
+
+  bool _takeTypingUnderClaim(
+      ChatView view, _ChannelClaim claim, Identity sender) {
+    if (claim.signer == null) return false;
+    final key = view.storageKey;
+    _typingStopTimers.remove(key)?.cancel();
+    _typingStartTimers.remove(key)?.cancel();
+    return _typingStartedFor.remove(key) &&
+        !_typingKeyMoved(key, sender.pubkey);
+  }
+
+  void _sendTypingStopUnderClaim(
+      ChatView view, Identity identity, _ChannelClaim claim) {
+    final service = _service;
+    final live = _identity;
+    final signer = claim.signer;
+    if (service == null || live == null || signer == null) return;
+    if (!_claimHolds(claim, identity, live, service)) return;
+    unawaited(_sendTypingStop(view, sender: identity, signerOverride: signer));
+  }
+
+  MeshChannelKey? claimMeshChannelKey(String localId) {
+    final service = _service;
+    final identity = _identity;
+    if (service == null || identity == null) return null;
+    final claim = _claimChannelKey(service, identity);
+    claim.chain?.queued.add(localId);
+    return MeshChannelKey._(identity.pubkey,
+        claim.chain == null ? _wireNym(identity) : identity.nym, claim.signer,
+        () {
+      final live = _identity;
+      return identical(_service, service) &&
+          live != null &&
+          _claimHolds(claim, identity, live, service);
+    });
+  }
+
+  bool _queuedUnderChain(String localId, Identity live) {
+    final chain = _keyChain;
+    return chain != null &&
+        chain.head == live.pubkey &&
+        chain.queued.contains(localId);
+  }
+
+  bool _claimHolds(_ChannelClaim claim, Identity identity, Identity live,
+      NostrService service) {
+    if (service.signer?.pubkey != live.pubkey) return false;
+    final chain = claim.chain;
+    if (chain == null) return live.pubkey == identity.pubkey;
+    return identical(_keyChain, chain) && live.pubkey == chain.head;
+  }
+
+  Identity _rotateHardcoreIdentity(NostrService service, Identity current) {
+    final identityService = IdentityService(
+      kv: _ref.read(keyValueStoreProvider),
+      secure: SecureStore(),
+      secretWrite: _ref.read(identityVaultProvider).secretSet,
+    );
+    final rotated = identityService.nextEphemeral(current);
+    final signer = LocalSigner(rotated.privkey!);
+    service.rotateIdentity(rotated, signer);
+    _identity = rotated;
+    _signer = signer;
+    final ahead = _ephemeralKeepTail;
+    _ephemeralKeepTail = () async {
+      try {
+        await ahead;
+        await identityService.keepEphemeral(rotated);
+      } catch (_) {}
+    }();
+    _ref.read(settingsProvider.notifier).activePubkey = rotated.pubkey;
+    _ref
+        .read(appStateProvider.notifier)
+        .setIdentity(rotated.pubkey, rotated.nym);
+    return rotated;
   }
 
   // Command effects.
@@ -9725,6 +10004,7 @@ class NostrController {
       'notificationLastReadTime',
       'userJoinedChannels',
       'pinnedChannels',
+      'keypairMode',
     ]) {
       transferSettings.remove(k);
     }
@@ -9996,7 +10276,7 @@ class NostrController {
       _groups?.ephemeralKeysForSync()[groupId]?['self'] != null;
 
   void _adoptStorageSync(StorageSync sync) {
-    _storageSync = sync;
+    _storageSync = sync..setLocalOnly(_settingsLocalOnly);
     sync.onRowOversize = _onSyncRowOversize;
   }
 
@@ -10012,10 +10292,20 @@ class NostrController {
     _emitSystemMessage(tr(text));
   }
 
+  bool _settingsLocalOnly() {
+    if (_identity?.loginMethod != null) return false;
+    final mode = _ref.read(settingsProvider.notifier).keypairMode;
+    return mode == 'random' || mode == 'hardcore';
+  }
+
   bool _rowUploadAllowed() {
     if (!_settingsHydrated) {
       _settingsSavePending = true;
       return false;
+    }
+    if (_identity?.loginMethod == null) {
+      final mode = _ref.read(settingsProvider.notifier).keypairMode;
+      if (mode == 'random' || mode == 'hardcore') return false;
     }
     return true;
   }
@@ -10703,7 +10993,14 @@ class NostrController {
   Future<void>? _answerRead;
   int _answerReadAt = 0;
 
-  bool _answerSyncAllowed() => _storageSync != null;
+  bool _answerSyncAllowed() {
+    if (_storageSync == null) return false;
+    if (_identity?.loginMethod == null) {
+      final mode = _ref.read(settingsProvider.notifier).keypairMode;
+      if (mode == 'random' || mode == 'hardcore') return false;
+    }
+    return true;
+  }
 
   Future<void> _settleBeforeAnswer(String groupId) async {
     if (!_answerSyncAllowed() || !_settingsHydrated) return;
@@ -11166,11 +11463,18 @@ class NostrController {
       return false;
     }
 
+    if (_hardcoreRotating) {
+      _emitSystemMessage(tr(
+          'Editing is off in hardcore mode, since your key changes after every message. Send a new message instead.'));
+      return false;
+    }
+
     // Local rewrite first (optimistic).
     appState.applyLocalEdit(messageId, trimmed);
     _markDirty(view.storageKey);
 
     if (service == null || identity == null || !service.canSign) return false;
+    final _ChannelClaim claim = (signer: null, chain: null);
 
     if (view.kind == ViewKind.channel) {
       final isGeo = state.channels
@@ -11188,7 +11492,7 @@ class NostrController {
         tags: tags,
         content: trimmed,
       );
-      final signed = await _signer!.sign(unsigned);
+      final signed = await (claim.signer ?? _signer!).sign(unsigned);
       QueuedSends.instance.register(signed.id, messageId);
       try {
         await service.pool.publish(signed);
@@ -11214,6 +11518,7 @@ class NostrController {
         recipientLayered: peerKem != null,
         selfKemPublicKey: pqSelfKey(),
         selfLayered: pqSelfUsesLayered(),
+        signerOverride: claim.signer,
       );
       return true;
     }
@@ -11243,6 +11548,7 @@ class NostrController {
         onWrap: _archiveSentWrap,
         kemKeyFor: _pqGroupKeyFor,
         layeredFor: _pqGroupLayeredFor,
+        signerOverride: claim.signer,
       );
       return true;
     }
@@ -11278,6 +11584,14 @@ class NostrController {
     }
 
     final kind = originalKind ?? _viewDeletionKind(state);
+    final target = appState.messageById(messageId);
+    if (_hardcoreRotating &&
+        target != null &&
+        target.isOwn &&
+        target.pubkey != identity?.pubkey) {
+      return false;
+    }
+
     // Find the message's channel before removal so the D1 purge can name it.
     String? channelName;
     for (final entry in state.messages.entries) {
@@ -11411,6 +11725,14 @@ class NostrController {
         isPersonHidden: (u) => state.isPersonHidden(u.pubkey, u.nym));
   }
 
+  bool _geoPresenceRotatingKey() {
+    final id = _identity;
+    if (id == null || id.loginMethod != null) return false;
+    return _ref.read(settingsProvider.notifier).keypairMode == 'hardcore';
+  }
+
+  bool get receiptsOff => _geoPresenceRotatingKey();
+
   @visibleForTesting
   GeoPresenceSendPlan geoPresencePlanForTest() =>
       GeoPresence.sendPlan(_geoPresenceInput(_ref.read(appStateProvider)));
@@ -11454,6 +11776,7 @@ class NostrController {
       connected: _service != null && state.connectedRelays > 0,
       meshOnly: mesh,
       locked: false,
+      rotatingKey: _geoPresenceRotatingKey(),
       showInCounts: _ref.read(settingsProvider).channelCounts,
     );
   }
@@ -11836,14 +12159,16 @@ class NostrController {
       _typingStopTimers.remove(key);
       _typingStartTimers.remove(key)?.cancel();
       if (!_typingStartedFor.remove(key)) return;
+      if (_typingKeyMoved(key, _identity?.pubkey)) return;
       unawaited(_sendTypingStop(view));
     });
   }
 
-  Future<void> _sendTypingStop(ChatView view) async {
+  Future<void> _sendTypingStop(ChatView view,
+      {Identity? sender, EventSigner? signerOverride}) async {
     if (chatActivityFor(view.storageKey) != null) return;
     final service = _service;
-    final identity = _identity;
+    final identity = sender ?? _identity;
     if (service == null || identity == null) return;
     if (view.kind == ViewKind.channel) {
       final entry = _ref
@@ -11856,12 +12181,16 @@ class NostrController {
         channelKey: entry.first.key,
         isGeohash: entry.first.isGeohash,
         nym: _wireNym(identity),
+        signerOverride: signerOverride,
       );
       return;
     }
     if (view.kind == ViewKind.pm) {
       if (_anonLaneTypingQuiet(view)) return;
-      await service.publishTyping(status: 'stop', recipients: [view.id]);
+      await service.publishTyping(
+          status: 'stop',
+          recipients: [view.id],
+          signerOverride: signerOverride);
       return;
     }
     if (view.kind != ViewKind.group) return;
@@ -11879,6 +12208,7 @@ class NostrController {
       recipients: others,
       groupId: group.id,
       encryptTo: (pk) => ek.encryptionPubkeyFor(pk, identity.pubkey),
+      signerOverride: signerOverride,
     );
   }
 
@@ -11901,6 +12231,12 @@ class NostrController {
     final key = view.storageKey;
     if (_anonLaneTypingQuiet(view)) return;
     final typist = identity.pubkey;
+    if (_typingKeyMoved(key, typist)) {
+      _typingStartedFor.remove(key);
+      _typingStartTimers.remove(key)?.cancel();
+      _typingThrottle.remove(key);
+    }
+    _typists[key] = typist;
     final now = DateTime.now().millisecondsSinceEpoch;
     _armTypingStop(key, view);
     if (_typingStartedFor.contains(key)) {
@@ -12110,6 +12446,7 @@ class NostrController {
 
   /// Sends a PM read receipt once per message, gated by the read-receipt scope.
   Future<void> sendReadReceipt(String messageId, String peerPubkey) async {
+    if (receiptsOff) return;
     if (!_indicatorScopeAllows(
         _ref.read(settingsProvider).readReceiptsScope, 'pm')) {
       return;
@@ -12153,8 +12490,10 @@ class NostrController {
   /// Channel message ids already read-receipted; capped at 2000, trimmed to 1500.
   final Set<String> _sentChannelReadReceipts = <String>{};
 
-  bool _channelReceiptAllowed() => _indicatorScopeAllows(
-      _ref.read(settingsProvider).readReceiptsScope, 'channel');
+  bool _channelReceiptAllowed() =>
+      !receiptsOff &&
+      _indicatorScopeAllows(
+          _ref.read(settingsProvider).readReceiptsScope, 'channel');
 
   /// Publishes a channel read receipt once per message, never for our own; [isGeohash] picks `g` vs `d`.
   Future<void> sendChannelReadReceipt(
@@ -12236,6 +12575,7 @@ class NostrController {
   /// Publishes a group read receipt to the author's ephemeral key once per message, never for our own.
   Future<void> sendGroupReadReceipt(
       dynamic messageId, String authorPubkey, String groupId) async {
+    if (receiptsOff) return;
     if (!_indicatorScopeAllows(
         _ref.read(settingsProvider).readReceiptsScope, 'group')) {
       return;
@@ -12397,17 +12737,27 @@ class NostrController {
     final self = state.selfPubkey;
 
     final existing = state.reactions[messageId] ?? const [];
-    final remove = existing.any((r) => r.emoji == emoji && r.userReacted);
+    final held = _heldReactionSigner(messageId, emoji);
+    final reacted =
+        held != null || existing.any((r) => r.emoji == emoji && r.userReacted);
+    final remove = reacted;
 
     final meshBridge = _ref.read(meshControllerProvider.notifier).bridge;
     final mesh = meshBridge != null && meshBridge.shouldSendOverMesh(state.view)
         ? meshBridge
         : null;
+    if (remove &&
+        held == null &&
+        mesh == null &&
+        _hardcoreRotating &&
+        isChannelWireKind(kind)) {
+      return false;
+    }
 
     appState.applyReaction(
       messageId: messageId,
       emoji: emoji,
-      reactor: self,
+      reactor: held?.pubkey ?? self,
       removed: remove,
       reactorNym: state.selfNym,
     );
@@ -12443,16 +12793,77 @@ class NostrController {
         channel = state.view.id;
       }
     }
-    await service.publishReaction(
-      messageId: messageId,
-      targetPubkey: target,
-      emoji: emoji,
-      originalKind: kind,
-      geohash: geohash,
-      channel: channel,
-      remove: remove,
-    );
+    final reactionSigner = held ?? _claimActionSigner() ?? service.signer;
+    _holdReactionSigner(messageId, emoji, remove ? null : reactionSigner);
+    NostrEvent? sent;
+    try {
+      sent = await service.publishReaction(
+        signerOverride: reactionSigner,
+        messageId: messageId,
+        targetPubkey: target,
+        emoji: emoji,
+        originalKind: kind,
+        geohash: geohash,
+        channel: channel,
+        remove: remove,
+      );
+    } finally {
+      if (sent == null &&
+          !remove &&
+          identical(_service, service) &&
+          identical(_channelReactionSigners['$messageId $emoji']?.signer,
+              reactionSigner)) {
+        _holdReactionSigner(messageId, emoji, null);
+      }
+    }
     return true;
+  }
+
+  final Map<
+      String,
+      ({
+        String messageId,
+        String emoji,
+        EventSigner signer,
+        NostrService service,
+      })> _channelReactionSigners = {};
+
+  EventSigner? _heldReactionSigner(String messageId, String emoji) {
+    final held = _channelReactionSigners['$messageId $emoji'];
+    if (held == null) return null;
+    final live = identical(held.service, _service) &&
+        (_ref
+                .read(appStateProvider.notifier)
+                .reactorsFor(messageId, emoji)
+                ?.containsKey(held.signer.pubkey) ??
+            false);
+    if (live) return held.signer;
+    _holdReactionSigner(messageId, emoji, null);
+    return null;
+  }
+
+  void _holdReactionSigner(
+      String messageId, String emoji, EventSigner? signer) {
+    final key = '$messageId $emoji';
+    final appState = _ref.read(appStateProvider.notifier);
+    final service = _service;
+    _channelReactionSigners.remove(key);
+    if (signer == null || service == null) {
+      appState.holdOwnReactionKey(messageId, emoji, null);
+      return;
+    }
+    _channelReactionSigners[key] = (
+      messageId: messageId,
+      emoji: emoji,
+      signer: signer,
+      service: service,
+    );
+    appState.holdOwnReactionKey(messageId, emoji, signer.pubkey);
+    if (_channelReactionSigners.length > 2000) {
+      final oldest =
+          _channelReactionSigners.remove(_channelReactionSigners.keys.first)!;
+      appState.holdOwnReactionKey(oldest.messageId, oldest.emoji, null);
+    }
   }
 
   final Map<String, List<Map<String, String>>> _groupReactionQueue = {};
@@ -12501,6 +12912,7 @@ class NostrController {
     final group = appState.groupById(groupId);
     if (service == null || identity == null || group == null) return false;
     final ek = _groups!.keysFor(group.id);
+    final reactionClaim = _claimChannelKey(service, identity);
     final primary = q.last;
     final rest = q.sublist(0, q.length - 1);
     final emojiNotifier = _ref.read(liveCustomEmojiProvider.notifier);
@@ -12525,6 +12937,7 @@ class NostrController {
       rumor: rumor,
       recipients: group.members,
       encryptTo: (pk) => ek.encryptionPubkeyFor(pk, identity.pubkey),
+      signerOverride: reactionClaim.signer,
       onWrap: _archiveSentWrap,
     );
   }
@@ -12688,6 +13101,7 @@ class NostrController {
       return true;
     }
 
+    final reactionClaim = _claimChannelKey(service, identity);
     // 1:1 reaction: gift-wrap to self and peer with ['p', target], ['k', '1059'].
     final rowPeer = row != null && row.isPM && !row.isGroup ? row.conversationPubkey : null;
     final peer = rowPeer != null && rowPeer.isNotEmpty
@@ -12711,6 +13125,7 @@ class NostrController {
     return service.publishGiftWrappedRumor(
       rumor: rumor,
       recipients: [identity.pubkey, peer],
+      signerOverride: reactionClaim.signer,
       // Archive our copy and deposit the peer's so PM reactions restore from D1 on both sides.
       onWrap: _archiveSentWrap,
     );
@@ -12795,7 +13210,8 @@ class NostrController {
       _emitSystemMessage(tr('This poll is closed.'));
       return false;
     }
-    final signed = await service.publishPollEvent(rumor);
+    final signed = await service.publishPollEvent(rumor,
+        signerOverride: _claimChannelKey(service, identity).signer);
     if (signed == null) return false;
     appState.applyLocalVote(pollId, optionIndex);
     return true;
@@ -13465,7 +13881,7 @@ class NostrController {
     } catch (_) {}
     try {
       final groups = _groups;
-      if (groups != null) {
+      if (groups != null && savedSyncAllowed) {
         // Ephemeral secret keys go in the platform keystore, not plaintext SharedPreferences.
         unawaited(SecureStore().set('nym_ephemeral_keys_${identity.pubkey}',
             jsonEncode(groups.ephemeralKeysForStore())));
@@ -13711,7 +14127,8 @@ class NostrController {
       originalKind: originalKind,
       comment: comment,
     );
-    return service.publishZapRequest(rumor);
+    return service.publishZapRequest(rumor,
+        signerOverride: _claimChannelKey(service, identity).signer);
   }
 
   /// Announces a paid message zap: gift-wrapped for PM/group, a signed public receipt for channels; deduped by bolt11.
@@ -14314,6 +14731,10 @@ class NostrController {
   void wireSyncHooksForTest() => _wireSyncHooks();
 
   String? get ownLightningAddress {
+    if (!savedSyncAllowed) {
+      final ln = _cachedKind0Profile?['lud16'];
+      return ln is String ? ln : null;
+    }
     final kv = _ref.read(keyValueStoreProvider);
     final pk = _identity?.pubkey ?? '';
     final stored = (pk.isEmpty
@@ -14329,6 +14750,32 @@ class NostrController {
 
   static final _sessionScopedKey = RegExp(
       r'^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_group_upload_owed_|nym_botpm_inflight_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_seen_first:|nym_seen_marks:|nym_unread_mentions:|nym_scheduled_cache:|nym_search_history:)([0-9a-f]{64})$');
+
+  final Set<String> _throwawayPks = {};
+  final List<String> _throwawayNeedleList = [];
+
+  Iterable<String> _throwawayNeedles() {
+    if (savedSyncAllowed) {
+      if (_throwawayPks.isNotEmpty) {
+        final cur = _identity?.pubkey ?? '';
+        final retired = <String>[
+          for (final p in _throwawayPks)
+            if (p != cur) ...[p, bech32.encodeNpub(p)],
+        ];
+        _throwawayPks.clear();
+        _throwawayNeedleList.clear();
+        _ref.read(keyValueStoreProvider).releaseSession(retired);
+      }
+      return const <String>[];
+    }
+    final pk = _identity?.pubkey ?? '';
+    if (pk.length == 64 && _throwawayPks.add(pk)) {
+      _throwawayNeedleList
+        ..add(pk)
+        ..add(bech32.encodeNpub(pk));
+    }
+    return _throwawayNeedleList;
+  }
 
   void _dropOtherInflight(String selfPk) {
     final kv = _ref.read(keyValueStoreProvider);
@@ -14349,12 +14796,11 @@ class NostrController {
 
   static final _groupKeysEntry = RegExp(r'^nym_ephemeral_keys_[0-9a-f]{64}$');
 
-  Future<void> _dropThrowawayGroupKeys(String selfPk) async {
+  Future<void> _dropThrowawayGroupKeys() async {
     final secure = SecureStore();
     try {
       final all = await secure.readAll();
       for (final k in all.keys.where(_groupKeysEntry.hasMatch).toList()) {
-        if (k == 'nym_ephemeral_keys_$selfPk') continue;
         await secure.remove(k);
       }
     } catch (_) {}
@@ -14368,6 +14814,7 @@ class NostrController {
   }
 
   bool _lnKind0MayFill(int createdAt) {
+    if (!savedSyncAllowed) return true;
     final ts =
         PrefStamps.get(_ref.read(keyValueStoreProvider), 'lightningAddress');
     return ts <= 0 || (createdAt > 0 && createdAt * 1000 > ts);
@@ -14393,6 +14840,10 @@ class NostrController {
   }
 
   void setOwnLightningAddress(String value) {
+    if (!savedSyncAllowed) {
+      _dropStoredLightningKeys();
+      return;
+    }
     final kv = _ref.read(keyValueStoreProvider);
     final pk = _identity?.pubkey ?? '';
     final ln = value.trim();
@@ -17409,16 +17860,26 @@ class NostrController {
           ? null
           : _ref.read(appStateProvider.notifier).groupById(groupId);
       if (groupId != null && (groups == null || g == null)) return false;
+      final claimed = _claimChannelKey(service, identity).signer;
+      final sealed = claimed == null
+          ? rumor
+          : UnsignedEvent(
+              pubkey: claimed.pubkey,
+              createdAt: rumor.createdAt,
+              kind: rumor.kind,
+              tags: rumor.tags,
+              content: rumor.content);
       if (g != null) {
         return await groups!.sendRumor(
           group: g,
           selfPubkey: identity.pubkey,
-          rumor: rumor,
+          rumor: sealed,
           recipients: recipients,
+          signerOverride: claimed,
         );
       }
       return await service.publishGiftWrappedRumor(
-          rumor: rumor, recipients: recipients);
+          rumor: sealed, recipients: recipients, signerOverride: claimed);
     } catch (_) {
       return false;
     }
@@ -17576,6 +18037,14 @@ class NostrController {
 
   bool get selfWrapPq2 => _storageSync?.pqSealToSelf ?? true;
 
+  bool get savedSyncAllowed {
+    if (_identity?.loginMethod == null) {
+      final mode = _ref.read(settingsProvider.notifier).keypairMode;
+      if (mode == 'random' || mode == 'hardcore') return false;
+    }
+    return true;
+  }
+
   Future<bool> publishSavedMessages(Map<String, dynamic> saved) async {
     final sync = _storageSync;
     if (sync == null) return false;
@@ -17632,6 +18101,7 @@ class NostrController {
       server: _storageSync != null && _identity != null,
       online: _ref.read(appStateProvider).connectedRelays > 0,
       localKey: _identity?.privkey != null,
+      hardcore: _hardcoreRotating,
     );
   }
 
@@ -17857,6 +18327,9 @@ class NostrController {
     final service = _service;
     final identity = _identity;
     final online = _ref.read(appStateProvider).connectedRelays > 0;
+    final keepSigner = online && service != null && identity != null
+        ? _claimChannelKey(service, identity).signer
+        : null;
     if (storageKey.startsWith('group-')) {
       final groupId = storageKey.substring(6);
       final group = _ref.read(appStateProvider.notifier).groupById(groupId);
@@ -17867,6 +18340,7 @@ class NostrController {
       var any = false;
       for (final pk in group.members) {
         final ok = await service.publishControlRumor(
+          signerOverride: keepSigner,
           tags: chat_tools.keepTags([nid], kept, null, groupId),
           recipientPubkey: pk,
           encryptToPubkey: ek?.encryptionPubkeyFor(pk, identity.pubkey),
@@ -17887,6 +18361,7 @@ class NostrController {
     var any = false;
     for (final to in {peer, identity.pubkey}) {
       final ok = await service.publishControlRumor(
+          signerOverride: keepSigner,
         tags: chat_tools.keepTags([nid], kept, to, null),
         recipientPubkey: to,
         createdAt: at,
@@ -17952,7 +18427,7 @@ class NostrController {
   int _settingsSyncDue = 0;
   int _settingsSyncDelay = 0;
 
-  /// Debounced (5s) settings publish; skipped without sync; deferred until hydrated.
+  /// Debounced (5s) settings publish; skipped without sync or for random/hardcore ephemeral keys; deferred until hydrated.
   void syncSettings({Duration delay = const Duration(seconds: 5)}) {
     if (_inRemoteApply) return;
     // Mark dirty before any early return; the edit is already in KV.
@@ -17964,6 +18439,10 @@ class NostrController {
     if (!_settingsHydrated) {
       _settingsSavePending = true;
       return;
+    }
+    if (_identity?.loginMethod == null) {
+      final mode = _ref.read(settingsProvider.notifier).keypairMode;
+      if (mode == 'random' || mode == 'hardcore') return;
     }
     _queueSettingsFlush(sync, delay);
   }
@@ -17979,6 +18458,10 @@ class NostrController {
       [Duration delay = const Duration(seconds: 5)]) {
     final sync = _storageSync;
     if (sync == null || !_settingsHydrated) return;
+    if (_identity?.loginMethod == null) {
+      final mode = _ref.read(settingsProvider.notifier).keypairMode;
+      if (mode == 'random' || mode == 'hardcore') return;
+    }
     _queueSettingsFlush(sync, delay);
   }
 
@@ -18040,6 +18523,10 @@ class NostrController {
     if (!_settingsHydrated) {
       _settingsSavePending = true;
       return;
+    }
+    if (_identity?.loginMethod == null) {
+      final mode = _ref.read(settingsProvider.notifier).keypairMode;
+      if (mode == 'random' || mode == 'hardcore') return;
     }
     _settingsSyncTimer?.cancel();
     _settingsSyncTimer = null;
@@ -18933,14 +19420,17 @@ class NostrController {
   set signerForTest(EventSigner s) => _signer = s;
 
   Map<String, int> _reportRecord() {
-    final owner = 'id:${_identity?.pubkey ?? ''}';
+    final local = _settingsLocalOnly();
+    final owner = local ? 'local' : 'id:${_identity?.pubkey ?? ''}';
     final cur = _reported;
     if (cur != null && _reportedOwner == owner) return cur;
     Object? raw;
-    try {
-      final s = _ref.read(keyValueStoreProvider).getString(ReportRecord.storeKey);
-      if (s != null && s.isNotEmpty) raw = jsonDecode(s);
-    } catch (_) {}
+    if (!local) {
+      try {
+        final s = _ref.read(keyValueStoreProvider).getString(ReportRecord.storeKey);
+        if (s != null && s.isNotEmpty) raw = jsonDecode(s);
+      } catch (_) {}
+    }
     _reportedOwner = owner;
     return _reported = ReportRecord.merge(raw, null);
   }
@@ -19042,6 +19532,7 @@ class NostrController {
     _reported = ReportRecord.add(
         _reportRecord(), key, DateTime.now().millisecondsSinceEpoch ~/ 1000);
     reportedRevision.value++;
+    if (_reportedOwner == 'local') return;
     try {
       _ref
           .read(keyValueStoreProvider)
@@ -19051,7 +19542,7 @@ class NostrController {
   }
 
   void _applyReportedSync(Object? raw) {
-    if (raw is! Map) return;
+    if (raw is! Map || _settingsLocalOnly()) return;
     final cur = _reportRecord();
     final next = ReportRecord.merge(cur, raw);
     if (jsonEncode(next) == jsonEncode(cur)) return;
@@ -19082,14 +19573,17 @@ class NostrController {
     }
     if (key.isNotEmpty) _reportSending.add(key);
     try {
+      final signWith = _hardcoreRotating
+          ? LocalSigner(keys.generatePrivateKey())
+          : liveSigner;
       final unsigned = UnsignedEvent(
-        pubkey: liveSigner.pubkey,
+        pubkey: signWith.pubkey,
         createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
         kind: 1984,
         tags: tags,
         content: '',
       );
-      final signed = await liveSigner.sign(unsigned);
+      final signed = await signWith.sign(unsigned);
       if (hook != null) {
         await hook(signed);
       } else {
@@ -19097,7 +19591,7 @@ class NostrController {
       }
       final typed = details ?? '';
       if (typed.trim().isNotEmpty) {
-        unawaited(_sendReportDetails(signed, typed, liveSigner));
+        unawaited(_sendReportDetails(signed, typed, signWith));
       }
       _noteReported(key);
       _emitSystemMessage(tr('Report submitted successfully'));
@@ -20075,6 +20569,7 @@ class NostrController {
     bot.bind(
       pubkey: identity.pubkey,
       privkey: identity.privkey,
+      refreshOnSwitch: !_hardcoreRotating,
     );
     // `?clear` also purges the D1 PM archive and syncs the cleared-at/welcomed markers.
     bot.pmArchivePurger = purgeBotPmArchive;
@@ -20104,11 +20599,13 @@ class NostrController {
     }
     _typingStopTimers.clear();
     _typingStartedFor.clear();
+    _typists.clear();
   }
 
   Future<void> dispose() async {
     _answersClosed = true;
     _cancelTypingTimers();
+    KeyValueStore.holdSessionKeysFor(this, null);
     _stopGeoPresenceSend();
     _geoPresenceViewSub?.close();
     _geoPresenceViewSub = null;
@@ -20577,4 +21074,21 @@ class _AnonPresence {
   int nextAt = 0;
   int lastAt = 0;
   int stopAtMs = 0;
+}
+
+typedef _ChannelClaim = ({EventSigner? signer, _KeyChain? chain});
+
+class _KeyChain {
+  _KeyChain(this.head);
+  String head;
+  final Set<String> queued = {};
+}
+
+class MeshChannelKey {
+  MeshChannelKey._(this.pubkey, this.nym, this.signer, this._holds);
+  final String pubkey;
+  final String nym;
+  final EventSigner? signer;
+  final bool Function() _holds;
+  bool get holds => _holds();
 }

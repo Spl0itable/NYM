@@ -339,6 +339,7 @@ Object.assign(NYM.prototype, {
     },
 
     _lnStore(addr, global) {
+        if (this._settingsSyncLocal()) { this._lnDropStored(); return; }
         const v = typeof addr === 'string' ? addr.trim() : '';
         try {
             if (v) {
@@ -972,7 +973,7 @@ Object.assign(NYM.prototype, {
                 zapRequest.tags.push(['k', '0']);
             }
 
-            const signedEvent = await this.signEvent(zapRequest);
+            const signedEvent = await (zapClaim ? this._signClaimed(zapRequest, zapClaim) : this.signEvent(zapRequest));
             this._lastSignedZapRequest = signedEvent;
 
             return signedEvent;

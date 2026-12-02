@@ -364,6 +364,13 @@
             // pqSupported, not pqCapable: for a signer the root is what makes it capable (avoids a deadlock).
             if (!this.pqSupported()) return 'unavailable';
             this._pqRootClearRetry();
+            if (this._pqThrowawayIdentity()) {
+                this._pqRootSettled = true;
+                this._pqRootRecord = null;
+                this._pqRootRowUnreadable = false;
+                this._pqRootLocked = false;
+                return 'skipped';
+            }
             this._pqRootSettled = true;
             this._pqRootRecord = this._pqRootValidRecord(record) ? record : null;
             this._pqRootRowUnreadable = !!rowPresent && !this._pqRootRecord;
@@ -439,7 +446,7 @@
         },
 
         pqRootPresetNew() {
-            if (!this.pubkey || !this.pqSupported()) return null;
+            if (!this.pubkey || !this.pqSupported() || this._pqThrowawayIdentity()) return null;
             if (this.pqRoot()) return null;
             let code;
             try { code = window.NymCrypto.pqRootEncode(window.NymCrypto.pqGenerateRoot()); } catch (_) { return null; }
@@ -463,6 +470,15 @@
             if (!p || p.pubkey !== this.pubkey) return null;
             this._pqRootPreset = null;
             return p.code;
+        },
+
+        _pqThrowawayIdentity() {
+            if (this.connectionMode !== 'ephemeral') return false;
+            try {
+                const mode = localStorage.getItem('nym_keypair_mode')
+                    || (localStorage.getItem('nym_random_keypair_per_session') === 'true' ? 'random' : 'persistent');
+                return mode === 'random' || mode === 'hardcore';
+            } catch (_) { return true; }
         },
 
         pqRootRowUnreadable() { return !!this._pqRootRowUnreadable; },

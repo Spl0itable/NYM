@@ -44,7 +44,7 @@ export const SCHEDULE_DDL = [
   "CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled (status, next_try)"
 ];
 
-export const APP_RELAY = "wss://relay.nymchat.app";
+const APP_RELAY = "wss://relay.nymchat.app";
 const APP_RELAY_ONLY_KINDS = new Set([23333, 7, 30078, 24420, 24421]);
 const APP_RELAY_ONLY_CHANNEL = "nymchat";
 const CHANNEL_KINDS = new Set([20000, 23333]);
@@ -316,7 +316,7 @@ export async function handleScheduleAction(context, body, authOk) {
   return json({ error: "Unknown action" }, 400);
 }
 
-export function connectUrlFor(env, url, proxyHost) {
+function connectUrlFor(env, url, proxyHost) {
   if (url !== APP_RELAY) return url;
   const secret = env && env.NYMCHAT_PROXY_SECRET;
   if (!secret) return null;

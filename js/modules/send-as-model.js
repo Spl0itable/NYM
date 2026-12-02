@@ -23,7 +23,7 @@
     const HEX = /^[0-9a-f]{64}$/;
     const PROBE_KEYS = Object.freeze([
         'nym_nostr_login_nsec', 'nym_session_nsec', 'nym_dev_nsec', 'nym_vault_enabled',
-        'nym_ai_consent',
+        'nym_keypair_mode', 'nym_random_keypair_per_session', 'nym_ai_consent',
         'nym_nostr_login_profile', 'nym_auto_ephemeral_nick',
     ]);
 
@@ -33,7 +33,7 @@
 
     function canSendAs(ctx) {
         const c = ctx || {};
-        return !!c.loggedIn && (c.surface || 'channel') === 'channel'
+        return !!c.loggedIn && !c.anonymousActive && (c.surface || 'channel') === 'channel'
             && !c.editing && !c.mesh && !c.command;
     }
 
@@ -54,6 +54,7 @@
         if (!HEX.test(pk) || pk === activePubkey) return false;
         const m = str(a.method);
         if (!METHODS.includes(m)) return false;
+        if (m === 'ephemeral' && (a.keypairMode === 'random' || a.keypairMode === 'hardcore')) return false;
         return (str(a.signer) || 'none') !== 'none';
     }
 
@@ -106,6 +107,13 @@
         return values.some((v) => !!v) ? 'key' : 'none';
     }
 
+    function keypairMode(get) {
+        const g = typeof get === 'function' ? get : () => null;
+        const m = str(g('nym_keypair_mode'));
+        if (m) return m;
+        return g('nym_random_keypair_per_session') === 'true' ? 'random' : '';
+    }
+
     function nymFrom(get, method, fallback) {
         const g = typeof get === 'function' ? get : () => null;
         let nym = '';
@@ -131,6 +139,6 @@
 
     G.NymSendAs = Object.freeze({
         STRINGS, METHODS, PROBE_KEYS,
-        canSendAs, rows, section, text, secretNames, signerState, nymFrom, difficulty,
+        canSendAs, rows, section, text, secretNames, signerState, keypairMode, nymFrom, difficulty,
     });
 })();

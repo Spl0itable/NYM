@@ -484,6 +484,7 @@ window.nymHaptic = function (kind) {
         'clearLocalStorageCache':     function () { window.clearLocalStorageCache(); },
         'resetSettings':              function () { window.resetSettings(); },
         'deleteAccountAndWipe':       function () { window.deleteAccountAndWipe(); },
+        'onRandomKeypairChange':      function (_e, t) { window.onRandomKeypairChange(t); },
         'onSettingFieldChange':       function (_e, t) { window.onSettingFieldChange(t); },
         'onAutoEphemeralChange':      function (_e, t) { window.onAutoEphemeralChange(t); },
 
