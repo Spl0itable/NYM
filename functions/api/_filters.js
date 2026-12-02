@@ -12,6 +12,9 @@ const PACK_URL_MAX = 500;
 const PACK_URLS_MAX = 3000;
 const PACK_URL_CHUNK = 50;
 const PACK_URLS_TTL_S = 600;
+const NICK_SUFFIX = /#[0-9a-f]{4}$/i;
+const NICK_MAX = 4096;
+const RX_NICK_TAG = /\[\s*"n"\s*,\s*"/g;
 
 export const NOPE_DDL = [
   "CREATE TABLE IF NOT EXISTS nope (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, value TEXT NOT NULL, " +
@@ -180,7 +183,10 @@ export function rawField(raw, name, max) {
   const key = '"' + name + '":"';
   const idx = raw.indexOf(key, b);
   if (idx === -1) return null;
-  let i = idx + key.length;
+  return rawString(raw, idx + key.length, max);
+}
+
+function rawString(raw, i, max) {
   let out = "";
   const lim = Math.min(raw.length, i + (max || 4096));
   while (i < lim) {
@@ -241,6 +247,34 @@ export function textHit(set, text) {
   return false;
 }
 
+function nickHit(set, nick) {
+  if (typeof nick !== "string" || !nick) return false;
+  const low = nick.replace(NICK_SUFFIX, "").toLowerCase();
+  if (!low) return false;
+  for (let i = 0; i < set.t.length; i++) if (low.indexOf(set.t[i]) !== -1) return true;
+  return false;
+}
+
+function tagsNickHit(set, tags) {
+  if (!set || !set.t || !set.t.length || !Array.isArray(tags)) return false;
+  for (const t of tags) if (Array.isArray(t) && t[0] === "n" && nickHit(set, t[1])) return true;
+  return false;
+}
+
+function rawNickHit(set, raw) {
+  if (!set || !set.t || !set.t.length || typeof raw !== "string") return false;
+  const b = afterBrace(raw);
+  if (b === -1) return false;
+  const tagsAt = raw.indexOf('"tags":', b);
+  if (tagsAt === -1) return false;
+  RX_NICK_TAG.lastIndex = tagsAt;
+  let m;
+  while ((m = RX_NICK_TAG.exec(raw)) !== null) {
+    if (nickHit(set, rawString(raw, m.index + m[0].length, NICK_MAX))) return true;
+  }
+  return false;
+}
+
 export function frameHit(set, raw) {
   if (!set || !set.n) return false;
   if (set.p.size) {
@@ -256,6 +290,7 @@ export function frameHit(set, raw) {
     const k = rawKind(raw);
     if (k === 1059 || k === 1060 || k === 13) return false;
     if (textHit(set, rawField(raw, "content", 16384))) return true;
+    if (rawNickHit(set, raw)) return true;
   }
   return false;
 }
@@ -267,7 +302,10 @@ export function eventHit(set, ev) {
   const id = typeof ev.id === "string" ? ev.id.toLowerCase() : "";
   if (id && set.e.has(id)) return set.e.get(id);
   if (ev.kind === 30030 && packHit(set, ev)) return "shadow";
-  if (ev.kind !== 1059 && ev.kind !== 1060 && ev.kind !== 13 && typeof ev.content === "string" && textHit(set, ev.content)) return "shadow";
+  if (ev.kind !== 1059 && ev.kind !== 1060 && ev.kind !== 13) {
+    if (typeof ev.content === "string" && textHit(set, ev.content)) return "shadow";
+    if (tagsNickHit(set, ev.tags)) return "shadow";
+  }
   return null;
 }
 
@@ -281,7 +319,7 @@ export function rowHit(set, row) {
   if (row.pubkey && set.p.has(String(row.pubkey).toLowerCase())) return true;
   if (row.id && set.e.has(String(row.id).toLowerCase())) return true;
   if (typeof row.json === "string" && (set.m.length || set.d.length || set.t.length)) {
-    return textHit(set, rawField(row.json, "content", 16384));
+    return textHit(set, rawField(row.json, "content", 16384)) || rawNickHit(set, row.json);
   }
   return false;
 }
