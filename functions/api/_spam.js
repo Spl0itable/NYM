@@ -62,7 +62,7 @@ export const SPAM_DDL = [
 ];
 
 export const SPAM_SCHEMA_VERSION = 3;
-export const SPAM_ENGINE_VERSION = 3;
+export const SPAM_ENGINE_VERSION = 4;
 export const SPAM_STATUS_VERSION_PREFIX = "status:v";
 const SPAM_SCHEMA_KEY = "schema:worker";
 
@@ -1240,7 +1240,10 @@ function thinkingOff(model) {
 
 function modelBody(t, messages, maxTokens) {
   const body = { messages, max_tokens: maxTokens || SINGLE_MAX_TOKENS, temperature: 0 };
-  if (thinkingOff(t.model)) body.chat_template_kwargs = { enable_thinking: false };
+  if (thinkingOff(t.model)) {
+    body.max_completion_tokens = body.max_tokens;
+    body.chat_template_kwargs = { enable_thinking: false };
+  }
   return body;
 }
 
@@ -1297,20 +1300,26 @@ export function spamModelChain(settings) {
   return out;
 }
 
-function modelCooling(model, now) {
-  return (state.modelCooldown.get(model) || 0) > now;
+function routeKey(t) {
+  return t.kind + " " + t.model;
 }
 
-function noteRateLimited(model, chain, now) {
-  state.modelCooldown.set(model, now + RATE_LIMIT_COOLDOWN_MS);
+function routeCooling(t, now) {
+  return (state.modelCooldown.get(routeKey(t)) || 0) > now;
+}
+
+function noteRateLimited(env, t, chain, now) {
+  state.modelCooldown.set(routeKey(t), now + RATE_LIMIT_COOLDOWN_MS);
   state.counters.rateLimited++;
   let until = Infinity;
   for (const m of chain) {
-    const u = state.modelCooldown.get(m) || 0;
-    if (u <= now) return;
-    until = Math.min(until, u);
+    for (const r of spamTransports(env, m)) {
+      const u = state.modelCooldown.get(routeKey(r)) || 0;
+      if (u <= now) return;
+      until = Math.min(until, u);
+    }
   }
-  state.cooldownUntil = until;
+  if (until !== Infinity) state.cooldownUntil = until;
 }
 
 async function askModels(env, settings, messages, parse, maxTokens) {
@@ -1318,22 +1327,26 @@ async function askModels(env, settings, messages, parse, maxTokens) {
   let lastErr = null;
   let tried = 0;
   const failures = [];
+  const fail = (t, e) => { lastErr = e; failures.push(t.kind + " " + t.model + ": " + String(e && e.message || e).slice(0, 220)); };
   for (let i = 0; i < chain.length; i++) {
-    const model = chain[i];
-    if (modelCooling(model, Date.now())) continue;
-    for (const t of spamTransports(env, model)) {
+    for (const t of spamTransports(env, chain[i])) {
+      if (routeCooling(t, Date.now())) continue;
       tried++;
+      let text;
       try {
-        const text = await callTransport(env, t, messages, maxTokens);
-        const v = parse(text);
-        if (!v) throw new Error("unparseable verdict: " + String(text).slice(0, 120));
-        if (i > 0) state.counters.fallbacks++;
-        return { v, model: t.model };
+        text = await callTransport(env, t, messages, maxTokens);
       } catch (e) {
-        lastErr = e;
-        failures.push(t.kind + " " + t.model + ": " + String(e && e.message || e).slice(0, 220));
-        if (isRateLimitError(e)) { noteRateLimited(model, chain, Date.now()); break; }
+        fail(t, e);
+        if (isRateLimitError(e)) noteRateLimited(env, t, chain, Date.now());
+        continue;
       }
+      const v = parse(text);
+      if (!v) {
+        fail(t, new Error(String(text || "").trim() ? "unparseable verdict: " + String(text).slice(0, 120) : "empty answer"));
+        break;
+      }
+      if (i > 0) state.counters.fallbacks++;
+      return { v, model: t.model };
     }
   }
   if (!tried) {
