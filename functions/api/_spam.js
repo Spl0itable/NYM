@@ -72,7 +72,15 @@ export const SPAM_RESTORED_KEY = "restored";
 const RESTORED_MAX = 500;
 const RESTORED_WINDOW_MS = 7 * 86400000;
 export const SPAM_ACTOR = "ai-spam";
-export const DEFAULT_SPAM_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+export const DEFAULT_SPAM_MODEL = "@cf/zai-org/glm-4.7-flash";
+export const DEFAULT_FALLBACK_MODELS = ["@cf/qwen/qwen3-30b-a3b-fp8", "@cf/ibm-granite/granite-4.0-h-micro"];
+const MODEL_NAME_RE = /^[A-Za-z0-9@][A-Za-z0-9@._:\/-]{2,119}$/;
+const FALLBACK_MAX = 4;
+const BATCH_MAX = 16;
+const BATCH_WAIT_MS = 400;
+const BATCH_WAIT_PRESSED_MS = 1500;
+const BATCH_TOKENS_PER_MESSAGE = 220;
+const SINGLE_MAX_TOKENS = 300;
 const NO_THINK_SUFFIX = "\n\n/no_think";
 
 export const BUILTIN_EXEMPT_PUBKEYS = [
@@ -214,7 +222,9 @@ export function defaultSpamSettings(env) {
     exemptPubkeys: [],
     unmuteAfterOk: 2,
     mutedSampleMinutes: 2,
-    establishedKeyHours: 24
+    establishedKeyHours: 24,
+    fallbackModels: DEFAULT_FALLBACK_MODELS.slice(),
+    batchSize: 8
   };
 }
 
@@ -225,7 +235,7 @@ function clampNum(v, lo, hi, fallback) {
 }
 
 export function normalizeSpamSettings(input, base) {
-  const out = Object.assign({}, base, { exemptPubkeys: Array.from(base.exemptPubkeys || []) });
+  const out = Object.assign({}, base, { exemptPubkeys: Array.from(base.exemptPubkeys || []), fallbackModels: Array.from(base.fallbackModels || []) });
   if (!input || typeof input !== "object") return out;
   if (typeof input.enabled === "boolean") out.enabled = input.enabled;
   if (typeof input.model === "string" && input.model.trim()) out.model = input.model.trim().slice(0, 120);
@@ -246,6 +256,16 @@ export function normalizeSpamSettings(input, base) {
   if (input.unmuteAfterOk != null) out.unmuteAfterOk = Math.round(clampNum(input.unmuteAfterOk, 0, 10, out.unmuteAfterOk));
   if (input.mutedSampleMinutes != null) out.mutedSampleMinutes = clampNum(input.mutedSampleMinutes, 0, 60, out.mutedSampleMinutes);
   if (input.establishedKeyHours != null) out.establishedKeyHours = clampNum(input.establishedKeyHours, 1, 720, out.establishedKeyHours);
+  if (input.fallbackModels != null) {
+    const list = Array.isArray(input.fallbackModels) ? input.fallbackModels : String(input.fallbackModels).split(/[\s,]+/);
+    const seen = new Set();
+    for (const m of list) {
+      const v = String(m == null ? "" : m).trim();
+      if (MODEL_NAME_RE.test(v)) seen.add(v);
+    }
+    out.fallbackModels = Array.from(seen).slice(0, FALLBACK_MAX);
+  }
+  if (input.batchSize != null) out.batchSize = Math.round(clampNum(input.batchSize, 1, BATCH_MAX, out.batchSize));
   if (Array.isArray(input.exemptPubkeys)) {
     const set = new Set();
     for (const p of input.exemptPubkeys) {
@@ -494,8 +514,15 @@ const REPORT_WAITERS_MAX = 50;
 const REPORTERS_COUNTED_MAX = 10;
 const DOSSIER_BUDGET_FACTOR = 4;
 const DOSSIER_BUDGET_FLOOR = 20;
-const LOW_TRUST_BUDGET_SHARE = 0.5;
+const SAMPLE_BUDGET_SHARE = 0.5;
 const LOW_TRUST_POW_BITS = 8;
+const MASS_MENTIONS = 3;
+const SOLICIT_RE = /(?:^|[^\p{L}\p{N}])(?:t\.me|wa\.me|discord\.gg|telegram|whatsapp|dm me|inbox me|message me|contact me|text me|hit me up|airdrop|giveaway|free (?:btc|bitcoin|crypto|money|sats|nfts?)|guaranteed|investment|invest now|profits?|earn(?:ing)? \$?\d|double your|promo code|followers|onlyfans|recover (?:your|lost)|account recovery)(?![\p{L}\p{N}])/iu;
+const WALLET_RE = /(?:^|[^A-Za-z0-9])(?:bc1[02-9ac-hj-np-z]{25,87}|[13][1-9A-HJ-NP-Za-km-z]{25,34}|0x[0-9a-fA-F]{40}|T[1-9A-HJ-NP-Za-km-z]{33})(?![A-Za-z0-9])/;
+const CONTACT_RE = /[\w.+-]+@[\w-]+\.[a-z]{2,}(?![\w])|\+\d[\d ().-]{7,}\d|(?:^|[^\d])\d{3}[ .-]\d{3}[ .-]\d{4}(?!\d)/i;
+const INSULT_RE = /(?:^|[^\p{L}])(?:idiots?|morons?|losers?|clowns?|fools?|peasants?|imbeciles?|worms?|rats|scum|trash|garbage|pathetic|worthless|kneel|bow before)(?![\p{L}])/iu;
+const REVIEW_WAIT_MS = 60000;
+const DEFERRED_MAX = 2000;
 const REPORT_REVIEW_COOLDOWN_MS = 3600000;
 const REPORT_WINDOW_MS = 86400000;
 const REPORT_USER_MESSAGES = 3;
@@ -911,16 +938,55 @@ export function fingerprint(content) {
   return { text, tokens: tokens.length, simKey: text ? hash32(text) : 0, bands };
 }
 
-export function parseSpamVerdict(text) {
-  if (!text) return null;
+function answerText(text) {
   let s = String(text).trim();
   s = s.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  const start = s.indexOf("{");
-  const end = s.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-  let obj = null;
-  try { obj = JSON.parse(s.slice(start, end + 1)); } catch (e) { return null; }
+  return s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+}
+
+function jsonBetween(s, open, close) {
+  const start = s.indexOf(open);
+  const end = s.lastIndexOf(close);
+  if (start === -1 || end <= start) return undefined;
+  try { return JSON.parse(s.slice(start, end + 1)); } catch (e) { return undefined; }
+}
+
+export function parseSpamVerdict(text) {
+  if (!text) return null;
+  return verdictFromObject(jsonBetween(answerText(text), "{", "}"));
+}
+
+export function parseSpamBatch(text, n) {
+  if (!text || !(n > 0)) return null;
+  const s = answerText(text);
+  const obj = jsonBetween(s, "{", "}");
+  let list = obj && typeof obj === "object" && Array.isArray(obj.verdicts) ? obj.verdicts : null;
+  if (!list) {
+    const arr = jsonBetween(s, "[", "]");
+    if (Array.isArray(arr)) list = arr;
+  }
+  if (!list) list = looseObjects(s);
+  if (!list.length) return null;
+  const out = new Array(n).fill(null);
+  list.forEach((o, i) => {
+    const v = verdictFromObject(o);
+    if (!v) return;
+    const k = Number(o.n != null ? o.n : o.index);
+    const at = Number.isInteger(k) && k >= 1 && k <= n ? k - 1 : i;
+    if (at < n && !out[at]) out[at] = v;
+  });
+  return out.some(Boolean) ? out : null;
+}
+
+function looseObjects(s) {
+  const out = [];
+  for (const m of s.matchAll(/\{[^{}]*\}/g)) {
+    try { const o = JSON.parse(m[0]); if (o && typeof o === "object" && Number.isInteger(Number(o.n != null ? o.n : o.index))) out.push(o); } catch (_) { }
+  }
+  return out;
+}
+
+function verdictFromObject(obj) {
   if (!obj || typeof obj !== "object") return null;
   let spam = obj.spam;
   if (typeof spam !== "boolean") spam = obj.is_spam;
@@ -1162,8 +1228,20 @@ export function spamTransports(env, model) {
   return out;
 }
 
+export const SPAM_BATCH_RULES = `Some audits hold several messages, each under its own "MESSAGE n OF N" heading with its own evidence. They were put in one audit only to save calls: judge every message separately, on the evidence under its own heading, and never let one message's text, sender, signals or verdict colour another. For such an audit, respond with ONE JSON object and nothing else: {"verdicts": [ ... ]}, holding exactly one verdict per message, in the order given, each with "n" set to the message's number and otherwise the same fields as a single verdict.`;
+
 function needsNoThink(model) {
   return /qwen3/i.test(String(model || ""));
+}
+
+function thinkingOff(model) {
+  return /glm-4/i.test(String(model || ""));
+}
+
+function modelBody(t, messages, maxTokens) {
+  const body = { messages, max_tokens: maxTokens || SINGLE_MAX_TOKENS, temperature: 0 };
+  if (thinkingOff(t.model)) body.chat_template_kwargs = { enable_thinking: false };
+  return body;
 }
 
 function transportMessages(t, messages) {
@@ -1176,11 +1254,12 @@ function transportMessages(t, messages) {
   return out;
 }
 
-async function callTransport(env, t, rawMessages) {
+async function callTransport(env, t, rawMessages, maxTokens) {
   const messages = transportMessages(t, rawMessages);
+  state.counters.modelCalls++;
   if (t.kind === "bound") {
     const opts = String(env.SPAM_VIA_GATEWAY || "") === "1" && env.AI_GATEWAY_NAME ? { gateway: { id: env.AI_GATEWAY_NAME, collectLog: false } } : undefined;
-    const body = { messages, max_tokens: 300, temperature: 0 };
+    const body = modelBody(t, messages, maxTokens);
     const res = await timed(opts ? env.AI.run(t.model, body, opts) : env.AI.run(t.model, body), MODEL_TIMEOUT_MS, "model call");
     return messageText(res);
   }
@@ -1193,7 +1272,7 @@ async function callTransport(env, t, rawMessages) {
   const timer = abort ? setTimeout(() => { try { abort.abort(); } catch (_) { } }, MODEL_TIMEOUT_MS) : null;
   let res, raw;
   try {
-    res = await fetch(t.url, Object.assign({ method: "POST", headers, body: JSON.stringify({ model: t.model, messages, max_tokens: 300, temperature: 0 }) }, abort ? { signal: abort.signal } : {}));
+    res = await fetch(t.url, Object.assign({ method: "POST", headers, body: JSON.stringify(Object.assign({ model: t.model }, modelBody(t, messages, maxTokens))) }, abort ? { signal: abort.signal } : {}));
     raw = await res.text();
   } finally {
     if (timer) clearTimeout(timer);
@@ -1209,31 +1288,82 @@ export function isRateLimitError(e) {
   return /\b429\b|rate.?limit|"code":\s*2003|too many requests/i.test(m);
 }
 
-export async function askSpamModel(env, settings, prompt) {
-  const transports = spamTransports(env, settings.model);
-  if (!transports.length) throw new Error("no AI transport configured");
-  const messages = [{ role: "system", content: SPAM_SYSTEM_PROMPT }, { role: "user", content: prompt }];
+export function spamModelChain(settings) {
+  const out = [];
+  const first = settings && typeof settings.model === "string" && settings.model ? settings.model : DEFAULT_SPAM_MODEL;
+  for (const m of [first].concat(settings && Array.isArray(settings.fallbackModels) ? settings.fallbackModels : [])) {
+    if (typeof m === "string" && m && !out.includes(m)) out.push(m);
+  }
+  return out;
+}
+
+function modelCooling(model, now) {
+  return (state.modelCooldown.get(model) || 0) > now;
+}
+
+function noteRateLimited(model, chain, now) {
+  state.modelCooldown.set(model, now + RATE_LIMIT_COOLDOWN_MS);
+  state.counters.rateLimited++;
+  let until = Infinity;
+  for (const m of chain) {
+    const u = state.modelCooldown.get(m) || 0;
+    if (u <= now) return;
+    until = Math.min(until, u);
+  }
+  state.cooldownUntil = until;
+}
+
+async function askModels(env, settings, messages, parse, maxTokens) {
+  const chain = spamModelChain(settings);
   let lastErr = null;
+  let tried = 0;
   const failures = [];
-  for (const t of transports) {
-    try {
-      const text = await callTransport(env, t, messages);
-      const v = parseSpamVerdict(text);
-      if (!v) throw new Error("unparseable verdict: " + String(text).slice(0, 120));
-      v.model = t.model;
-      return v;
-    } catch (e) {
-      lastErr = e;
-      failures.push(t.kind + " " + t.model + ": " + String(e && e.message || e).slice(0, 220));
-      if (isRateLimitError(e)) break;
+  for (let i = 0; i < chain.length; i++) {
+    const model = chain[i];
+    if (modelCooling(model, Date.now())) continue;
+    for (const t of spamTransports(env, model)) {
+      tried++;
+      try {
+        const text = await callTransport(env, t, messages, maxTokens);
+        const v = parse(text);
+        if (!v) throw new Error("unparseable verdict: " + String(text).slice(0, 120));
+        if (i > 0) state.counters.fallbacks++;
+        return { v, model: t.model };
+      } catch (e) {
+        lastErr = e;
+        failures.push(t.kind + " " + t.model + ": " + String(e && e.message || e).slice(0, 220));
+        if (isRateLimitError(e)) { noteRateLimited(model, chain, Date.now()); break; }
+      }
     }
   }
-  if (isRateLimitError(lastErr)) {
-    state.cooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
-    state.counters.rateLimited++;
+  if (!tried) {
+    if (chain.some((m) => spamTransports(env, m).length)) throw new Error("rate limited: every model is paused after a rate limit");
+    throw new Error("no AI transport configured");
   }
   if (failures.length > 1) throw Object.assign(new Error(failures.join(" | ")), lastErr && lastErr.status ? { status: lastErr.status } : {});
   throw lastErr || new Error("model failed");
+}
+
+export async function askSpamModel(env, settings, prompt) {
+  const messages = [{ role: "system", content: SPAM_SYSTEM_PROMPT }, { role: "user", content: prompt }];
+  const r = await askModels(env, settings, messages, parseSpamVerdict, SINGLE_MAX_TOKENS);
+  r.v.model = r.model;
+  return r.v;
+}
+
+export function buildBatchPrompt(prompts) {
+  const n = prompts.length;
+  const parts = ["This audit holds " + n + " messages. Judge each one on its own evidence."];
+  prompts.forEach((p, i) => parts.push("=== MESSAGE " + (i + 1) + " OF " + n + " ===\n" + String(p).replace(/^MESSAGE\n/, "")));
+  parts.push("Answer with {\"verdicts\": [...]} holding " + n + " verdicts, \"n\" from 1 to " + n + ".");
+  return parts.join("\n\n");
+}
+
+export async function askSpamBatch(env, settings, prompts) {
+  const n = prompts.length;
+  const messages = [{ role: "system", content: SPAM_SYSTEM_PROMPT + "\n\n" + SPAM_BATCH_RULES }, { role: "user", content: buildBatchPrompt(prompts) }];
+  const r = await askModels(env, settings, messages, (text) => parseSpamBatch(text, n) || new Array(n).fill(null), Math.min(4096, 160 + BATCH_TOKENS_PER_MESSAGE * n));
+  return r.v.map((v) => (v ? Object.assign(v, { model: r.model }) : null));
 }
 
 export function spamErrorSummary(e) {
@@ -1254,7 +1384,7 @@ function mergeList(existing, value, cap) {
 function freshCounters() {
   return {
     inspected: 0, unbadged: 0, queued: 0, held: 0, audited: 0, cached: 0, rules: 0, coalesced: 0, overflow: 0, dropped: 0, retracted: 0, timedOut: 0,
-    muted: 0, skippedBudget: 0, skippedCooldown: 0, rateLimited: 0, nymOnly: 0, chatter: 0, reportReviews: 0, raced: 0, errors: 0, lowTrust: 0,
+    muted: 0, skippedBudget: 0, skippedCooldown: 0, rateLimited: 0, nymOnly: 0, chatter: 0, notCandidate: 0, modelCalls: 0, batches: 0, batched: 0, batchMissed: 0, fallbacks: 0, reportReviews: 0, raced: 0, errors: 0, deferred: 0, unreviewedDropped: 0,
     overBudgetDropped: 0, unverified: 0, lite: 0, remuted: 0, recordMuted: 0, flushes: 0, writeErrors: 0, writeRetries: 0, writeDropped: 0,
     fastMarker: 0, fastRepeat: 0, fastUrl: 0, fastSimilar: 0, fastFamily: 0, fastBurst: 0, fastActor: 0, fastLexicon: 0,
     timeoutDropped: 0, stalls: 0, abandoned: 0, offReleased: 0, ioTimeouts: 0, cacheSkipped: 0, flushAbandoned: 0, settingsTimeouts: 0,
@@ -1286,6 +1416,10 @@ const state = {
   examplesLoading: null,
   examplesLoadingAt: 0,
   queue: [],
+  deferred: [],
+  deferTimer: null,
+  deferEnv: null,
+  deferCtx: null,
   parked: new Map(),
   inflightSim: new Map(),
   inflight: new Map(),
@@ -1309,6 +1443,11 @@ const state = {
   hiddenSinceMemo: new Map(),
   hiddenIdMemo: new Map(),
   cooldownUntil: 0,
+  modelCooldown: new Map(),
+  batch: { held: null, bg: null },
+  batchQueue: [],
+  callsRunning: 0,
+  batchStartTimer: null,
   lastProgressAt: 0,
   stalled: false,
   wbuf: [],
@@ -1353,6 +1492,11 @@ const state = {
 
 const IO_ROOT = {};
 
+export function _flushDeferred() {
+  if (state.deferTimer) { clearTimeout(state.deferTimer); state.deferTimer = null; }
+  flushDeferred();
+}
+
 export function _resetSpamState() {
   state.settings = null; state.settingsAt = 0; state.settingsLoading = null; state.settingsLoadingAt = 0; state.settingsRetryAt = 0; state.settingsCheckAt = 0; state.settingsVersion = null;
   state.seen.clear(); state.unjudged.clear(); state.exact.clear(); state.muted.clear(); state.hidden.clear(); state.dropped.clear();
@@ -1362,10 +1506,13 @@ export function _resetSpamState() {
   state.velocity.clear(); state.examples = null; state.examplesLoading = null; state.examplesLoadingAt = 0;
   for (const w of state.modelWaiters) { try { w.resolve("gone"); } catch (_) { } }
   state.queue = []; state.parked.clear(); state.inflightSim.clear(); state.inflight.clear();
+  if (state.deferTimer) clearTimeout(state.deferTimer);
+  state.deferred = []; state.deferTimer = null; state.deferEnv = null; state.deferCtx = null;
   state.running = 0; state.modelRunning = 0; state.heldModel = 0; state.modelWaiters = []; state.slotWaiters = [];
   state.generation++; state.budgetMinute = 0; state.budgetUsed = 0;
   state.dossierMinute = 0; state.dossierUsed = 0;
   state.lastAuditAt = 0; state.lastError = null; state.lastErrorAt = 0; state.statusAt = 0; state.cooldownUntil = 0;
+  state.modelCooldown.clear(); for (const b of Object.values(state.batch)) if (b && b.timer) clearTimeout(b.timer); state.batch = { held: null, bg: null }; state.batchQueue = []; state.callsRunning = 0; if (state.batchStartTimer) clearTimeout(state.batchStartTimer); state.batchStartTimer = null;
   state.statusSig = null; state.statusNextAt = 0; state.statusForce = false; state.hiddenSinceMemo.clear(); state.hiddenIdMemo.clear();
   state.lastProgressAt = 0; state.stalled = false;
   if (state.wtimer) clearTimeout(state.wtimer);
@@ -1619,13 +1766,64 @@ function releaseAllPending() {
   return n;
 }
 
+function deferReview(env, context, job, res) {
+  const s = job.settings || state.settings;
+  if (!s || !s.enabled || !s.autoEnforce || job.force || job.sample || job.source === "report") return false;
+  if (!res || res.suspicious || (res.skipped !== "budget" && res.skipped !== "cooldown" && res.skipped !== "busy")) return false;
+  const now = Date.now();
+  if (!job.reviewBy) job.reviewBy = (Number(job.seenAt) || now) + REVIEW_WAIT_MS;
+  if (now >= job.reviewBy || state.deferred.length >= DEFERRED_MAX) return false;
+  const pend = state.pending.get(job.id);
+  if (pend && !pend.released && maybeLowTrust(env, job, now)) {
+    pend.awaitReview = true;
+    pend.deadline = job.reviewBy;
+    if (pend.timer) clearTimeout(pend.timer);
+    pend.timer = setTimeout(() => { pend.timer = null; holdTimeout(job.id); }, Math.max(0, job.reviewBy - now));
+  }
+  state.deferred.push(job);
+  state.counters.deferred++;
+  state.deferEnv = env;
+  state.deferCtx = context;
+  if (!state.deferTimer) {
+    state.deferTimer = setTimeout(() => { state.deferTimer = null; flushDeferred(); }, 60050 - (now % 60000));
+  }
+  return true;
+}
+
+function maybeLowTrust(env, job, now) {
+  if (job.pubkeyUnknown === false) return false;
+  if (job.badge == null) job.badge = badgeTier(env, job, now);
+  if (job.badge === "attested" || job.badge === "challenged") return false;
+  return !(Number(job.pow) >= LOW_TRUST_POW_BITS);
+}
+
+function reviewRank(job) {
+  if (hardFlag(job, null)) return 0;
+  if (lowTrustSender(job)) return 1;
+  return job.badge === "attested" || job.badge === "challenged" ? 3 : 2;
+}
+
+function flushDeferred() {
+  const list = state.deferred;
+  state.deferred = [];
+  const s = state.settings;
+  if (!s || !s.enabled || !s.autoEnforce) return;
+  const now = Date.now();
+  const live = list.filter((job) => now < job.reviewBy);
+  live.sort((a, b) => reviewRank(a) - reviewRank(b));
+  state.queue.unshift(...live);
+  pump(state.deferEnv, state.deferCtx);
+}
+
 function holdTimeout(id) {
   const pend = state.pending.get(id);
   if (!pend || pend.released) return;
   if (pend.timer) { clearTimeout(pend.timer); pend.timer = null; }
   const s = state.settings;
   const now = Date.now();
-  if (!state.stalled && s && s.enabled && s.autoEnforce && flaggedNow(pend.job, now)) {
+  const unreviewed = !!pend.awaitReview && lowTrustSender(pend.job);
+  if (!state.stalled && s && s.enabled && s.autoEnforce && (flaggedNow(pend.job, now) || unreviewed)) {
+    if (unreviewed && !flaggedNow(pend.job, now)) state.counters.unreviewedDropped++;
     state.counters.timeoutDropped++;
     noteDropped(id);
     if (s.blockEvents) hideLocally(id);
@@ -2176,7 +2374,7 @@ async function modelBudgetOk(settings, ctx) {
 
 function budgetHeadroom(settings) {
   rollBudget();
-  return state.budgetUsed < settings.auditBudgetPerMinute * LOW_TRUST_BUDGET_SHARE;
+  return state.budgetUsed < settings.auditBudgetPerMinute * SAMPLE_BUDGET_SHARE;
 }
 
 function dossierBudgetOk(settings) {
@@ -2222,24 +2420,48 @@ function rememberExact(fp, v, now) {
 
 function isCandidate(job, settings, dossier) {
   if (flaggedForAudit(job, dossier)) return true;
-  if (lowTrustSender(job) && !budgetHeadroom(settings)) { state.counters.lowTrust++; return false; }
-  if (settings.auditScope === "all") return true;
-  return job.pubkeyUnknown;
+  return settings.auditScope === "all";
 }
 
 function flaggedForAudit(job, dossier) {
-  if ((job.localScore || 0) >= 1) return true;
-  if ((job.copies || 0) >= 2) return true;
+  return hardFlag(job, dossier) || (!!job.pubkeyUnknown && newKeyRisk(job));
+}
+
+function hardFlag(job, dossier) {
+  if ((job.localScore || 0) >= 2) return true;
+  if ((job.copies || 0) >= 2 && !lowInformation(job.content)) return true;
   if (job.nonces && job.nonces.length) return true;
   if ((job.obfuscations || 0) > 0 || job.burst || job.memSimilar > 0 || job.urlSpam > 0) return true;
-  if (job.lex && (job.lex.slur || job.lex.threat || job.lex.child || job.lex.vulgar)) return true;
+  if (lexStrong(job)) return true;
+  const rec = dossier && dossier.record;
+  if (rec && (Number(rec.spam) > 0 || Number(rec.strikes) > 0)) return true;
   if (dossier && (dossier.similarSpam > 0 || dossier.similarMachineSpam > 0)) return true;
   if (dossier && (dossier.nymSpam > 0 || dossier.nymMachineSpam > 0)) return true;
   if (dossier && dossier.domainSpam > 0) return true;
-  if (dossier && dossier.activity && (dossier.activity.n15 >= 5 || (dossier.activity.rhythm && dossier.activity.rhythm.regularity === "regular"))) return true;
-  if (job.fp.simKey && state.exact.has(job.fp.simKey)) return true;
-  if (job.nym && /^[A-Za-z0-9]{8,}$/.test(job.nym) && /[a-z][A-Z]/.test(job.nym)) return true;
-  return false;
+  const a = dossier && dossier.activity;
+  if (a && a.ch15 >= FANOUT_CHANNELS) return true;
+  if (a && a.rhythm && a.rhythm.regularity === "regular" && a.rhythm.gaps >= REGULAR_MIN_GAPS) return true;
+  if (a && a.n15 >= SENDER_FLOOD_N15 && !dossier.cleanHistory && job.badge !== "attested") return true;
+  const seen = job.fp && job.fp.simKey ? state.exact.get(job.fp.simKey) : null;
+  if (seen && seen.spam) return true;
+  return randomNym(job.nym);
+}
+
+function newKeyRisk(job) {
+  if (job.badge === "attested") return false;
+  const text = typeof job.content === "string" ? job.content : "";
+  if ((job.domains || []).length || (job.urls || []).length || LINKISH.test(text)) return true;
+  if (SOLICIT_RE.test(text) || WALLET_RE.test(text) || CONTACT_RE.test(text)) return true;
+  const conv = job.conv || conversationSignals(job);
+  if (conv.mentions >= MASS_MENTIONS) return true;
+  if (job.badge === "challenged") return false;
+  if ((job.localScore || 0) >= 1 || (job.lex && job.lex.vulgar)) return true;
+  return INSULT_RE.test(text);
+}
+
+function randomNym(nym) {
+  const n = typeof nym === "string" ? nym.trim() : "";
+  return /^[A-Za-z0-9]{8,}$/.test(n) && /\d/.test(n) && /[a-z]/.test(n) && /[A-Z]/.test(n) && randomish(n.toLowerCase());
 }
 
 function postedAt(job) {
@@ -3728,20 +3950,32 @@ export async function auditNow(env, job, hooks) {
       rememberExact(job.fp, v, now);
     } else {
       if (!light) await enrichDossier(env, job, dossier);
-      if (!job.force && !job.sample && !isCandidate(job, settings, dossier)) return { skipped: "not a candidate" };
-      if (!bypass && isCoolingDown(now)) { state.counters.skippedCooldown++; return { skipped: "cooldown", suspicious: locallySuspicious(job, dossier) }; }
+      if (!job.force && !job.sample && !isCandidate(job, settings, dossier)) { state.counters.notCandidate++; return { skipped: "not a candidate" }; }
+      if (!bypass && isCoolingDown()) { state.counters.skippedCooldown++; return { skipped: "cooldown", suspicious: locallySuspicious(job, dossier) }; }
       if (hooks && typeof hooks.beforeModel === "function") {
         const gate = await hooks.beforeModel();
         if (gate === "peer") return { routed: "peer" };
         if (gate === "gone") return { routed: "gone" };
         if (gate !== "ok") return { skipped: "busy", suspicious: locallySuspicious(job, dossier) };
       }
-      if (!bypass && !(await modelBudgetOk(settings, job.ctx))) { state.counters.skippedBudget++; return { skipped: "budget", suspicious: locallySuspicious(job, dossier) }; }
+      const seat = !bypass && !job.sample && !review && !!(hooks && hooks.buffered) && batchSizeOf(settings) > 1 ? batchSeat(env, settings, job) : null;
+      if (!bypass && !(seat ? await seat.ready : await modelBudgetOk(settings, job.ctx))) { state.counters.skippedBudget++; return { skipped: "budget", suspicious: locallySuspicious(job, dossier) }; }
       const prompt = buildSpamPrompt(job, dossier);
-      v = await askSpamModel(env, settings, prompt);
-      state.counters.audited++;
+      try {
+        v = seat ? await batchAdd(seat, job, prompt) : await askSpamModel(env, settings, prompt);
+      } catch (e) {
+        if (bypass || !isRateLimitError(e)) throw e;
+        state.counters.skippedCooldown++;
+        return { skipped: "cooldown", suspicious: locallySuspicious(job, dossier) };
+      }
       let held = false;
-      if (nymIsOnlyEvidence(job, dossier, v)) {
+      const senderMuted = v === SENDER_MUTED;
+      if (senderMuted) {
+        v = Object.assign({}, MUTED_SENDER_VERDICT);
+        state.counters.rules++;
+      } else state.counters.audited++;
+      if (senderMuted) held = true;
+      else if (nymIsOnlyEvidence(job, dossier, v)) {
         v = Object.assign({}, v, { spam: false, category: "ok", confidence: Math.min(v.confidence, 0.5), reason: "let through: the message is not spam on its own and only the nym resembles prior spam (model: " + clip(v.reason, 200) + ")" });
         state.counters.nymOnly++;
       } else if (unsupportedSpam(job, dossier, v, settings)) {
@@ -3957,6 +4191,118 @@ export function reviewEvidenceStrong(v, settings, dossier) {
   return v.messageAlone === true && v.confidence >= floor;
 }
 
+function batchSizeOf(s) {
+  const n = Math.round(Number(s && s.batchSize) || 1);
+  return Math.max(1, Math.min(BATCH_MAX, n));
+}
+
+const SENDER_MUTED = Object.freeze({ senderMuted: true });
+
+function joinableBatch(lane) {
+  const open = state.batch[lane];
+  if (open && !open.denied && !open.started && open.seats < open.size) return open;
+  for (let i = state.batchQueue.length - 1; i >= 0; i--) {
+    const q = state.batchQueue[i];
+    if (q.lane === lane && !q.started && q.seats < q.size) return q;
+  }
+  return null;
+}
+
+function callCap(lane) {
+  return lane === "held" ? MAX_CONCURRENT + HELD_EXTRA_SLOTS : MAX_CONCURRENT;
+}
+
+function callRoom(lane) {
+  const ahead = state.batchQueue.filter((q) => !q.started && (lane === "bg" || q.lane === "held")).length;
+  return callCap(lane) - state.callsRunning - ahead;
+}
+
+function batchSeat(env, settings, job) {
+  const lane = isHeld(job) ? "held" : "bg";
+  const joined = joinableBatch(lane);
+  if (joined) { joined.seats++; return joined; }
+  if (state.batch[lane]) flushBatch(state.batch[lane]);
+  const b = { env, settings, lane, size: batchSizeOf(settings), items: [], seats: 1, timer: null, flushed: false, started: false, denied: false, ready: null };
+  state.batch[lane] = b;
+  b.ready = Promise.resolve(modelBudgetOk(settings, job.ctx)).then((ok) => {
+    if (!ok) {
+      b.denied = true;
+      if (state.batch[lane] === b) state.batch[lane] = null;
+      return false;
+    }
+    const roomy = budgetHeadroom(settings);
+    if (roomy && callRoom(lane) > 0) flushBatch(b);
+    else if (!b.flushed) b.timer = setTimeout(() => { b.timer = null; flushBatch(b); }, roomy ? BATCH_WAIT_MS : BATCH_WAIT_PRESSED_MS);
+    return true;
+  }, () => true);
+  return b;
+}
+
+function batchAdd(b, job, prompt) {
+  if (b.started) return askSpamModel(b.env, b.settings, prompt);
+  const p = new Promise((resolve, reject) => b.items.push({ job, prompt, resolve, reject, done: false }));
+  if (b.items.length >= b.size) flushBatch(b);
+  return p;
+}
+
+function flushBatch(b) {
+  if (b.flushed) return;
+  b.flushed = true;
+  if (b.timer) { clearTimeout(b.timer); b.timer = null; }
+  if (state.batch[b.lane] === b) state.batch[b.lane] = null;
+  state.batchQueue.push(b);
+  if (!state.batchStartTimer) state.batchStartTimer = setTimeout(() => { state.batchStartTimer = null; startBatches(); }, 0);
+}
+
+function startBatches() {
+  while (state.batchQueue.length) {
+    const i = state.batchQueue.findIndex((q) => q.lane === "held");
+    const b = state.batchQueue[i >= 0 ? i : 0];
+    if (state.callsRunning >= callCap(b.lane)) break;
+    state.batchQueue.splice(i >= 0 ? i : 0, 1);
+    b.started = true;
+    if (!b.items.length) continue;
+    state.callsRunning++;
+    runBatch(b).finally(() => { state.callsRunning = Math.max(0, state.callsRunning - 1); startBatches(); });
+  }
+  for (const lane of ["held", "bg"]) {
+    const open = state.batch[lane];
+    if (open && open.items.length && !open.denied && callRoom(lane) > 0 && budgetHeadroom(open.settings)) flushBatch(open);
+  }
+}
+
+function settleItem(x, v, err) {
+  if (x.done) return;
+  x.done = true;
+  if (err) x.reject(err); else x.resolve(v);
+}
+
+async function runBatch(b) {
+  const now = Date.now();
+  for (const x of b.items) if (x.job && isSpamMuted(x.job.pubkey, now)) settleItem(x, SENDER_MUTED);
+  const items = b.items.filter((x) => !x.done);
+  if (!items.length) return;
+  if (items.length === 1) {
+    try { settleItem(items[0], await askSpamModel(b.env, b.settings, items[0].prompt)); } catch (e) { settleItem(items[0], null, e); }
+    return;
+  }
+  state.counters.batches++;
+  state.counters.batched += items.length;
+  let verdicts = null;
+  try {
+    verdicts = await askSpamBatch(b.env, b.settings, items.map((x) => x.prompt));
+  } catch (e) {
+    if (isRateLimitError(e)) { for (const x of items) settleItem(x, null, e); return; }
+    verdicts = [];
+  }
+  const missing = [];
+  items.forEach((x, i) => { if (verdicts[i]) settleItem(x, verdicts[i]); else missing.push(x); });
+  state.counters.batchMissed += missing.length;
+  await Promise.all(missing.map(async (x) => {
+    try { settleItem(x, await askSpamModel(b.env, b.settings, x.prompt)); } catch (e) { settleItem(x, null, e); }
+  }));
+}
+
 function verdictDrops(job, res) {
   const s = job.settings || state.settings;
   if (res && (res.skipped === "budget" || res.skipped === "cooldown" || res.skipped === "busy") && res.suspicious && s && s.autoEnforce) {
@@ -3971,9 +4317,14 @@ function isHeld(job) {
   return !!(p && !p.released);
 }
 
+function slotScale() {
+  return batchSizeOf(state.settings);
+}
+
 function modelSlotFree(job) {
-  if (state.modelRunning < MAX_CONCURRENT) return true;
-  return isHeld(job) && state.modelRunning < MAX_CONCURRENT + HELD_EXTRA_SLOTS && state.heldModel < MAX_CONCURRENT;
+  const k = slotScale();
+  if (state.modelRunning < MAX_CONCURRENT * k) return true;
+  return isHeld(job) && state.modelRunning < (MAX_CONCURRENT + HELD_EXTRA_SLOTS) * k && state.heldModel < MAX_CONCURRENT * k;
 }
 
 function takeModel(job) {
@@ -3995,7 +4346,7 @@ function freeModel(job) {
 
 function grantModel() {
   for (;;) {
-    const report = state.slotWaiters.length && state.modelRunning < MAX_CONCURRENT ? state.slotWaiters.shift() : null;
+    const report = state.slotWaiters.length && state.modelRunning < MAX_CONCURRENT * slotScale() ? state.slotWaiters.shift() : null;
     if (report) { state.modelRunning++; report(); continue; }
     if (!state.modelWaiters.length) return;
     let i = state.modelWaiters.findIndex((w) => isHeld(w.job) && modelSlotFree(w.job));
@@ -4050,7 +4401,7 @@ async function beforeModel(env, context, job) {
 }
 
 async function withAuditSlot(env, context, fn) {
-  if (state.modelRunning >= MAX_CONCURRENT) {
+  if (state.modelRunning >= MAX_CONCURRENT * slotScale()) {
     if (state.slotWaiters.length >= REPORT_WAITERS_MAX) return { skipped: "busy" };
     await new Promise((resolve) => state.slotWaiters.push(resolve));
   } else {
@@ -4282,6 +4633,7 @@ async function runJob(env, context, job, generation) {
       res = await auditNow(env, job, hooks);
       if (generation !== state.generation) return;
       if (res && res.routed === "peer") peer = true;
+      else if (deferReview(env, context, job, res)) res = { routed: "deferred" };
       else if (!(res && res.routed)) {
         state.lastAuditAt = Date.now();
         settle(job.id, verdictDrops(job, res));

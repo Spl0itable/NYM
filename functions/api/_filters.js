@@ -1,5 +1,6 @@
 import { getEventHash, schnorr } from './_shared.js';
 import { hasD1, replica, edgeCacheGet, edgeCachePut, edgeCacheDelete } from './_d1.js';
+import { nymbotPubkeys } from './_spam.js';
 
 const REFRESH_MS = 60000;
 const NOPE_CACHE_KEY = "nope";
@@ -37,7 +38,7 @@ const REPORT_DDL = [
 ];
 
 function emptySet() {
-  return { p: new Map(), e: new Map(), m: [], d: [], t: [], k: new Set(), kp: new Set(), n: 0, at: 0, ok: false };
+  return { p: new Map(), e: new Map(), m: [], d: [], t: [], k: new Set(), kp: new Set(), bots: new Set(), n: 0, at: 0, ok: false };
 }
 
 let cache = emptySet();
@@ -78,6 +79,7 @@ async function readSet(env) {
   const db = env && env.DB_NOPE;
   const out = emptySet();
   out.at = Date.now();
+  out.bots = nymbotPubkeys(env);
   if (!hasD1(db)) { out.ok = true; return out; }
   let rows;
   try { rows = await readRows(db); } catch (e) { return out; }
@@ -255,6 +257,10 @@ function nickHit(set, nick) {
   return false;
 }
 
+function isBot(set, pubkey) {
+  return !!(set && set.bots && typeof pubkey === "string" && set.bots.has(pubkey.toLowerCase()));
+}
+
 function tagsNickHit(set, tags) {
   if (!set || !set.t || !set.t.length || !Array.isArray(tags)) return false;
   for (const t of tags) if (Array.isArray(t) && t[0] === "n" && nickHit(set, t[1])) return true;
@@ -263,6 +269,7 @@ function tagsNickHit(set, tags) {
 
 function rawNickHit(set, raw) {
   if (!set || !set.t || !set.t.length || typeof raw !== "string") return false;
+  if (set.bots && set.bots.size && isBot(set, rawField(raw, "pubkey", 80))) return false;
   const b = afterBrace(raw);
   if (b === -1) return false;
   const tagsAt = raw.indexOf('"tags":', b);
@@ -304,7 +311,7 @@ export function eventHit(set, ev) {
   if (ev.kind === 30030 && packHit(set, ev)) return "shadow";
   if (ev.kind !== 1059 && ev.kind !== 1060 && ev.kind !== 13) {
     if (typeof ev.content === "string" && textHit(set, ev.content)) return "shadow";
-    if (tagsNickHit(set, ev.tags)) return "shadow";
+    if (!isBot(set, ev.pubkey) && tagsNickHit(set, ev.tags)) return "shadow";
   }
   return null;
 }
