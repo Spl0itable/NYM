@@ -4,6 +4,12 @@ import { nymbotPubkeys } from './_spam.js';
 
 const REFRESH_MS = 60000;
 const NOPE_CACHE_KEY = "nope";
+const NOPE_SNAP_KEY = "nope-snap";
+const NOPE_DELTA_KEY = "nope-delta/";
+const SNAP_MS = 15 * 60000;
+const LOG_PAGE = 5000;
+const NOW_MS_SQL = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+const LOG_TRIGGERS = ["nope_log_ins", "nope_log_upd", "nope_log_del"];
 const HEX64 = /^[0-9a-f]{64}$/;
 const REPORT_TARGET_JSON_MAX = 16384;
 const EMOJI_PACK_COORD = /^30030:[0-9a-f]{64}:[^\u0000-\u001f\u007f]{0,1024}$/;
@@ -22,6 +28,20 @@ export const NOPE_DDL = [
   "mode TEXT NOT NULL DEFAULT 'shadow', reason TEXT, note TEXT, created_at INTEGER NOT NULL, created_by TEXT, " +
   "expires_at INTEGER NOT NULL DEFAULT 0, report_id TEXT, UNIQUE (kind, value))",
   "CREATE INDEX IF NOT EXISTS nope_kind ON nope (kind)"
+];
+
+export const NOPE_LOG_DDL = [
+  "CREATE TABLE IF NOT EXISTS nope_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, value TEXT NOT NULL, mode TEXT, " +
+  "expires_at INTEGER, gone INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS nope_log_at ON nope_log (at)",
+  "CREATE INDEX IF NOT EXISTS nope_expires ON nope (expires_at, kind)",
+  "CREATE TRIGGER IF NOT EXISTS nope_log_ins AFTER INSERT ON nope BEGIN " +
+  "INSERT INTO nope_log (kind, value, mode, expires_at, gone, at) VALUES (NEW.kind, NEW.value, NEW.mode, NEW.expires_at, 0, " + NOW_MS_SQL + "); END",
+  "CREATE TRIGGER IF NOT EXISTS nope_log_upd AFTER UPDATE ON nope BEGIN " +
+  "INSERT INTO nope_log (kind, value, mode, expires_at, gone, at) SELECT OLD.kind, OLD.value, NULL, NULL, 1, " + NOW_MS_SQL + " WHERE OLD.kind IS NOT NEW.kind OR OLD.value IS NOT NEW.value; " +
+  "INSERT INTO nope_log (kind, value, mode, expires_at, gone, at) VALUES (NEW.kind, NEW.value, NEW.mode, NEW.expires_at, 0, " + NOW_MS_SQL + "); END",
+  "CREATE TRIGGER IF NOT EXISTS nope_log_del AFTER DELETE ON nope WHEN OLD.expires_at = 0 OR OLD.expires_at > " + NOW_MS_SQL + " BEGIN " +
+  "INSERT INTO nope_log (kind, value, mode, expires_at, gone, at) VALUES (OLD.kind, OLD.value, NULL, NULL, 1, " + NOW_MS_SQL + "); END"
 ];
 
 const REPORT_DDL = [
@@ -46,6 +66,8 @@ let previous = null;
 let loading = null;
 let loadingAt = 0;
 let reading = null;
+let snapSeq = -1;
+let logTried = false;
 const forgotten = new Map();
 const FORGOTTEN_MS = REFRESH_MS * 2;
 const FORGOTTEN_MAX = 5000;
@@ -58,21 +80,92 @@ function withTimeout(p, ms) {
   return Promise.race([Promise.resolve(p).finally(() => { if (timer) clearTimeout(timer); }), limit]);
 }
 
-export function _resetFilterCache() { cache = emptySet(); previous = null; loading = null; loadingAt = 0; reading = null; forgotten.clear(); }
+export function _resetFilterCache() { cache = emptySet(); previous = null; loading = null; loadingAt = 0; reading = null; snapSeq = -1; logTried = false; forgotten.clear(); }
 
-async function readRows(db) {
+const LIVE_SQL = "SELECT kind, value, mode, expires_at FROM nope WHERE expires_at = 0 OR expires_at > ?";
+
+function rowOf(r) {
+  return { kind: r.kind, value: r.value, mode: r.mode, expires_at: r.expires_at };
+}
+
+async function readAllRows(db) {
   const hit = await edgeCacheGet(NOPE_CACHE_KEY);
   if (Array.isArray(hit)) return hit;
   let rs;
   try {
-    rs = await replica(db).prepare("SELECT kind, value, mode, expires_at FROM nope").all();
+    rs = await replica(db).prepare(LIVE_SQL).bind(Date.now()).all();
   } catch (e) {
     for (const ddl of NOPE_DDL) { try { await db.prepare(ddl).run(); } catch (_) { } }
-    rs = await db.prepare("SELECT kind, value, mode, expires_at FROM nope").all();
+    rs = await db.prepare(LIVE_SQL).bind(Date.now()).all();
   }
-  const rows = ((rs && rs.results) || []).map((r) => ({ kind: r.kind, value: r.value, mode: r.mode, expires_at: r.expires_at }));
+  const rows = ((rs && rs.results) || []).map(rowOf);
   await edgeCachePut(NOPE_CACHE_KEY, rows, REFRESH_MS / 1000);
   return rows;
+}
+
+async function ensureLog(db) {
+  if (logTried) return;
+  logTried = true;
+  for (const ddl of NOPE_LOG_DDL) { try { await db.prepare(ddl).run(); } catch (_) { } }
+}
+
+async function readSnapshot(db, fresh) {
+  if (typeof db.batch !== "function") return null;
+  if (!fresh) {
+    const hit = await edgeCacheGet(NOPE_SNAP_KEY);
+    if (hit && hit.none) return null;
+    if (hit && Array.isArray(hit.rows) && Number.isFinite(hit.seq)) return hit;
+  }
+  const r = replica(db);
+  let res;
+  try {
+    res = await r.batch([
+      r.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?, ?)").bind(...LOG_TRIGGERS),
+      r.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM nope_log"),
+      r.prepare(LIVE_SQL).bind(Date.now())
+    ]);
+  } catch (_) { res = null; }
+  const n = res && res[0] && res[0].results && res[0].results[0] ? Number(res[0].results[0].n) : 0;
+  if (n !== LOG_TRIGGERS.length) {
+    if (logTried) await edgeCachePut(NOPE_SNAP_KEY, { none: true }, SNAP_MS / 1000);
+    await ensureLog(db);
+    return null;
+  }
+  const snap = { seq: Number(res[1].results[0].seq) || 0, rows: ((res[2] && res[2].results) || []).map(rowOf) };
+  await edgeCachePut(NOPE_SNAP_KEY, snap, SNAP_MS / 1000);
+  return snap;
+}
+
+async function readDelta(db, seq) {
+  const key = NOPE_DELTA_KEY + seq;
+  const hit = await edgeCacheGet(key);
+  if (Array.isArray(hit)) return hit;
+  const rs = await replica(db).prepare("SELECT seq, kind, value, mode, expires_at, gone FROM nope_log WHERE seq > ? ORDER BY seq LIMIT " + LOG_PAGE).bind(seq).all();
+  const rows = ((rs && rs.results) || []).map((r) => ({ kind: r.kind, value: r.value, mode: r.mode, expires_at: r.expires_at, gone: r.gone ? 1 : 0 }));
+  await edgeCachePut(key, rows, REFRESH_MS / 1000);
+  return rows;
+}
+
+async function readRows(db) {
+  let snap = await readSnapshot(db, false);
+  if (!snap) { snapSeq = -1; return readAllRows(db); }
+  let delta;
+  try { delta = await readDelta(db, snap.seq); } catch (_) { snapSeq = -1; return readAllRows(db); }
+  if (delta.length >= LOG_PAGE) {
+    snap = await readSnapshot(db, true);
+    if (!snap) { snapSeq = -1; return readAllRows(db); }
+    delta = [];
+  }
+  snapSeq = snap.seq;
+  if (!delta.length) return snap.rows;
+  const rows = new Map();
+  for (const r of snap.rows) rows.set(r.kind + "\u0000" + r.value, r);
+  for (const r of delta) {
+    const k = r.kind + "\u0000" + r.value;
+    if (r.gone) rows.delete(k);
+    else rows.set(k, r);
+  }
+  return Array.from(rows.values());
 }
 
 async function readSet(env) {
@@ -167,7 +260,8 @@ export function forgetBlockedPubkey(pubkey) {
   forgotten.set(pk, Date.now() + FORGOTTEN_MS);
   if (forgotten.size > FORGOTTEN_MAX) forgotten.delete(forgotten.keys().next().value);
   for (const set of [cache, previous]) if (set && set.p.delete(pk)) set.n = Math.max(0, set.n - 1);
-  return Promise.resolve().then(() => edgeCacheDelete(NOPE_CACHE_KEY)).catch(() => { });
+  const seq = snapSeq;
+  return Promise.resolve().then(() => Promise.all([edgeCacheDelete(NOPE_CACHE_KEY), seq >= 0 ? edgeCacheDelete(NOPE_DELTA_KEY + seq) : null])).catch(() => { });
 }
 
 export function reblockPubkey(pubkey) {

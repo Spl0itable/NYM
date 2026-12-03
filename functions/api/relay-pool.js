@@ -384,6 +384,7 @@ export async function onRequest(context) {
   const spam = spamEngine(env, context);
   let sockHeld = null;
   let sockHeldPubkey = '';
+  const reviewedOk = new Set();
 
   const { 0: client, 1: server } = new WebSocketPair();
   server.accept();
@@ -2176,15 +2177,26 @@ export async function onRequest(context) {
     }
   }
 
-  function sampleHeldMuted(ev) {
-    if (!ev || (ev.kind !== 20000 && ev.kind !== 23333) || typeof ev.pubkey !== 'string' || typeof ev.content !== 'string' || !ev.content || !Array.isArray(ev.tags)) return;
-    if (!gate.p.has(ev.pubkey.toLowerCase()) || !spam.wantsSample(ev.pubkey)) return;
+  function reviewHeldMuted(ev, frame) {
+    if (!ev || (ev.kind !== 20000 && ev.kind !== 23333) || typeof ev.pubkey !== 'string' || typeof ev.content !== 'string' || !ev.content || !Array.isArray(ev.tags) || typeof frame !== 'string') return;
+    if (!gate.p.has(ev.pubkey.toLowerCase())) return;
     if (!verifySignedEvent(ev)) return;
-    try { spam.sampleMuted(spamEngineJob(ev, ev.kind, { score: 0, copies: 0 })); } catch { }
+    const job = Object.assign({
+      release: () => {
+        if (!serverOpen) return true;
+        if (reviewedOk.size >= 200) reviewedOk.delete(reviewedOk.values().next().value);
+        reviewedOk.add(ev.id);
+        handleClientFrame({ data: frame });
+        return true;
+      },
+      retract: () => true
+    }, spamEngineJob(ev, ev.kind, { score: 0, copies: 0 }));
+    try { spam.reviewMuted(job); } catch { }
   }
 
-  function heldOutbound(ev) {
+  function heldOutbound(ev, frame) {
     if (ev && ev.kind === 1984) runArchive(noteReport(env, ev, 'pool').then((ok) => (ok ? reviewSpamReport(env, ev, { context }) : null)).catch(() => null));
+    if (ev && typeof ev.id === 'string' && reviewedOk.delete(ev.id)) return false;
     if (sockHeld && sockHeldPubkey && !gate.p.has(sockHeldPubkey) && !spam.isMuted(sockHeldPubkey)) { sockHeld = null; sockHeldPubkey = ''; }
     let mode = sockHeld;
     if (!mode) {
@@ -2192,7 +2204,7 @@ export async function onRequest(context) {
       if (mode && ev && typeof ev.pubkey === 'string' && gate.p.has(ev.pubkey.toLowerCase())) { sockHeld = mode; sockHeldPubkey = ev.pubkey.toLowerCase(); }
     }
     if (!mode) return false;
-    sampleHeldMuted(ev);
+    reviewHeldMuted(ev, frame);
     if (ev && typeof ev.id === 'string') {
       sendToClient(JSON.stringify(mode === 'reject'
         ? ['OK', ev.id, false, 'blocked: not accepted']
@@ -2437,7 +2449,7 @@ export async function onRequest(context) {
             if (!outboundRateOk(msg[1])) return;
             if (outboundBlobRefused(msg[1])) return;
             if (outboundBridgeRefused(msg[1])) return;
-            if (heldOutbound(msg[1])) return;
+            if (heldOutbound(msg[1], event.data)) return;
             if (outboundRefused(msg[1])) return;
             const evtKind = msg[1] && typeof msg[1].kind === 'number' ? msg[1].kind : -1;
             if (archiveEnabled) { archiveOutgoingEvent(msg[1]); archiveOutgoingEmoji(msg[1]); }
@@ -2457,7 +2469,7 @@ export async function onRequest(context) {
             if (!outboundRateOk(geoEvt)) return;
             if (outboundBlobRefused(geoEvt)) return;
             if (outboundBridgeRefused(geoEvt)) return;
-            if (heldOutbound(geoEvt)) return;
+            if (heldOutbound(geoEvt, event.data)) return;
             if (outboundRefused(geoEvt)) return;
             const evtKind = geoEvt && typeof geoEvt.kind === 'number' ? geoEvt.kind : -1;
             if (archiveEnabled) archiveOutgoingEvent(geoEvt);
@@ -2506,7 +2518,7 @@ export async function onRequest(context) {
             if (!outboundRateOk(dmEvt)) return;
             if (outboundBlobRefused(dmEvt)) return;
             if (outboundBridgeRefused(dmEvt)) return;
-            if (heldOutbound(dmEvt)) return;
+            if (heldOutbound(dmEvt, event.data)) return;
             if (outboundRefused(dmEvt)) return;
             const sendDm = () => {
               if (isAppRelayOnlyEvent(dmEvt)) { sendAppRelayOnly(JSON.stringify(['EVENT', dmEvt])); return; }
