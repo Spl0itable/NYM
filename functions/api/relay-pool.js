@@ -1076,7 +1076,7 @@ export async function onRequest(context) {
     const json = JSON.stringify(ev);
     if (json.length > archiveJsonMax(ev.kind, getTag)) return;
     if (outboundChannelRefused(ev)) return;
-    if ((ev.kind === 20000 || ev.kind === 23333) && ev.content && spam.active() && !spam.isExempt(ev.pubkey)) return;
+    if ((ev.kind === 20000 || ev.kind === 23333) && ev.content && spam.watching() && !spam.isExempt(ev.pubkey)) return;
     commitOutgoingArchive(ev, channel);
   }
 
@@ -1707,13 +1707,13 @@ export async function onRequest(context) {
   }
 
   function spamEngineVerdict(raw, eventId, kind, relayTail, ev) {
-    if ((kind !== 20000 && kind !== 23333) || !eventId || !spam.active()) return 'pass';
+    if ((kind !== 20000 && kind !== 23333) || !eventId || !spam.watching()) return 'pass';
     if (!ev || ev.id !== eventId || typeof ev.content !== 'string') return 'drop';
     if (!ev.content) return 'pass';
     const sig = lastSignals || { score: 0, copies: 0 };
     const job = Object.assign({
       release: () => {
-        if (archiveEnabled && !spam.isPending(eventId)) archiveInboundEvent(raw, kind, eventId);
+        if (archiveEnabled && !spam.isPending(eventId) && !spam.isUnjudged(eventId)) archiveInboundEvent(raw, kind, eventId);
         return trySendToClient(raw.slice(0, -1) + relayTail);
       },
       retract: () => {

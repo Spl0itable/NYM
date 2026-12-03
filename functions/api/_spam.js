@@ -73,7 +73,7 @@ const RESTORED_MAX = 500;
 const RESTORED_WINDOW_MS = 7 * 86400000;
 export const SPAM_ACTOR = "ai-spam";
 export const DEFAULT_SPAM_MODEL = "@cf/zai-org/glm-4.7-flash";
-export const DEFAULT_FALLBACK_MODELS = ["@cf/qwen/qwen3-30b-a3b-fp8", "@cf/ibm-granite/granite-4.0-h-micro"];
+export const DEFAULT_FALLBACK_MODELS = ["@cf/google/gemma-4-26b-a4b-it", "@cf/ibm-granite/granite-4.0-h-micro"];
 const MODEL_NAME_RE = /^[A-Za-z0-9@][A-Za-z0-9@._:\/-]{2,119}$/;
 const FALLBACK_MAX = 4;
 const BATCH_MAX = 16;
@@ -218,6 +218,7 @@ export function defaultSpamSettings(env) {
     blockEvents: true,
     mode: "shadow",
     holdMs: 5000,
+    holdUntilJudged: true,
     requireBadge: "off",
     exemptPubkeys: [],
     unmuteAfterOk: 2,
@@ -252,6 +253,7 @@ export function normalizeSpamSettings(input, base) {
   if (typeof input.blockEvents === "boolean") out.blockEvents = input.blockEvents;
   if (input.mode === "reject" || input.mode === "shadow") out.mode = input.mode;
   if (input.holdMs != null) out.holdMs = Math.round(clampNum(input.holdMs, 0, 15000, out.holdMs));
+  if (typeof input.holdUntilJudged === "boolean") out.holdUntilJudged = input.holdUntilJudged;
   if (input.requireBadge === "off" || input.requireBadge === "challenged" || input.requireBadge === "attested") out.requireBadge = input.requireBadge;
   if (input.unmuteAfterOk != null) out.unmuteAfterOk = Math.round(clampNum(input.unmuteAfterOk, 0, 10, out.unmuteAfterOk));
   if (input.mutedSampleMinutes != null) out.mutedSampleMinutes = clampNum(input.mutedSampleMinutes, 0, 60, out.mutedSampleMinutes);
@@ -522,6 +524,10 @@ const WALLET_RE = /(?:^|[^A-Za-z0-9])(?:bc1[02-9ac-hj-np-z]{25,87}|[13][1-9A-HJ-
 const CONTACT_RE = /[\w.+-]+@[\w-]+\.[a-z]{2,}(?![\w])|\+\d[\d ().-]{7,}\d|(?:^|[^\d])\d{3}[ .-]\d{3}[ .-]\d{4}(?!\d)/i;
 const INSULT_RE = /(?:^|[^\p{L}])(?:idiots?|morons?|losers?|clowns?|fools?|peasants?|imbeciles?|worms?|rats|scum|trash|garbage|pathetic|worthless|kneel|bow before)(?![\p{L}])/iu;
 const REVIEW_WAIT_MS = 60000;
+const HOLD_MAX_MS = 120000;
+const PRELOAD_MAX = 2000;
+const ROUTE_BROKEN_MS = 15 * 60000;
+const ROUTE_EMPTY_LIMIT = 3;
 const DEFERRED_MAX = 2000;
 const REPORT_REVIEW_COOLDOWN_MS = 3600000;
 const REPORT_WINDOW_MS = 86400000;
@@ -1308,8 +1314,29 @@ function routeCooling(t, now) {
   return (state.modelCooldown.get(routeKey(t)) || 0) > now;
 }
 
+function routeStats(t) {
+  const k = routeKey(t);
+  let r = state.routes.get(k);
+  if (!r) {
+    if (state.routes.size >= 24) state.routes.delete(state.routes.keys().next().value);
+    r = { calls: 0, ok: 0, limited: 0, failed: 0, empty: 0, emptyRun: 0, lastError: "", lastErrorAt: 0 };
+    state.routes.set(k, r);
+  }
+  return r;
+}
+
+function routeBroken(e) {
+  const st = e && e.status;
+  if (st === 401 || st === 403 || st === 404) return true;
+  return /\b(?:401|403)\b|authentication error|unauthori[sz]ed|forbidden|deprecated|no such model|model not found|\b5028\b|\b5007\b/i.test(String(e && e.message || e || ""));
+}
+
+function pauseRoute(t, ms, now) {
+  state.modelCooldown.set(routeKey(t), now + ms);
+}
+
 function noteRateLimited(env, t, chain, now) {
-  state.modelCooldown.set(routeKey(t), now + RATE_LIMIT_COOLDOWN_MS);
+  pauseRoute(t, RATE_LIMIT_COOLDOWN_MS, now);
   state.counters.rateLimited++;
   let until = Infinity;
   for (const m of chain) {
@@ -1327,24 +1354,40 @@ async function askModels(env, settings, messages, parse, maxTokens) {
   let lastErr = null;
   let tried = 0;
   const failures = [];
-  const fail = (t, e) => { lastErr = e; failures.push(t.kind + " " + t.model + ": " + String(e && e.message || e).slice(0, 220)); };
+  const fail = (t, e) => {
+    lastErr = e;
+    failures.push(t.kind + " " + t.model + ": " + String(e && e.message || e).slice(0, 220));
+    const r = routeStats(t);
+    r.lastError = String(e && e.message || e).slice(0, 160);
+    r.lastErrorAt = Date.now();
+  };
   for (let i = 0; i < chain.length; i++) {
     for (const t of spamTransports(env, chain[i])) {
       if (routeCooling(t, Date.now())) continue;
       tried++;
+      const r = routeStats(t);
+      r.calls++;
       let text;
       try {
         text = await callTransport(env, t, messages, maxTokens);
       } catch (e) {
         fail(t, e);
-        if (isRateLimitError(e)) noteRateLimited(env, t, chain, Date.now());
+        if (isRateLimitError(e)) { r.limited++; noteRateLimited(env, t, chain, Date.now()); }
+        else {
+          r.failed++;
+          if (routeBroken(e)) { pauseRoute(t, ROUTE_BROKEN_MS, Date.now()); state.counters.routesBroken++; }
+        }
         continue;
       }
       const v = parse(text);
       if (!v) {
+        r.empty++;
+        if (++r.emptyRun >= ROUTE_EMPTY_LIMIT) { r.emptyRun = 0; pauseRoute(t, ROUTE_BROKEN_MS, Date.now()); state.counters.routesBroken++; }
         fail(t, new Error(String(text || "").trim() ? "unparseable verdict: " + String(text).slice(0, 120) : "empty answer"));
         break;
       }
+      r.ok++;
+      r.emptyRun = 0;
       if (i > 0) state.counters.fallbacks++;
       return { v, model: t.model };
     }
@@ -1355,6 +1398,15 @@ async function askModels(env, settings, messages, parse, maxTokens) {
   }
   if (failures.length > 1) throw Object.assign(new Error(failures.join(" | ")), lastErr && lastErr.status ? { status: lastErr.status } : {});
   throw lastErr || new Error("model failed");
+}
+
+function routeReport(now) {
+  const out = [];
+  for (const [route, r] of state.routes) {
+    const until = state.modelCooldown.get(route) || 0;
+    out.push({ route, calls: r.calls, ok: r.ok, limited: r.limited, failed: r.failed, empty: r.empty, pausedUntil: until > now ? until : 0, lastError: r.lastError, lastErrorAt: r.lastErrorAt });
+  }
+  return out;
 }
 
 export async function askSpamModel(env, settings, prompt) {
@@ -1401,7 +1453,8 @@ function freshCounters() {
     overBudgetDropped: 0, unverified: 0, lite: 0, remuted: 0, recordMuted: 0, flushes: 0, writeErrors: 0, writeRetries: 0, writeDropped: 0,
     fastMarker: 0, fastRepeat: 0, fastUrl: 0, fastSimilar: 0, fastFamily: 0, fastBurst: 0, fastActor: 0, fastLexicon: 0,
     timeoutDropped: 0, stalls: 0, abandoned: 0, offReleased: 0, ioTimeouts: 0, cacheSkipped: 0, flushAbandoned: 0, settingsTimeouts: 0,
-    parked: 0, modelQueued: 0, delivered: 0, unsupported: 0, sampled: 0, unmuted: 0, labelled: 0, unbacked: 0
+    parked: 0, modelQueued: 0, delivered: 0, unsupported: 0, sampled: 0, unmuted: 0, labelled: 0, unbacked: 0,
+    holdExtended: 0, preloaded: 0, preloadReleased: 0, routesBroken: 0
   };
 }
 
@@ -1457,6 +1510,9 @@ const state = {
   hiddenIdMemo: new Map(),
   cooldownUntil: 0,
   modelCooldown: new Map(),
+  routes: new Map(),
+  preload: [],
+  preloadTimer: null,
   batch: { held: null, bg: null },
   batchQueue: [],
   callsRunning: 0,
@@ -1505,6 +1561,8 @@ const state = {
 
 const IO_ROOT = {};
 
+export function _spamRouteReport() { return routeReport(Date.now()); }
+
 export function _flushDeferred() {
   if (state.deferTimer) { clearTimeout(state.deferTimer); state.deferTimer = null; }
   flushDeferred();
@@ -1525,7 +1583,7 @@ export function _resetSpamState() {
   state.generation++; state.budgetMinute = 0; state.budgetUsed = 0;
   state.dossierMinute = 0; state.dossierUsed = 0;
   state.lastAuditAt = 0; state.lastError = null; state.lastErrorAt = 0; state.statusAt = 0; state.cooldownUntil = 0;
-  state.modelCooldown.clear(); for (const b of Object.values(state.batch)) if (b && b.timer) clearTimeout(b.timer); state.batch = { held: null, bg: null }; state.batchQueue = []; state.callsRunning = 0; if (state.batchStartTimer) clearTimeout(state.batchStartTimer); state.batchStartTimer = null;
+  state.modelCooldown.clear(); state.routes.clear(); state.preload = []; if (state.preloadTimer) clearTimeout(state.preloadTimer); state.preloadTimer = null; for (const b of Object.values(state.batch)) if (b && b.timer) clearTimeout(b.timer); state.batch = { held: null, bg: null }; state.batchQueue = []; state.callsRunning = 0; if (state.batchStartTimer) clearTimeout(state.batchStartTimer); state.batchStartTimer = null;
   state.statusSig = null; state.statusNextAt = 0; state.statusForce = false; state.hiddenSinceMemo.clear(); state.hiddenIdMemo.clear();
   state.lastProgressAt = 0; state.stalled = false;
   if (state.wtimer) clearTimeout(state.wtimer);
@@ -1734,7 +1792,23 @@ function forgetPending(id, pend) {
   if (set) { set.delete(id); if (!set.size) state.pendingBy.delete(pk); }
 }
 
+function noteUnjudged(id) {
+  state.unjudged.set(id, 1);
+  trimMap(state.unjudged, SEEN_MAX);
+}
+
+function unjudgedResult(res) {
+  return !res || (!res.verdict && (res.skipped === "budget" || res.skipped === "cooldown" || res.skipped === "busy"));
+}
+
+function settleAudit(job, res) {
+  const drop = verdictDrops(job, res);
+  if (!drop && unjudgedResult(res)) noteUnjudged(job.id);
+  settle(job.id, drop);
+}
+
 function settle(id, drop) {
+  if (drop) noteDropped(id);
   const pend = state.pending.get(id);
   if (!pend) { if (drop) lateDrop(id); return; }
   forgetPending(id, pend);
@@ -1784,7 +1858,7 @@ function deferReview(env, context, job, res) {
   if (!s || !s.enabled || !s.autoEnforce || job.force || job.sample || job.source === "report") return false;
   if (!res || res.suspicious || (res.skipped !== "budget" && res.skipped !== "cooldown" && res.skipped !== "busy")) return false;
   const now = Date.now();
-  if (!job.reviewBy) job.reviewBy = (Number(job.seenAt) || now) + REVIEW_WAIT_MS;
+  if (!job.reviewBy) job.reviewBy = (Number(job.seenAt) || now) + (holdsUntilJudged(s) ? HOLD_MAX_MS : REVIEW_WAIT_MS);
   if (now >= job.reviewBy || state.deferred.length >= DEFERRED_MAX) return false;
   const pend = state.pending.get(job.id);
   if (pend && !pend.released && maybeLowTrust(env, job, now)) {
@@ -1801,6 +1875,12 @@ function deferReview(env, context, job, res) {
     state.deferTimer = setTimeout(() => { state.deferTimer = null; flushDeferred(); }, 60050 - (now % 60000));
   }
   return true;
+}
+
+function holdForReview(env, context, job, res) {
+  const pend = state.pending.get(job.id);
+  if (!pend || pend.released || !holdsUntilJudged(job.settings || state.settings)) return false;
+  return deferReview(env, context, job, res || { skipped: "busy", suspicious: false });
 }
 
 function maybeLowTrust(env, job, now) {
@@ -1828,13 +1908,24 @@ function flushDeferred() {
   pump(state.deferEnv, state.deferCtx);
 }
 
+function holdsUntilJudged(s) {
+  return !!(s && s.enabled && s.autoEnforce && s.holdMs > 0 && s.holdUntilJudged);
+}
+
 function holdTimeout(id) {
   const pend = state.pending.get(id);
   if (!pend || pend.released) return;
   if (pend.timer) { clearTimeout(pend.timer); pend.timer = null; }
   const s = state.settings;
   const now = Date.now();
-  const unreviewed = !!pend.awaitReview && lowTrustSender(pend.job);
+  const patient = holdsUntilJudged(s);
+  if (patient && now < pend.at + HOLD_MAX_MS) {
+    if (!pend.extended) { pend.extended = true; state.counters.holdExtended++; }
+    pend.deadline = pend.at + HOLD_MAX_MS;
+    pend.timer = setTimeout(() => { pend.timer = null; holdTimeout(id); }, pend.deadline - now);
+    return;
+  }
+  const unreviewed = (!!pend.awaitReview || patient) && lowTrustSender(pend.job);
   if (!state.stalled && s && s.enabled && s.autoEnforce && (flaggedNow(pend.job, now) || unreviewed)) {
     if (unreviewed && !flaggedNow(pend.job, now)) state.counters.unreviewedDropped++;
     state.counters.timeoutDropped++;
@@ -1895,12 +1986,14 @@ function watchdog(now) {
   const hold = s ? Number(s.holdMs) || 0 : 0;
   const busy = state.inflight.size > 0 || state.queue.length > 0 || state.modelWaiters.length > 0;
   if (!busy) { state.lastProgressAt = now; state.stalled = false; return; }
-  const deadline = Math.max(JOB_DEADLINE_MIN_MS, hold * 3);
+  const patient = holdsUntilJudged(s);
+  const floor = patient ? MODEL_TIMEOUT_MS + 10000 : 0;
+  const deadline = Math.max(JOB_DEADLINE_MIN_MS, hold * 3, floor);
   for (const job of Array.from(state.inflight.values())) if (now - (job.startedAt || now) > deadline) abandonJob(job);
-  if (hold > 0 && !state.stalled && now - state.lastProgressAt > hold * 2) {
+  if (hold > 0 && !state.stalled && now - state.lastProgressAt > Math.max(hold * 2, floor)) {
     state.stalled = true;
     state.counters.stalls++;
-    releaseAllPending();
+    if (!patient) releaseAllPending();
   }
 }
 
@@ -1923,7 +2016,7 @@ async function noteStatus(env, ctx) {
       cooldownUntil: state.cooldownUntil, viaGateway: String(env.SPAM_VIA_GATEWAY || "") === "1" && !!env.AI_GATEWAY_NAME,
       badgeGate: state.settings ? state.settings.requireBadge || "off" : "unloaded", authority: !!authorityPubkey(env),
       stalled: state.stalled, settingsVersion: state.settingsVersion || "", markers: state.markers.size,
-      flush, counters: Object.assign({}, state.counters)
+      flush, counters: Object.assign({}, state.counters), routes: routeReport(now)
     };
     const sig = JSON.stringify([body.engine, body.model, body.lastError, body.viaGateway, body.badgeGate, body.authority, body.stalled, body.settingsVersion, state.cooldownUntil > now, flush.lastFlushError]);
     const changed = state.statusSig !== null && state.statusSig !== sig;
@@ -2272,6 +2365,26 @@ function applySettings(out) {
   state.settingsAt = now;
   const s = out.settings;
   if (!s || !s.enabled || !s.autoEnforce || (prev && prev.holdMs !== s.holdMs && !(s.holdMs > 0))) engineOff();
+  drainPreload(false);
+}
+
+function armPreload() {
+  if (state.preloadTimer) return;
+  const T = SETTINGS_TIMING;
+  state.preloadTimer = setTimeout(() => { state.preloadTimer = null; drainPreload(true); }, T.timeoutMs + T.backoffMs + 1000);
+}
+
+function drainPreload(expired) {
+  if (!state.preload.length || (!state.settings && !expired)) return;
+  if (state.preloadTimer) { clearTimeout(state.preloadTimer); state.preloadTimer = null; }
+  const list = state.preload.splice(0);
+  for (const x of list) {
+    let v = "pass";
+    if (state.settings) { try { v = x.inspect(x.job); } catch (_) { v = "pass"; } }
+    else state.counters.preloadReleased++;
+    if (v === "pass") { try { x.job.release(); } catch (_) { } }
+    else if (v === "drop" && typeof x.job.discard === "function") { try { x.job.discard(); } catch (_) { } }
+  }
 }
 
 export async function writeSpamSettings(env, settings) {
@@ -4305,8 +4418,8 @@ async function runBatch(b) {
   try {
     verdicts = await askSpamBatch(b.env, b.settings, items.map((x) => x.prompt));
   } catch (e) {
-    if (isRateLimitError(e)) { for (const x of items) settleItem(x, null, e); return; }
-    verdicts = [];
+    for (const x of items) settleItem(x, null, e);
+    return;
   }
   const missing = [];
   items.forEach((x, i) => { if (verdicts[i]) settleItem(x, verdicts[i]); else missing.push(x); });
@@ -4616,7 +4729,8 @@ async function followPeer(env, context, job, generation) {
     return;
   }
   if (out && out.skipped) {
-    settle(job.id, verdictDrops(job, { skipped: out.skipped, suspicious: out.suspicious }));
+    if (holdForReview(env, context, job, { skipped: out.skipped, suspicious: out.suspicious })) return;
+    settleAudit(job, { skipped: out.skipped, suspicious: out.suspicious });
     return;
   }
   job.noClaim = true;
@@ -4646,10 +4760,11 @@ async function runJob(env, context, job, generation) {
       res = await auditNow(env, job, hooks);
       if (generation !== state.generation) return;
       if (res && res.routed === "peer") peer = true;
+      else if (res && res.routed === "gone") holdForReview(env, context, job);
       else if (deferReview(env, context, job, res)) res = { routed: "deferred" };
       else if (!(res && res.routed)) {
         state.lastAuditAt = Date.now();
-        settle(job.id, verdictDrops(job, res));
+        settleAudit(job, res);
         coalesce(env, context, job);
       }
     }
@@ -4658,7 +4773,8 @@ async function runJob(env, context, job, generation) {
     state.lastError = String(e && e.message || e).slice(0, 300);
     state.lastErrorAt = Date.now();
     console.error("[spam] audit failed: " + spamErrorSummary(e));
-    settle(job.id, false);
+    if (holdForReview(env, context, job)) res = { routed: "deferred" };
+    else { noteUnjudged(job.id); settle(job.id, false); }
   }
   if (generation !== state.generation) return;
   if (!peer && !(res && res.routed) && job.cacheMine) keepAlive(context, publishOutcome(job, res, job.ctx || context).catch(() => { }));
@@ -4948,11 +5064,16 @@ export function spamEngine(env, context) {
     ensurePortTimer(port, pulse);
     return w;
   };
-  return {
+  const api = {
     active() {
       if (!usable) return false;
       const s = settingsSync(env, context);
       return !!(s && s.enabled);
+    },
+    watching() {
+      if (!usable) return false;
+      const s = settingsSync(env, context);
+      return s ? !!s.enabled : true;
     },
     settings() { return state.settings; },
     ready() {
@@ -4973,6 +5094,7 @@ export function spamEngine(env, context) {
     },
     isHidden(id) { return state.hidden.has(id); },
     isPending(id) { return state.pending.has(id); },
+    isUnjudged(id) { return state.unjudged.has(id); },
     flush() {
       if (!state.wbuf.length && !state.flushRun) return Promise.resolve();
       return maybeFlush(env, context, true) || Promise.resolve();
@@ -5011,7 +5133,15 @@ export function spamEngine(env, context) {
     },
     inspect(job) {
       const s = state.settings;
-      if (!s || !s.enabled || !job || typeof job.pubkey !== "string" || !job.id) return "pass";
+      if (!job || typeof job.pubkey !== "string" || !job.id) return "pass";
+      if (!s) {
+        if (!usable || typeof job.release !== "function" || state.preload.length >= PRELOAD_MAX) return "pass";
+        state.preload.push({ job, inspect: api.inspect });
+        state.counters.preloaded++;
+        armPreload();
+        return "hold";
+      }
+      if (!s.enabled) return "pass";
       if (job.verified !== true) { state.counters.unverified++; return "pass"; }
       const pubkey = job.pubkey.toLowerCase();
       const now = Date.now();
@@ -5026,7 +5156,8 @@ export function spamEngine(env, context) {
       }
       if (state.dropped.has(job.id) || state.hidden.has(job.id)) { state.counters.dropped++; return "drop"; }
       if (typeof job.content !== "string" || !job.content.trim()) return "pass";
-      if (isCoolingDown(now)) {
+      const holdsAll = holdsUntilJudged(s) && typeof job.release === "function";
+      if (isCoolingDown(now) && !holdsAll) {
         state.counters.skippedCooldown++;
         if (s.autoEnforce && locallySuspicious(job, null)) { state.counters.overBudgetDropped++; return "drop"; }
         job.unjudged = true;
@@ -5069,7 +5200,7 @@ export function spamEngine(env, context) {
           return "drop";
         }
       }
-      if (state.stalled) return markUnjudged(job);
+      if (state.stalled && !holdsAll) return markUnjudged(job);
       if (state.queue.length >= EVIDENCE_QUEUE_MAX && !evictReleased()) {
         state.counters.overflow++;
         return markUnjudged(job);
@@ -5092,4 +5223,5 @@ export function spamEngine(env, context) {
       return verdict;
     }
   };
+  return api;
 }

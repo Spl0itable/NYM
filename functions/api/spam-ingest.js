@@ -88,25 +88,26 @@ export async function onRequestPost(context) {
   const drop = new Set();
   const unjudged = new Set();
   const seen = new Set();
+  const unreadable = new Set();
   const waits = [];
   const backgroundWaits = [];
   let held = 0, timedOut = 0, invalid = 0;
 
   for (const ev of read.events) {
     if (!ev || (ev.kind !== 20000 && ev.kind !== 23333) || typeof ev.content !== 'string' || !ev.content) continue;
-    if (!verifySignedEvent(ev)) { invalid++; continue; }
+    if (!verifySignedEvent(ev)) { invalid++; if (typeof ev.id === 'string') unreadable.add(ev.id); continue; }
     if (seen.has(ev.id)) continue;
     seen.add(ev.id);
     if (isEncryptedBlobChannelEvent(ev)) { drop.add(ev.id); continue; }
     const job = spamEngineJob(ev, ev.kind, NO_SIGNALS);
-    if (!job.channel) { invalid++; continue; }
+    if (!job.channel) { invalid++; seen.delete(ev.id); unreadable.add(ev.id); continue; }
     let resolve;
     const outcome = new Promise((r) => { resolve = r; });
     backgroundWaits.push(outcome);
     let verdict;
     const id = ev.id;
     const inspected = Object.assign({
-      release: () => { resolve(spam.isPending(id) ? 'unjudged' : 'ok'); return true; },
+      release: () => { resolve(spam.isPending(id) || spam.isUnjudged(id) ? 'unjudged' : 'ok'); return true; },
       retract: () => { resolve('spam'); return true; },
       discard: () => resolve('spam')
     }, job);
@@ -119,7 +120,7 @@ export async function onRequestPost(context) {
     if (verdict === 'error' || (verdict === 'pass' && inspected.unjudged)) { unjudged.add(id); resolve('unjudged'); continue; }
     if (verdict !== 'hold') { resolve('ok'); continue; }
     held++;
-    const limit = Math.min(deadline, Date.now() + holdMs + INGEST_HOLD_SLACK_MS);
+    const limit = settings.holdUntilJudged ? deadline : Math.min(deadline, Date.now() + holdMs + INGEST_HOLD_SLACK_MS);
     waits.push(new Promise((done) => {
       const timer = setTimeout(() => { timedOut++; unjudged.add(id); done(); }, Math.max(0, limit - Date.now()));
       outcome.then((v) => {
@@ -132,6 +133,7 @@ export async function onRequestPost(context) {
   }
 
   await Promise.all(waits);
+  for (const id of unreadable) if (!seen.has(id)) unjudged.add(id);
   for (const id of drop) unjudged.delete(id);
 
   const result = { drop: Array.from(drop), pending: Array.from(unjudged), held, timedOut, invalid };
