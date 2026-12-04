@@ -1,42 +1,18 @@
-// Per-pubkey flood detection recomputed from recent messages: >10 in 2s, or the same content 3x in 120s, blocks for 15 min.
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/message.dart';
 import '../../state/app_state.dart';
 
-/// Block duration once a pubkey trips either gate: 15 minutes.
 const int kFloodBlockMs = 900000;
 
 /// Rate-flood window: more than [kRateFloodMax] messages inside it.
 const int kRateFloodWindowMs = 2000;
 const int kRateFloodMax = 10;
 
-/// Same normalized content repeated this many times inside [kContentFloodWindowMs].
-const int kContentFloodWindowMs = 120000;
-const int kContentFloodRepeat = 3;
-const int kContentFloodMinLen = 6;
-
-/// FNV-1a 32-bit over UTF-16 code units, unsigned, matching the PWA.
-int fnv1a32(String s) {
-  var h = 0x811c9dc5;
-  for (var i = 0; i < s.length; i++) {
-    h ^= s.codeUnitAt(i);
-    // 32-bit truncation mirrors JS `Math.imul` then `>>> 0`.
-    h = (h * 0x01000193) & 0xffffffff;
-  }
-  return h & 0xffffffff;
-}
-
-/// Collapse whitespace, trim, lowercase.
-String _normalizeContent(String content) =>
-    content.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
-
 /// Immutable snapshot of which pubkeys are flooding in one conversation, against the real clock.
 class FloodTracker {
   const FloodTracker._(this._blockedUntil);
 
-  /// pubkey -> latest `blockedUntil` ms across both gates.
   final Map<String, int> _blockedUntil;
 
   static const FloodTracker empty = FloodTracker._({});
@@ -48,7 +24,6 @@ class FloodTracker {
     return DateTime.now().millisecondsSinceEpoch < until;
   }
 
-  /// Replays [messages] in arrival order through both gates; [selfPubkey] and historical messages are exempt.
   factory FloodTracker.fromMessages(
     List<Message> messages, {
     required String selfPubkey,
@@ -65,7 +40,6 @@ class FloodTracker {
     final rateCount = <String, int>{};
     final rateFirst = <String, int>{};
     final rateBlocked = <String>{};
-    final contentHashes = <String, Map<int, _ContentInfo>>{};
 
     final blockedUntil = <String, int>{};
 
@@ -98,20 +72,6 @@ class FloodTracker {
           block(pubkey, now + kFloodBlockMs);
         }
       }
-
-      final normalized = _normalizeContent(m.content);
-      if (normalized.length < kContentFloodMinLen) continue;
-      final hashes = contentHashes.putIfAbsent(pubkey, () => {});
-      // Evict entries older than the 120s window.
-      hashes.removeWhere(
-          (_, info) => now - info.lastSeen > kContentFloodWindowMs);
-      final hash = fnv1a32(normalized);
-      final info = hashes.putIfAbsent(hash, () => _ContentInfo());
-      info.count++;
-      info.lastSeen = now;
-      if (info.count >= kContentFloodRepeat) {
-        block(pubkey, now + kFloodBlockMs);
-      }
     }
 
     if (blockedUntil.isEmpty) return empty;
@@ -119,12 +79,6 @@ class FloodTracker {
   }
 }
 
-class _ContentInfo {
-  int count = 0;
-  int lastSeen = 0;
-}
-
-/// Flood tracker for the active conversation; content flood is scoped to the visible conversation too.
 final floodTrackerProvider = Provider<FloodTracker>((ref) {
   final s = ref.watch(appStateProvider);
   if (!s.clientGatesActive) return FloodTracker.empty;

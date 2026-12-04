@@ -403,7 +403,13 @@ export async function onRequest(context) {
   const splitChildren = new Map();   // parentSubId -> [{ childSubId, rawChild, filters }, ...]
   const childToParent = new Map();   // childSubId -> parentSubId
   const kindBlacklist = new Map();
+  const clientKindBlacklist = new Map();
+  const writeRefused = new Map();
+  const wroteKinds = new Map();
+  const WROTE_KINDS_MAX = 2000;
   const closedKindRetries = new Map();   // relayUrl+'\n'+parentSubId -> resend count
+  const subFilters = new Map();
+  const refusedShapes = new Map();
   let serverOpen = true;
 
   const CLIENT_FRAME_MAX = 512 * 1024;
@@ -481,6 +487,7 @@ export async function onRequest(context) {
         server.send(JSON.stringify(['POOL:PING', Date.now()]));
         try { spam.tick(); } catch {}
         filterSet(env, filterReserve).then((s) => { gate = s; }, () => { });
+        runArchive(loadGeoDirectory().then((d) => { if (d) geoDirectory = d; }, () => null));
         runArchive(flushArchive());
         runArchive(flushEmojiArchive());
       } else {
@@ -705,6 +712,39 @@ export async function onRequest(context) {
     return JSON.stringify(['REQ', child.childSubId, ...newFilters]);
   }
 
+  function isAuthRejection(reason) {
+    if (typeof reason !== 'string') return false;
+    return /auth[\s\-_:]*required/i.test(reason) || /\bauthentic/i.test(reason) || /nip-?42/i.test(reason);
+  }
+
+  function isScopedFilter(f) {
+    return !!f && typeof f === 'object' && (Array.isArray(f['#p']) || Array.isArray(f.authors));
+  }
+
+  function reqShape(filters) {
+    const masked = new Set(['authors', 'ids', '#p', '#e']);
+    return (filters || []).map((f) => JSON.stringify(Object.keys(f || {})
+      .filter((k) => k !== 'since' && k !== 'until' && k !== 'limit').sort()
+      .map((k) => [k, masked.has(k) ? '*' : f[k]]))).sort().join('|');
+  }
+
+  function noteRefused(relayUrl, filters) {
+    if (!filters || !filters.length) return;
+    let set = refusedShapes.get(relayUrl);
+    if (!set) {
+      if (refusedShapes.size >= MAX_RELAY_LIST) refusedShapes.delete(refusedShapes.keys().next().value);
+      set = new Set();
+      refusedShapes.set(relayUrl, set);
+    }
+    if (set.size >= 32) set.delete(set.values().next().value);
+    set.add(reqShape(filters));
+  }
+
+  function relayRefuses(relayUrl, filters) {
+    const set = refusedShapes.get(relayUrl);
+    return !!(set && set.size && filters && set.has(reqShape(filters)));
+  }
+
   function isRelayWideRejection(reason) {
     if (typeof reason !== 'string') return false;
     return /auth[\s\-_:]*required/i.test(reason)
@@ -739,19 +779,44 @@ export async function onRequest(context) {
     const existing = failedRelays.get(relayUrl);
     const attempts = existing ? existing.attempts + 1 : 1;
     failedRelays.set(relayUrl, { failedAt: Date.now(), attempts });
-    if (attempts >= 5 && !everConnected.has(relayUrl)) {
-      markPermanentlySkipped(relayUrl, 'connection-failed: repeated failures');
-    }
   }
 
   function retryAfterFailure(relayUrl, type) {
-    if (isProtectedRelay(relayUrl) || everConnected.has(relayUrl)) {
+    if (isProtectedRelay(relayUrl) || everConnected.has(relayUrl) || relayRole.has(relayUrl)) {
       scheduleReconnect(relayUrl, type);
     }
   }
 
   function clearRelayFailure(relayUrl) {
     failedRelays.delete(relayUrl);
+  }
+
+  function blockedWriteKinds(url) {
+    const learned = kindBlacklist.get(url);
+    const reported = clientKindBlacklist.get(url);
+    const refused = writeRefused.get(url);
+    if (!reported && !refused) return learned;
+    return { has: (k) => !!((learned && learned.has(k)) || (reported && reported.has(k)) || (refused && refused.has(k))) };
+  }
+
+  function noteWrite(ev) {
+    if (!ev || typeof ev.id !== 'string' || typeof ev.kind !== 'number') return;
+    wroteKinds.delete(ev.id);
+    wroteKinds.set(ev.id, ev.kind);
+    if (wroteKinds.size > WROTE_KINDS_MAX) wroteKinds.delete(wroteKinds.keys().next().value);
+  }
+
+  function refuseWritesAfter(relayUrl, eventId) {
+    if (isProtectedRelay(relayUrl)) return;
+    const kind = eventId ? wroteKinds.get(eventId) : undefined;
+    if (typeof kind !== 'number') return;
+    let kinds = writeRefused.get(relayUrl);
+    if (!kinds) {
+      if (writeRefused.size >= MAX_KIND_BLACKLIST_RELAYS) return;
+      kinds = new Set();
+      writeRefused.set(relayUrl, kinds);
+    }
+    if (kinds.size < MAX_KIND_BLACKLIST_KINDS) kinds.add(kind);
   }
 
   function validateRelayUrl(url) {
@@ -1266,13 +1331,6 @@ export async function onRequest(context) {
       }
     }
 
-    return looksLikeRandomNym(token);
-  }
-
-  function looksLikeRandomNym(token) {
-    if (!token || token.length < 8) return false;
-    if (!/^[A-Za-z0-9]+$/.test(token)) return false;
-
     const hasUpper = /[A-Z]/.test(token);
     const hasLower = /[a-z]/.test(token);
 
@@ -1418,13 +1476,6 @@ export async function onRequest(context) {
     return contentSpamScore(content) >= 3;
   }
 
-  function isSpamNym(nym) {
-    if (typeof nym !== 'string') return false;
-    const n = nym.trim();
-    if (!n || n.length < 8) return false;
-    return looksLikeRandomNym(n);
-  }
-
   // FNV-1a 32-bit
   function hashContent(s) {
     let h = 0x811c9dc5;
@@ -1435,44 +1486,7 @@ export async function onRequest(context) {
     return h >>> 0;
   }
 
-  const contentFloodTracking = new Map();
   const CONTENT_FLOOD_MAX_KEYS = 5000;
-  const AUTO_MUTED_MAX = 5000;
-  const CONTENT_FLOOD_WINDOW_MS = 120000;
-  const CONTENT_FLOOD_BLOCK_MS = 900000;
-  const CONTENT_FLOOD_THRESHOLD = 3;
-
-  function trackContentFlood(pubkey, content, now) {
-    const normalized = content.replace(/\s+/g, ' ').trim().toLowerCase();
-    if (normalized.length < 6) return false;
-
-    let entry = contentFloodTracking.get(pubkey);
-    if (!entry) {
-      entry = { hashes: new Map(), blockedUntil: 0 };
-      contentFloodTracking.set(pubkey, entry);
-      if (contentFloodTracking.size > CONTENT_FLOOD_MAX_KEYS) {
-        contentFloodTracking.delete(contentFloodTracking.keys().next().value);
-      }
-    }
-
-    for (const [h, info] of entry.hashes) {
-      if (now - info.lastSeen > CONTENT_FLOOD_WINDOW_MS) entry.hashes.delete(h);
-    }
-
-    const hash = hashContent(normalized);
-    let info = entry.hashes.get(hash);
-    if (!info) {
-      info = { count: 0, lastSeen: now };
-      entry.hashes.set(hash, info);
-    }
-    info.count++;
-    info.lastSeen = now;
-
-    if (info.count >= CONTENT_FLOOD_THRESHOLD) {
-      entry.blockedUntil = now + CONTENT_FLOOD_BLOCK_MS;
-    }
-    return false;
-  }
 
   const reactionCaps = new Map();
   const REACTION_CAP_PER_MIN = 30;
@@ -1487,27 +1501,16 @@ export async function onRequest(context) {
     return bucket.take(1, now);
   }
 
-  function isContentFlooding(pubkey, now) {
-    const entry = contentFloodTracking.get(pubkey);
-    if (!entry) return false;
-    if (now < entry.blockedUntil) return true;
-    if (entry.blockedUntil) entry.blockedUntil = 0;
-    return false;
-  }
-
   const CAMPAIGN_WINDOW_MS = 900000;
   const CAMPAIGN_ALLOWANCE = 3;
-  const CAMPAIGN_SENDER_REPEAT = 3;
   const CAMPAIGN_MIN_LENGTH = 24;
   const CAMPAIGN_MIN_SHINGLES = 8;
   const CAMPAIGN_SIMILARITY = 0.6;
   const CAMPAIGN_MAX_CLUSTERS = 2000;
   const CAMPAIGN_MAX_HITS = 64;
-  const AUTO_MUTE_MS = 86400000;
   const campaignClusters = new Set();
   const campaignByKey = new Map();
   const campaignByShingle = new Map();
-  const autoMuted = new Map();
 
   function campaignTokens(content) {
     if (typeof content !== 'string') return [];
@@ -1572,10 +1575,10 @@ export async function onRequest(context) {
   }
 
   function checkCampaign(content, pubkey, createdAtMs, now) {
-    if (pubkey && nymbotPubkeys(env).has(pubkey)) return { flood: false, mute: false, copies: 0 };
+    if (pubkey && nymbotPubkeys(env).has(pubkey)) return { flood: false, copies: 0 };
     const tokens = campaignTokens(content);
     const text = tokens.join(' ');
-    if (text.length < CAMPAIGN_MIN_LENGTH) return { flood: false, mute: false, copies: 0 };
+    if (text.length < CAMPAIGN_MIN_LENGTH) return { flood: false, copies: 0 };
     const t = now;
     const created = createdAtMs > 0 ? createdAtMs : t;
     const key = hashContent(text);
@@ -1597,23 +1600,12 @@ export async function onRequest(context) {
     hits.push({ pubkey: pubkey || '', at: t, created });
     if (hits.length > CAMPAIGN_MAX_HITS) hits.splice(0, hits.length - CAMPAIGN_MAX_HITS);
     cluster.hits = hits;
-    let copies = 0, mine = 0;
+    let copies = 0;
     for (const h of hits) {
       if (Math.abs(h.at - t) > CAMPAIGN_WINDOW_MS && Math.abs(h.created - created) > CAMPAIGN_WINDOW_MS) continue;
       copies++;
-      if (pubkey && h.pubkey === pubkey) mine++;
     }
-    const flood = copies > CAMPAIGN_ALLOWANCE;
-    const mute = !!pubkey && mine >= CAMPAIGN_SENDER_REPEAT;
-    return { flood, mute, copies };
-  }
-
-  function isAutoMuted(pubkey, now) {
-    const until = autoMuted.get(pubkey);
-    if (until === undefined) return false;
-    if (now < until) return true;
-    autoMuted.delete(pubkey);
-    return false;
+    return { flood: copies > CAMPAIGN_ALLOWANCE, copies };
   }
 
   function extractCreatedAtMs(raw) {
@@ -1644,12 +1636,6 @@ export async function onRequest(context) {
 
   let lastSignals = null;
 
-  function noteAutoMuted(pubkey, until) {
-    autoMuted.delete(pubkey);
-    autoMuted.set(pubkey, until);
-    if (autoMuted.size > AUTO_MUTED_MAX) autoMuted.delete(autoMuted.keys().next().value);
-  }
-
   function isSpamEventFrame(raw, observe) {
     lastSignals = null;
     const kind = extractEventKind(raw);
@@ -1661,22 +1647,13 @@ export async function onRequest(context) {
     lastSignals = signals;
     if (content === null || !pubkey) return true;
     if (content && isMachinePayload(content)) return true;
-    if (pubkey && isAutoMuted(pubkey, now)) return true;
     if (kind === 20000) {
       if (content) {
         signals.score = contentSpamScore(content);
         if (signals.score >= 3) return true;
       }
-      const nymTag = extractTagValue(raw, 'n');
-      if (nymTag) {
-        const cleanNym = nymTag.replace(/#[a-fA-F0-9]{4}$/, '');
-        if (isSpamNym(cleanNym)) return true;
-      }
-      if (pubkey && content) {
-        if (isContentFlooding(pubkey, now)) return true;
-        if (parseBitchatReaction(content)) {
-          if (observe !== false && !reactionCapTake(pubkey, now)) return true;
-        } else if (observe !== false) trackContentFlood(pubkey, content, now);
+      if (pubkey && content && parseBitchatReaction(content)) {
+        if (observe !== false && !reactionCapTake(pubkey, now)) return true;
       }
     } else if (content) {
       signals.score = contentSpamScore(content);
@@ -1684,8 +1661,7 @@ export async function onRequest(context) {
     if (pubkey && content && observe !== false) {
       const verdict = checkCampaign(content, pubkey, extractCreatedAtMs(raw), now);
       signals.copies = verdict.copies;
-      if (verdict.mute) noteAutoMuted(pubkey, now + AUTO_MUTE_MS);
-      if (verdict.flood || verdict.mute) return true;
+      if (verdict.flood) return true;
     }
     return false;
   }
@@ -1814,8 +1790,10 @@ export async function onRequest(context) {
     reconnectAttempts.set(relayUrl, attempts + 1);
     pendingReconnect.add(relayUrl);
 
-    const delay = Math.min(RECONNECT_BASE_MS * Math.pow(1.5, attempts), RECONNECT_CAP_MS)
-      + Math.random() * 2000;
+    const backoff = isProtectedRelay(relayUrl) || everConnected.has(relayUrl)
+      ? Math.min(RECONNECT_BASE_MS * Math.pow(1.5, attempts), RECONNECT_CAP_MS)
+      : Math.min(FAILED_COOLDOWN * Math.pow(2, attempts), MAX_BACKOFF);
+    const delay = backoff + Math.random() * 2000;
 
     const timerId = setTimeout(() => {
       reconnectTimers.delete(relayUrl);
@@ -1836,6 +1814,7 @@ export async function onRequest(context) {
     const children = splitChildren.get(parentSubId);
     if (children) {
       for (const child of children) {
+        if (relayRefuses(relayUrl, child.filters)) continue;
         const payload = buildChildPayload(child, blocked);
         if (payload === null) continue;
         try { ws.send(payload); anySent = true; } catch {}
@@ -1843,6 +1822,7 @@ export async function onRequest(context) {
     } else {
       const rawReq = activeSubscriptions.get(parentSubId);
       if (!rawReq) return;
+      if (relayRefuses(relayUrl, subFilters.get(parentSubId))) return;
       let payload = rawReq;
       if (blocked && blocked.size > 0) {
         const stripped = stripKindsFromReq(rawReq, blocked);
@@ -2036,12 +2016,10 @@ export async function onRequest(context) {
           if (okId && relayUrl === APP_RELAY && pendingAppArchive.has(okId)) {
             if (settleAppArchive(okId, acceptedFlag)) runArchive(flushArchive());
           }
+          if (!acceptedFlag && isRelayWideRejection(reason)) refuseWritesAfter(relayUrl, okId);
           if (okId) {
             if (relayUrl !== APP_RELAY && seenOKs.has(okId)) return;
             seenOKs.add(okId);
-          }
-          if (isRelayWideRejection(reason) && !isUnsupportedKind(reason)) {
-            markPermanentlySkipped(relayUrl, `event-rejected: ${reason}`);
           }
           sendToClient(JSON.stringify(['OK', okId, acceptedFlag, reason, relayUrl]));
 
@@ -2064,14 +2042,6 @@ export async function onRequest(context) {
           if (!m) return;
           const reason = m[1];
           if (/no such sub|unknown subscription/i.test(reason)) return;
-          if (isUnsupportedKind(reason)) {
-            sendToClient(JSON.stringify(['NOTICE', reason, relayUrl]));
-            return;
-          }
-          if (isRelayWideRejection(reason)) {
-            markPermanentlySkipped(relayUrl, reason);
-            return;
-          }
           sendToClient(JSON.stringify(['NOTICE', reason, relayUrl]));
 
         } else if (raw.startsWith('["CLOSED",')) {
@@ -2080,6 +2050,23 @@ export async function onRequest(context) {
           const closedSubId = m[1];
           const reason = m[2];
           const parentSubId = childToParent.get(closedSubId) || closedSubId;
+          if (!activeSubscriptions.has(parentSubId) && wroteKinds.has(closedSubId)) {
+            if (isRelayWideRejection(reason)) refuseWritesAfter(relayUrl, closedSubId);
+            sendToClient(JSON.stringify(['CLOSED', parentSubId, reason, relayUrl]));
+            return;
+          }
+          const splitList = splitChildren.get(parentSubId);
+          const closedChild = splitList ? splitList.find((c) => c.childSubId === closedSubId) : null;
+          const closedFilters = closedChild ? closedChild.filters : (splitList ? null : subFilters.get(parentSubId));
+          if (isAuthRejection(reason) || (isRelayWideRejection(reason) && !!closedFilters && closedFilters.some(isScopedFilter))) {
+            noteRefused(relayUrl, closedFilters);
+            if (!splitList) {
+              const targets = subRelays.get(parentSubId);
+              if (targets) targets.delete(relayUrl);
+            }
+            sendToClient(JSON.stringify(['CLOSED', parentSubId, reason, relayUrl]));
+            return;
+          }
           if (isRelayWideRejection(reason)) {
             markPermanentlySkipped(relayUrl, reason);
             sendToClient(JSON.stringify(['CLOSED', parentSubId, reason, relayUrl]));
@@ -2245,7 +2232,7 @@ export async function onRequest(context) {
 
   function outboundRefused(ev) {
     const why = outbound.check(ev);
-    if (!why) return false;
+    if (!why) { noteWrite(ev); return false; }
     if (ev && typeof ev.id === 'string') sendToClient(JSON.stringify(['OK', ev.id, false, why]));
     return true;
   }
@@ -2284,21 +2271,28 @@ export async function onRequest(context) {
   function sendHeldEarly(relayUrl, ws) {
     const now = Date.now();
     while (heldEarly.length && now - heldEarly[0].at > HELD_EARLY_MS) heldEarly.shift();
-    const blocked = kindBlacklist.get(relayUrl);
+    const blocked = blockedWriteKinds(relayUrl);
     for (const h of heldEarly) {
       if (h.kind >= 0 && blocked && blocked.has(h.kind)) continue;
       try { ws.send(h.msg); } catch {}
     }
   }
 
-  function sendToUpstreams(data, filter) {
-    const msg = typeof data === 'string' ? data : JSON.stringify(data);
+  function sendWriteOnly(msg, blocked) {
     WRITE_ONLY_RELAYS.forEach((url) => {
       const info = upstreams.get(url);
-      if (!info || info.status !== 'connected' || !info.ws || info.ws.readyState !== WebSocket.OPEN) return;
-      if (filter && !filter(url, info)) return;
-      try { info.ws.send(msg); } catch {}
+      if (!info || (blocked && blocked(url, info))) return;
+      if (info.status === 'connected' && info.ws && info.ws.readyState === WebSocket.OPEN) {
+        try { info.ws.send(msg); } catch {}
+      } else if (info.status === 'connecting' && msg.startsWith('["EVENT"')) {
+        queuePendingGeo(url, msg);
+      }
     });
+  }
+
+  function sendToUpstreams(data, filter) {
+    const msg = typeof data === 'string' ? data : JSON.stringify(data);
+    sendWriteOnly(msg, filter ? (url, info) => !filter(url, info) : null);
     upstreams.forEach((info, url) => {
       if (WRITE_ONLY_RELAYS.has(url)) return;
       if (info.status === 'connected' && info.ws && info.ws.readyState === WebSocket.OPEN) {
@@ -2358,6 +2352,7 @@ export async function onRequest(context) {
       sendToUpstreams(JSON.stringify(['CLOSE', subId]), (url) => targets.has(url));
     }
     activeSubscriptions.delete(subId);
+    subFilters.delete(subId);
     subRole.delete(subId);
     subRelays.delete(subId);
     seenEOSE.delete(subId);
@@ -2474,7 +2469,7 @@ export async function onRequest(context) {
               if (!anyUpstreamOpen()) { holdEarly(rawMsg, evtKind); return; }
               sendToUpstreams(rawMsg, (url) => {
                 if (evtKind < 0) return true;
-                const blocked = kindBlacklist.get(url);
+                const blocked = blockedWriteKinds(url);
                 return !(blocked && blocked.has(evtKind));
               });
             };
@@ -2493,19 +2488,14 @@ export async function onRequest(context) {
               if (isAppRelayOnlyEvent(geoEvt)) { sendAppRelayOnly(JSON.stringify(['EVENT', geoEvt])); return; }
               const isBlockedFor = (url) => {
                 if (evtKind < 0) return false;
-                const blocked = kindBlacklist.get(url);
+                const blocked = blockedWriteKinds(url);
                 return !!(blocked && blocked.has(evtKind));
               };
               const geoMsg = JSON.stringify(['EVENT', geoEvt]);
               const geoUrls = canonicalRelayList(msg[2], MAX_UPSTREAMS);
               const geoSet = new Set(geoUrls);
               const sentGeo = new Set();
-              WRITE_ONLY_RELAYS.forEach((url) => {
-                const info = upstreams.get(url);
-                if (!info || info.status !== 'connected' || !info.ws || info.ws.readyState !== WebSocket.OPEN) return;
-                if (isBlockedFor(url)) return;
-                try { info.ws.send(geoMsg); sentGeo.add(url); } catch {}
-              });
+              sendWriteOnly(geoMsg, isBlockedFor);
               upstreams.forEach((info, url) => {
                 if (WRITE_ONLY_RELAYS.has(url)) return;
                 if (geoSet.has(url) && info.status === 'connected' && info.ws && info.ws.readyState === WebSocket.OPEN && !isBlockedFor(url)) {
@@ -2541,18 +2531,13 @@ export async function onRequest(context) {
               const evtKind = dmEvt && typeof dmEvt.kind === 'number' ? dmEvt.kind : -1;
               const isBlockedFor = (url) => {
                 if (evtKind < 0) return false;
-                const blocked = kindBlacklist.get(url);
+                const blocked = blockedWriteKinds(url);
                 return !!(blocked && blocked.has(evtKind));
               };
               const dmMsg = JSON.stringify(['EVENT', dmEvt]);
               if (!anyUpstreamOpen()) { holdEarly(dmMsg, evtKind); return; }
               const dmSet = new Set(dmRelays);
-              WRITE_ONLY_RELAYS.forEach((url) => {
-                const info = upstreams.get(url);
-                if (!info || info.status !== 'connected' || !info.ws || info.ws.readyState !== WebSocket.OPEN) return;
-                if (isBlockedFor(url)) return;
-                try { info.ws.send(dmMsg); } catch {}
-              });
+              sendWriteOnly(dmMsg, isBlockedFor);
               upstreams.forEach((info, url) => {
                 if (WRITE_ONLY_RELAYS.has(url)) return;
                 if (dmSet.has(url) && info.status === 'connected' && info.ws && info.ws.readyState === WebSocket.OPEN && !isBlockedFor(url)) {
@@ -2584,6 +2569,7 @@ export async function onRequest(context) {
             if (activeSubscriptions.has(subId)) closeSubscription(subId);
             while (activeSubscriptions.size >= MAX_ACTIVE_SUBS) evictIdlestSubscription();
             activeSubscriptions.set(subId, rawMsg);
+            subFilters.set(subId, filters);
             subActivity.set(subId, Date.now());
             subRole.set(subId, routedRole || 'all');
             subRelays.set(subId, new Set());
@@ -2596,13 +2582,13 @@ export async function onRequest(context) {
           } else if (msgType === 'KIND_BLACKLIST') {
             const config = msg[1];
             if (!config || typeof config !== 'object') return;
-            kindBlacklist.clear();
+            clientKindBlacklist.clear();
             for (const relay of Object.keys(config).slice(0, MAX_KIND_BLACKLIST_RELAYS)) {
               const url = canonicalRelayUrl(relay);
               const kinds = config[relay];
               if (!url || !Array.isArray(kinds) || kinds.length === 0) continue;
               const set = new Set(kinds.filter(k => Number.isSafeInteger(k)).slice(0, MAX_KIND_BLACKLIST_KINDS));
-              if (set.size > 0) kindBlacklist.set(url, set);
+              if (set.size > 0) clientKindBlacklist.set(url, set);
             }
           } else if (msgType === 'CLOSE') {
             const subId = msg[1];

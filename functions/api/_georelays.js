@@ -1,12 +1,31 @@
 const GEO_RELAYS_URL = 'https://raw.githubusercontent.com/permissionlesstech/georelays/refs/heads/main/nostr_relays.csv';
 const GEO_RELAYS_VETTED_URL = 'https://raw.githubusercontent.com/permissionlesstech/bitchat/refs/heads/main/relays/online_relays_gps.csv';
 const GEO_DIRECTORY_TTL_MS = 6 * 3600 * 1000;
+const GEO_DIRECTORY_RETRY_MS = 60 * 1000;
 const GEOHASH_ALPHABET = '0123456789bcdefghjkmnpqrstuvwxyz';
 // bitchat's per-ranking count, before the union.
 const CLOSEST_COUNT = 5;
 
 let directoryCache = null;
 let directoryInflight = null;
+
+function canonicalDirectoryUrl(raw) {
+  const s = String(raw || '').trim().replace(/^(?:wss?|https?):\/\//i, '');
+  const m = /^([^\/?#]+)([^?#]*)$/.exec(s);
+  if (!m) return null;
+  let host = m[1];
+  let port = '';
+  const close = host.lastIndexOf(']');
+  const colon = host.lastIndexOf(':');
+  if (colon > close) {
+    port = host.slice(colon + 1);
+    host = host.slice(0, colon);
+    if (!/^\d{1,5}$/.test(port) || Number(port) > 65535) return null;
+    port = Number(port) === 443 ? '' : String(Number(port));
+  }
+  if (!host) return null;
+  return 'wss://' + host.toLowerCase() + (port ? ':' + port : '') + m[2].replace(/\/+$/, '');
+}
 
 function parseGeoRelaysCsv(csv) {
   const out = [];
@@ -17,12 +36,11 @@ function parseGeoRelaysCsv(csv) {
     if (i === 0 && line.toLowerCase().includes('relay url')) continue;
     const parts = line.split(',');
     if (parts.length < 3) continue;
-    const host = parts[0].trim()
-      .replace(/^https?:\/\//, '').replace(/^wss?:\/\//, '').replace(/\/+$/, '');
+    const url = canonicalDirectoryUrl(parts[0]);
     const lat = parseFloat(parts[1]);
     const lng = parseFloat(parts[2]);
-    if (!host || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-    out.push({ url: 'wss://' + host, lat, lng });
+    if (!url || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    out.push({ url, lat, lng });
   }
   return out;
 }
@@ -96,7 +114,7 @@ function closestRelayUrls(geohash, directory, count = CLOSEST_COUNT) {
 // Cached per isolate for six hours; a failed fetch keeps the old directory, since empty means admit-everything.
 async function loadGeoDirectory() {
   const now = Date.now();
-  if (directoryCache && now - directoryCache.at < GEO_DIRECTORY_TTL_MS) {
+  if (directoryCache && now < directoryCache.until) {
     return directoryCache.dir;
   }
   if (directoryInflight) return directoryInflight;
@@ -115,7 +133,9 @@ async function loadGeoDirectory() {
       if (vet && vet.ok) {
         try { vetted = parseGeoRelaysCsv(await vet.text()); } catch (_) {}
       }
-      directoryCache = { at: now, dir: { relays, vetted } };
+      const fresh = vetted.length > 0;
+      if (!fresh && directoryCache && directoryCache.dir && directoryCache.dir.vetted.length) vetted = directoryCache.dir.vetted;
+      directoryCache = { until: now + (fresh ? GEO_DIRECTORY_TTL_MS : GEO_DIRECTORY_RETRY_MS), dir: { relays, vetted } };
       return directoryCache.dir;
     } catch (_) {
       return directoryCache ? directoryCache.dir : null;
@@ -130,6 +150,7 @@ export {
   GEO_RELAYS_URL,
   GEO_RELAYS_VETTED_URL,
   CLOSEST_COUNT,
+  canonicalDirectoryUrl,
   parseGeoRelaysCsv,
   decodeGeohash,
   haversineKm,

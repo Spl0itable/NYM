@@ -60,19 +60,28 @@ List<GeoRelay> parseGeoRelaysCsv(String csv) {
     if (i == 0 && line.toLowerCase().contains('relay url')) continue;
     final parts = line.split(',');
     if (parts.length < 3) continue;
-    var host = parts[0].trim();
-    host = host
-        .replaceFirst('https://', '')
-        .replaceFirst('http://', '')
-        .replaceFirst('wss://', '')
-        .replaceFirst('ws://', '')
-        .replaceAll(RegExp(r'/+$'), '');
+    final url = canonicalGeoRelayUrl(parts[0]);
     final lat = double.tryParse(parts[1].trim());
     final lng = double.tryParse(parts[2].trim());
-    if (host.isEmpty || lat == null || lng == null) continue;
-    out.add(GeoRelay(url: 'wss://$host', lat: lat, lng: lng));
+    if (url.isEmpty || lat == null || lng == null) continue;
+    out.add(GeoRelay(url: url, lat: lat, lng: lng));
   }
   return out;
+}
+
+final RegExp _trailingSlashes = RegExp(r'/+$');
+
+String canonicalGeoRelayUrl(String raw) {
+  var host = raw.trim().toLowerCase();
+  for (final scheme in const ['https://', 'http://', 'wss://', 'ws://']) {
+    if (host.startsWith(scheme)) {
+      host = host.substring(scheme.length);
+      break;
+    }
+  }
+  host = host.replaceAll(_trailingSlashes, '');
+  if (host.endsWith(':443')) host = host.substring(0, host.length - 4);
+  return host.isEmpty ? '' : 'wss://$host';
 }
 
 /// A decrypted gift wrap handed to the controller for routing.
@@ -673,8 +682,8 @@ class NostrService {
   /// Guards [_swapPool] against overlapping swaps.
   bool _swapping = false;
 
-  Subscription? _mainSub;
-  StreamSubscription<NostrEvent>? _eventSub;
+  final List<Subscription> _mainSubs = [];
+  final List<StreamSubscription<NostrEvent>> _eventSubs = [];
   Timer? _statusTimer;
   NostrHandlers? _handlers;
 
@@ -699,10 +708,9 @@ class NostrService {
     _loadQuietList();
     pool.connectAll();
 
-    _mainSub = pool.subscribe(_buildCriticalFilters());
-    markLiveSubscription(_mainSub!);
-    _eventSub = _mainSub!.events.listen(_routeMain);
+    _openMainSubs();
     _syncPresenceSub();
+    _scheduleGeoChannelSub();
 
     _statusTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       handlers.onConnectionChanged?.call(pool.connectedCount);
@@ -741,6 +749,52 @@ class NostrService {
   @visibleForTesting
   List<NostrFilter> criticalFiltersForTest() => _buildCriticalFilters();
 
+  static bool _scopedFilter(NostrFilter f) =>
+      (f.authors?.isNotEmpty ?? false) || (f.tags['p']?.isNotEmpty ?? false);
+
+  static bool _channelFilter(NostrFilter f) {
+    if (_scopedFilter(f)) return false;
+    final kinds = f.kinds ?? const <int>[];
+    if (kinds.contains(EventKind.geoChannel) ||
+        kinds.contains(EventKind.namedChannel)) {
+      return true;
+    }
+    final k = f.tags['k'] ?? const <String>[];
+    if ((kinds.contains(EventKind.reaction) ||
+            kinds.contains(EventKind.deletion) ||
+            kinds.contains(EventKind.zapReceipt)) &&
+        (k.contains('20000') || k.contains('23333'))) {
+      return true;
+    }
+    final t = f.tags['t'] ?? const <String>[];
+    return kinds.contains(EventKind.appData) &&
+        t.any((x) =>
+            x == AppDataTopic.presence ||
+            x == AppDataTopic.poll ||
+            x == AppDataTopic.pollVote);
+  }
+
+  List<List<NostrFilter>> _mainFilterGroups() {
+    final all = _buildCriticalFilters();
+    return [
+      for (final group in [
+        [for (final f in all) if (_channelFilter(f)) f],
+        [for (final f in all) if (!_channelFilter(f) && !_scopedFilter(f)) f],
+        [for (final f in all) if (_scopedFilter(f)) f],
+      ])
+        if (group.isNotEmpty) group
+    ];
+  }
+
+  void _openMainSubs() {
+    for (final filters in _mainFilterGroups()) {
+      final sub = pool.subscribe(filters);
+      markLiveSubscription(sub);
+      _mainSubs.add(sub);
+      _eventSubs.add(sub.events.listen(_routeMain));
+    }
+  }
+
   /// Port of the PWA's `_buildCriticalFilters`: live-only windows under D1, full 24h windows in direct mode.
   List<NostrFilter> _buildCriticalFilters() {
     final filters = <NostrFilter>[];
@@ -763,7 +817,10 @@ class NostrService {
     ));
     // Channels: real-time `since`, two filters as in the PWA.
     if (channelMode) {
-      filters.add(NostrFilter(kinds: [EventKind.geoChannel], since: chSince));
+      filters.add(d1Available
+          ? NostrFilter(
+              kinds: [EventKind.geoChannel], since: nowSec - 3600, limit: 200)
+          : NostrFilter(kinds: [EventKind.geoChannel], since: chSince));
       filters.add(NostrFilter(kinds: [EventKind.namedChannel], since: chSince));
     }
     // Reactions on our channel messages; `#k` keeps out foreign kind-7s that merely p-tag us.
@@ -976,6 +1033,7 @@ class NostrService {
     }
     if (changed) scheduleCriticalResubscribe();
     _syncPresenceSub();
+    _scheduleGeoChannelSub();
   }
 
   Subscription? _presenceSub;
@@ -1034,26 +1092,32 @@ class NostrService {
   /// Closes and re-issues the main critical REQ; no-op before [start].
   void resubscribeMain() {
     if (_handlers == null) return;
-    final old = _mainSub;
-    final oldListener = _eventSub;
-    final next = pool.subscribe(_buildCriticalFilters());
-    markLiveSubscription(next);
-    _mainSub = next;
-    _eventSub = next.events.listen(_routeMain);
-    if (old == null || old.isClosed) {
-      unawaited(oldListener?.cancel());
-      return;
-    }
-    _mainOverlaps++;
-    _retireMain[old] = retireAfterAnswer(old, next, onRetired: () {
-      _retireMain.remove(old);
-      unawaited(oldListener?.cancel());
-      _mainOverlaps--;
-      if (_mainOverlaps <= 0) {
-        _mainOverlaps = 0;
-        _mainOverlapIds.clear();
+    final olds = List<Subscription>.of(_mainSubs);
+    final oldListeners =
+        List<StreamSubscription<NostrEvent>>.of(_eventSubs);
+    _mainSubs.clear();
+    _eventSubs.clear();
+    _openMainSubs();
+    for (var i = 0; i < olds.length; i++) {
+      final old = olds[i];
+      final oldListener = oldListeners[i];
+      if (old.isClosed || _mainSubs.isEmpty) {
+        unawaited(old.close());
+        unawaited(oldListener.cancel());
+        continue;
       }
-    });
+      final next = _mainSubs[i < _mainSubs.length ? i : 0];
+      _mainOverlaps++;
+      _retireMain[old] = retireAfterAnswer(old, next, onRetired: () {
+        _retireMain.remove(old);
+        unawaited(oldListener.cancel());
+        _mainOverlaps--;
+        if (_mainOverlaps <= 0) {
+          _mainOverlaps = 0;
+          _mainOverlapIds.clear();
+        }
+      });
+    }
   }
 
   int _mainOverlaps = 0;
@@ -1076,8 +1140,11 @@ class NostrService {
     }
   }
 
+  final EventDeduper _directRouted = EventDeduper(maxIds: 4096);
+
   void _routeMain(NostrEvent event) {
     if (_mainOverlaps > 0 && !_mainOverlapIds.add(event.id)) return;
+    if (_pool is RelayPool && !_directRouted.add(event.id)) return;
     _routeInbound(event);
   }
 
@@ -1322,8 +1389,9 @@ class NostrService {
       direct.connectAll();
       _handOverHeld(old, direct);
       for (final entry in live.values) {
-        if (identical(entry.sub, _mainSub)) continue;
+        if (_mainSubs.contains(entry.sub)) continue;
         if (_isRetiringMain(entry.sub)) continue;
+        if (_isGeoChannelSub(entry.sub)) continue;
         final filters = _replayFilters(entry.sub, entry.filters);
         if (filters != null) direct.replaySubscription(entry.sub, filters);
       }
@@ -1332,6 +1400,7 @@ class NostrService {
 
       // Re-establish geo-relay coverage on the new transport.
       applyGeoRelays();
+      _syncGeoChannelSub(force: true);
 
       // The mainSub object is unchanged, so _eventSub keeps routing inbound.
       debugPrint('[NostrService] '
@@ -1523,8 +1592,9 @@ class NostrService {
       _wireOutbox(restored);
       _handOverHeld(old, restored);
       for (final entry in live.values) {
-        if (identical(entry.sub, _mainSub)) continue;
+        if (_mainSubs.contains(entry.sub)) continue;
         if (_isRetiringMain(entry.sub)) continue;
+        if (_isGeoChannelSub(entry.sub)) continue;
         final filters = _replayFilters(entry.sub, entry.filters);
         if (filters != null) restored.replaySubscription(entry.sub, filters);
       }
@@ -1535,6 +1605,7 @@ class NostrService {
       _stopBgRestore();
       // Re-shard the geo relays onto the restored proxy.
       applyGeoRelays();
+      _syncGeoChannelSub(force: true);
       debugPrint('[NostrService] proxy restored; swapped direct → proxy '
           '(${live.length} subs replayed)');
       _handlers?.onConnectionChanged?.call(_pool.connectedCount);
@@ -3372,22 +3443,33 @@ class NostrService {
 
   /// Installs both directories; [geoRelays] is their union for sharding.
   void _adoptGeoRelays(List<GeoRelay> upstream, List<GeoRelay> vetted) {
+    List<GeoRelay> canon(List<GeoRelay> list) {
+      final seen = <String>{};
+      return [
+        for (final r in list)
+          if (canonicalGeoRelayUrl(r.url) case final url
+              when url.isNotEmpty && seen.add(url))
+            url == r.url ? r : GeoRelay(url: url, lat: r.lat, lng: r.lng)
+      ];
+    }
+
     _geoRelaysUpstream
       ..clear()
-      ..addAll(upstream);
+      ..addAll(canon(upstream));
     _geoRelaysVetted
       ..clear()
-      ..addAll(vetted);
+      ..addAll(canon(vetted));
     final byUrl = <String, GeoRelay>{};
-    for (final r in upstream) {
+    for (final r in _geoRelaysUpstream) {
       byUrl[r.url] = r;
     }
-    for (final r in vetted) {
+    for (final r in _geoRelaysVetted) {
       byUrl.putIfAbsent(r.url, () => r);
     }
     geoRelays
       ..clear()
       ..addAll(byUrl.values);
+    _scheduleGeoChannelSub();
   }
 
   /// Geo relay urls to shard: current ones only in low-data mode, else all with current first.
@@ -3429,6 +3511,12 @@ class NostrService {
     if (geoRelays.isEmpty) {
       await fetchGeoRelays(csvFetcher: csvFetcher);
     }
+    final gh = geohash.toLowerCase();
+    if (ch.isValidGeohash(gh) &&
+        _geoChannels.length < geoChannelCap &&
+        _geoChannels.add(gh)) {
+      _scheduleGeoChannelSub();
+    }
     final closest = closestGeoRelays(geohash);
     if (closest.isEmpty) return;
     var changed = false;
@@ -3437,6 +3525,125 @@ class NostrService {
     }
     // Re-shard when a new geo relay was introduced, or always in low-data mode.
     if (changed || lowDataMode) applyGeoRelays();
+  }
+
+  static const int geoChannelCap = 64;
+
+  static const int geoChannelLimit = 200;
+
+  static const int geoChannelWindowSec = 3600;
+
+  static const Duration geoChannelDebounce = Duration(milliseconds: 500);
+
+  final LinkedHashSet<String> _geoChannels = LinkedHashSet<String>();
+
+  Subscription? _geoChannelSub;
+
+  StreamSubscription<NostrEvent>? _geoChannelListen;
+
+  final Set<Subscription> _geoChannelRetiring = <Subscription>{};
+
+  String _geoChannelKey = '';
+
+  Timer? _geoChannelTimer;
+
+  bool _isGeoChannelSub(Subscription sub) =>
+      identical(sub, _geoChannelSub) || _geoChannelRetiring.contains(sub);
+
+  void setGeoChannels(Iterable<String> geohashes) {
+    final next = <String>{};
+    for (final g in geohashes) {
+      if (next.length >= geoChannelCap) break;
+      final gh = g.trim().toLowerCase();
+      if (ch.isValidGeohash(gh)) next.add(gh);
+    }
+    if (setEquals(next, _geoChannels)) return;
+    _geoChannels
+      ..clear()
+      ..addAll(next);
+    _scheduleGeoChannelSub();
+  }
+
+  void _scheduleGeoChannelSub() {
+    if (_stopped || _handlers == null) return;
+    if (_geoChannelSub == null &&
+        (_geoChannels.isEmpty || _pool is! RelayPool)) {
+      return;
+    }
+    _geoChannelTimer?.cancel();
+    _geoChannelTimer = Timer(geoChannelDebounce, () {
+      _geoChannelTimer = null;
+      _syncGeoChannelSub();
+    });
+  }
+
+  List<NostrFilter> _geoChannelFilters(List<String> geohashes, int since) => [
+        for (final gh in geohashes)
+          NostrFilter(
+            kinds: const [EventKind.geoChannel, EventKind.geoPresence],
+            since: since,
+            limit: geoChannelLimit,
+            tags: {
+              'g': [gh],
+            },
+          ),
+        NostrFilter(
+          kinds: const [EventKind.reaction],
+          since: since,
+          limit: geoChannelLimit * geohashes.length,
+          tags: {
+            'k': const ['20000'],
+            'g': geohashes,
+          },
+        ),
+      ];
+
+  void _syncGeoChannelSub({bool force = false}) {
+    final p = _pool;
+    final routes = SplayTreeMap<String, List<String>>();
+    if (_handlers != null &&
+        !_stopped &&
+        _channelMode &&
+        p is RelayPool &&
+        geoRelays.isNotEmpty) {
+      for (final gh in _geoChannels) {
+        for (final r in closestGeoRelays(gh)) {
+          (routes[r.url] ??= <String>[]).add(gh);
+        }
+      }
+    }
+    final key = jsonEncode(routes);
+    final current = _geoChannelSub;
+    if (!force &&
+        key == _geoChannelKey &&
+        (routes.isEmpty || (current != null && !current.isClosed))) {
+      return;
+    }
+    _geoChannelKey = key;
+    final oldListen = _geoChannelListen;
+    _geoChannelSub = null;
+    _geoChannelListen = null;
+    if (routes.isNotEmpty && p is RelayPool) {
+      final since =
+          DateTime.now().millisecondsSinceEpoch ~/ 1000 - geoChannelWindowSec;
+      final next = p.subscribeRouted({
+        for (final e in routes.entries)
+          e.key: _geoChannelFilters(e.value, since),
+      });
+      markLiveSubscription(next);
+      _geoChannelSub = next;
+      _geoChannelListen = next.events.listen(_routeMain, onError: (_) {});
+      if (current != null && !current.isClosed) {
+        _geoChannelRetiring.add(current);
+        retireAfterAnswer(current, next, onRetired: () {
+          _geoChannelRetiring.remove(current);
+          unawaited(oldListen?.cancel());
+        });
+        return;
+      }
+    }
+    if (current != null) unawaited(current.close());
+    unawaited(oldListen?.cancel());
   }
 
   // Geo-relay keep-alive
@@ -3492,13 +3699,14 @@ class NostrService {
     return geoOriginAllowsEvent(e, relayUrl);
   }
 
-  /// Admits kind-20000 geohash messages only from that geohash's nearest relays, failing open whenever it can't judge.
+  /// Admits kind-20000 geohash messages only from that geohash's nearest relays and the default relays, failing open whenever it can't judge.
   bool geoOriginAllowsEvent(NostrEvent e, String? relayUrl) {
     if (e.kind != EventKind.geoChannel && e.kind != EventKind.geoPresence) {
       return true;
     }
     if (relayUrl == null || relayUrl.isEmpty) return true;
     if (relayUrl == RelayConfig.appRelay) return true;
+    if (RelayConfig.defaultRelays.contains(relayUrl)) return true;
     final gh = e.tagValue('g')?.toLowerCase();
     if (gh == null || gh.isEmpty) return true;
     // decodeGeohash accepts junk characters, so validate first.
@@ -3508,6 +3716,12 @@ class NostrService {
     final allow = _geoRank(gh).allow;
     if (allow.isEmpty) return true;
     if (allow.contains(relayUrl)) return true;
+    final url = canonicalGeoRelayUrl(relayUrl);
+    if (allow.contains(url) ||
+        url == RelayConfig.appRelay ||
+        RelayConfig.defaultRelays.contains(url)) {
+      return true;
+    }
 
     final connected = pool.connectedRelayUrls;
     for (final u in allow) {
@@ -3615,13 +3829,26 @@ class NostrService {
     if (identical(ApiClient.apiStatsSink, _apiStats)) {
       ApiClient.apiStatsSink = null;
     }
-    await _eventSub?.cancel();
+    for (final listener in _eventSubs) {
+      await listener.cancel();
+    }
+    _eventSubs.clear();
+    _geoChannelTimer?.cancel();
+    _geoChannelTimer = null;
+    final geoSub = _geoChannelSub;
+    _geoChannelSub = null;
+    await _geoChannelListen?.cancel();
+    _geoChannelListen = null;
+    await geoSub?.close();
     await _channelTypingSub?.close();
     for (final sub in _wrapCatchUpSubs.toList()) {
       await sub.close();
     }
     _wrapCatchUpSubs.clear();
-    await _mainSub?.close();
+    for (final sub in List<Subscription>.of(_mainSubs)) {
+      await sub.close();
+    }
+    _mainSubs.clear();
     final presence = _presenceSub;
     _presenceSub = null;
     await presence?.close();

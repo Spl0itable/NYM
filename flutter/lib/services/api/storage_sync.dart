@@ -3935,6 +3935,14 @@ class StorageSync {
         }
         events.add(Map<String, dynamic>.from(item));
       }
+      if ((stream.headers['x-nymchat-archive'] ?? '').toLowerCase() ==
+          'partial') {
+        ok = false;
+        for (final name in entry.value) {
+          _channelFetchedAt.remove(name);
+        }
+        continue;
+      }
       if (cover) _noteChannelCovered(entry.value, newest);
     }
     onResult?.call(ok);

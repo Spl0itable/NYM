@@ -2018,10 +2018,6 @@ Object.assign(NYM.prototype, {
         if (!user || !user.nym) return false;
         if (this._userListHidden(pubkey, user.nym)) return false;
         if (pmOnly && !pmOnly.has(pubkey)) return false;
-        if (pubkey !== this.pubkey && !this.isFriend?.(pubkey) &&
-            typeof this.isGibberishNym === 'function' &&
-            this._clientGatesActive() &&
-            this.isGibberishNym(user.nym)) return false;
         return true;
     },
 

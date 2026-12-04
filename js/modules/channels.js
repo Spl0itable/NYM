@@ -1939,6 +1939,8 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             this._noteArchiveResult(names, false);
             return false;
         }
+        const partial = !!(resp && resp.headers && typeof resp.headers.get === 'function'
+            && String(resp.headers.get('X-Nymchat-Archive') || '').toLowerCase() === 'partial');
         let newest = 0;
 
         let applied = false;
@@ -2012,10 +2014,11 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
         // Paint the active channel if its view settled empty before the archive arrived.
         if (applied) this._repaintActiveChannelIfEmpty(names);
-        if (completed) this._noteChannelCovered(names, newest);
-        if (completed) this._noteChannelHistoryLoaded(names);
+        const whole = completed && !partial;
+        if (whole) this._noteChannelCovered(names, newest);
+        if (whole) this._noteChannelHistoryLoaded(names);
         if (!(this._channelD1FailedAt instanceof Map)) this._channelD1FailedAt = new Map();
-        if (completed) {
+        if (whole) {
             if (!(this._archiveRestoredAt instanceof Map)) this._archiveRestoredAt = new Map();
             for (const name of names) {
                 this._archiveRestoredAt.set(name, startedAt);
@@ -2024,7 +2027,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         } else {
             for (const name of names) this._channelD1FailedAt.set(name, Date.now());
         }
-        this._noteArchiveResult(names, completed);
+        this._noteArchiveResult(names, whole);
         return completed;
     },
 

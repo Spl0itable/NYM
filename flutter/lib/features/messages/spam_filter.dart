@@ -264,20 +264,6 @@ class SpamFilter {
     return score;
   }
 
-  /// Randomized spam-bot nick check; needs both filter flags on and length >= 8.
-  static bool isGibberishNym(
-    Object? nym, {
-    bool enabled = true,
-    bool aggressive = true,
-  }) {
-    if (enabled == false) return false;
-    if (aggressive == false) return false;
-    if (nym is! String) return false;
-    final n = nym.trim();
-    if (n.isEmpty || n.length < 8) return false;
-    return _looksLikeRandomNym(n);
-  }
-
   static bool _looksLikeRandomToken(String token) {
     if (token.isEmpty || token.length < 8) return false;
     if (!_rxAlphaNum.hasMatch(token)) return false;
@@ -289,13 +275,6 @@ class SpamFilter {
         if (head.split('').toSet().length >= 3) return true;
       }
     }
-
-    return _looksLikeRandomNym(token);
-  }
-
-  static bool _looksLikeRandomNym(String token) {
-    if (token.isEmpty || token.length < 8) return false;
-    if (!_rxAlphaNum.hasMatch(token)) return false;
 
     final hasUpper = _rxUpper.hasMatch(token);
     final hasLower = _rxLower.hasMatch(token);

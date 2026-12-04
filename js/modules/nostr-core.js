@@ -528,11 +528,7 @@ Object.assign(NYM.prototype, {
             const senderBlocked = event.pubkey !== this.pubkey && !!(this.blockedUsers && this.blockedUsers.has(event.pubkey));
 
             // Automatic heuristics run only in direct mode; the relay-pool proxy already filters.
-            const clientGates = this._clientGatesActive() || !!(this._archiveEvents && this._archiveEvents.has(event));
-            if (clientGates && event.pubkey !== this.pubkey && !this.isFriend?.(event.pubkey) &&
-                this.isGibberishNym(nym)) {
-                return;
-            }
+            const clientGates = this._clientGatesActive();
 
             if (geohash && !this.discoveredGeohashes.has(geohash)) {
                 this.discoveredGeohashes.add(geohash);
@@ -575,12 +571,11 @@ Object.assign(NYM.prototype, {
                 && typeof this.checkCampaign === 'function') {
                 const verdict = this.checkCampaign(
                     event.content, event.pubkey, (Math.floor(event.created_at) || 0) * 1000);
-                if (verdict.mute) this.autoMute(event.pubkey);
-                if (verdict.flood || verdict.mute) return;
+                if (verdict.flood) return;
             }
 
             if (clientGates && !isHistorical) {
-                this.trackMessage(event.pubkey, geohash, isHistorical, event.content);
+                this.trackMessage(event.pubkey, geohash, isHistorical);
             }
 
             const channelKey = geohash;
@@ -968,13 +963,6 @@ Object.assign(NYM.prototype, {
             }
         }
 
-        return this._looksLikeRandomNym(token);
-    },
-
-    _looksLikeRandomNym(token) {
-        if (!token || token.length < 8) return false;
-        if (!/^[A-Za-z0-9]+$/.test(token)) return false;
-
         const hasUpper = /[A-Z]/.test(token);
         const hasLower = /[a-z]/.test(token);
 
@@ -1222,15 +1210,6 @@ Object.assign(NYM.prototype, {
             .trim();
 
         return this._spamScore(scrubbed) >= 3;
-    },
-
-    isGibberishNym(nym) {
-        if (this.spamFilterEnabled === false) return false;
-        if (this.spamFilterAggressive === false) return false;
-        if (typeof nym !== 'string') return false;
-        const n = nym.trim();
-        if (!n || n.length < 8) return false;
-        return this._looksLikeRandomNym(n);
     },
 
     handleMuteList(event) {

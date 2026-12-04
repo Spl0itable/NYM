@@ -2770,10 +2770,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
         !kVerifiedBotPubkeys.contains(e.pubkey)) {
       final verdict = crossContentFlood.check(e.content, e.pubkey,
           createdAtMs: e.createdAt * 1000);
-      if (verdict.mute) {
-        autoMuteUser(e.pubkey);
-      }
-      if (verdict.flood || verdict.mute) return;
+      if (verdict.flood) return;
     }
     // Incoming edits rewrite the original in place; out-of-order edits are buffered.
     final editId = e.tagValue('edit');
@@ -6412,6 +6409,9 @@ class AppStateNotifier extends StateNotifier<AppState> {
   void noteChannelJoined(String key) =>
       _discoveredChannels.remove(key.toLowerCase());
 
+  bool isDiscoveredChannel(String key) =>
+      _discoveredChannels.contains(key.toLowerCase());
+
   List<String> dropHiddenDiscoveredChannels() {
     final dropped = <String>[];
     for (final key in _discoveredChannels.toList()) {
@@ -7493,58 +7493,35 @@ final relayStatusProvider =
 });
 
 class UserFilterVerdicts {
-  final Map<String, ({String nym, bool keyword, bool? gibberish})> _byPubkey =
-      {};
+  final Map<String, ({String nym, bool keyword})> _byPubkey = {};
   Set<String> _keywords = const <String>{};
-  bool _enabled = true;
-  bool _aggressive = true;
 
   @visibleForTesting
   int keywordChecks = 0;
 
-  @visibleForTesting
-  int gibberishChecks = 0;
-
   void sync(Set<String> keywords, int users) {
-    if (_enabled == appSpamFilterEnabled &&
-        _aggressive == appSpamFilterAggressive &&
-        keywords.length == _keywords.length &&
+    if (keywords.length == _keywords.length &&
         _keywords.containsAll(keywords) &&
         _byPubkey.length <= users * 2 + 64) {
       return;
     }
     _byPubkey.clear();
     _keywords = Set<String>.of(keywords);
-    _enabled = appSpamFilterEnabled;
-    _aggressive = appSpamFilterAggressive;
   }
 
-  ({String nym, bool keyword, bool? gibberish}) _entry(
-      String pubkey, String nym) {
+  ({String nym, bool keyword}) _entry(String pubkey, String nym) {
     final seen = _byPubkey[pubkey];
     if (seen != null && seen.nym == nym) return seen;
     keywordChecks++;
     final fresh = (
       nym: nym,
       keyword: ContentFilter.keywordHit(_keywords, '', nym),
-      gibberish: null,
     );
     _byPubkey[pubkey] = fresh;
     return fresh;
   }
 
   bool keywordHit(String pubkey, String nym) => _entry(pubkey, nym).keyword;
-
-  bool gibberish(String pubkey, String nym) {
-    final e = _entry(pubkey, nym);
-    final known = e.gibberish;
-    if (known != null) return known;
-    gibberishChecks++;
-    final verdict = SpamFilter.isGibberishNym(stripPubkeySuffix(nym),
-        enabled: _enabled, aggressive: _aggressive);
-    _byPubkey[pubkey] = (nym: nym, keyword: e.keyword, gibberish: verdict);
-    return verdict;
-  }
 }
 
 /// Users by pubkey, minus blocked users and keyword-matched nyms.
@@ -7553,17 +7530,11 @@ final usersProvider = Provider<Map<String, User>>((ref) {
         s.usersRev,
         identityHashCode(s.users),
         s.selfPubkey,
-        s.clientGatesActive,
-        appSpamFilterEnabled,
-        appSpamFilterAggressive,
       )));
   final s = ref.read(appStateProvider);
-  // Gibberish-nym filtering runs even with empty block sets, so the fast path is valid only when it can't fire.
-  final gibberishActive =
-      s.clientGatesActive && appSpamFilterEnabled && appSpamFilterAggressive;
   final notifier = ref.read(appStateProvider.notifier);
   final index = notifier.nymIndex;
-  if (s.blockedUsers.isEmpty && s.blockedKeywords.isEmpty && !gibberishActive) {
+  if (s.blockedUsers.isEmpty && s.blockedKeywords.isEmpty) {
     return UsersView(s.users, index, s.users);
   }
   final verdicts = notifier.userVerdicts
@@ -7576,12 +7547,6 @@ final usersProvider = Provider<Map<String, User>>((ref) {
     }
     if (s.blockedUsers.contains(pubkey)) return;
     if (verdicts.keywordHit(pubkey, user.nym)) return;
-    // Drop gibberish nyms for non-self non-friends, testing the base nym with its suffix stripped.
-    if (gibberishActive &&
-        !s.isFriend(pubkey) &&
-        verdicts.gibberish(pubkey, user.nym)) {
-      return;
-    }
     out[pubkey] = user;
   });
   return UsersView(out, index, s.users);

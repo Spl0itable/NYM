@@ -455,8 +455,186 @@ class RelayPool implements PoolTransport {
 
   void _subscribeOn(String url, RelayConnection conn, String subId,
       List<NostrFilter> filters) {
-    final f = _filtersFor(url, filters);
-    if (f != null) conn.subscribe(subId, f);
+    final routes = _routes[subId];
+    final own = routes == null ? filters : routes[url];
+    if (own == null || own.isEmpty) return;
+    final f = _filtersFor(url, own);
+    if (f != null) _reqOn(url, conn, subId, f);
+  }
+
+  static const int maxFiltersPerReq = 10;
+
+  final Map<String, int> _filterCap = {};
+
+  final Map<String, Map<String, _Parts>> _parts = {};
+
+  final Map<String, Map<String, List<NostrFilter>>> _routes = {};
+
+  static String _parentOf(String subId) {
+    final i = subId.indexOf('~c');
+    return i > 0 ? subId.substring(0, i) : subId;
+  }
+
+  static bool _scopedFilter(NostrFilter f) =>
+      (f.authors?.isNotEmpty ?? false) ||
+      (f.tags['p']?.isNotEmpty ?? false) ||
+      (f.tags['#p']?.isNotEmpty ?? false);
+
+  static List<List<NostrFilter>> _split(List<NostrFilter> filters, int cap) {
+    if (filters.length <= cap) return [filters];
+    final out = <List<NostrFilter>>[];
+    for (final scoped in const [false, true]) {
+      final group = [
+        for (final f in filters)
+          if (_scopedFilter(f) == scoped) f
+      ];
+      for (var i = 0; i < group.length; i += cap) {
+        out.add(group.sublist(i, min(i + cap, group.length)));
+      }
+    }
+    return out;
+  }
+
+  void _reqOn(String url, RelayConnection conn, String subId,
+      List<NostrFilter> filters) {
+    final pieces = _split(filters, _filterCap[url] ?? maxFiltersPerReq);
+    final ids = pieces.length == 1
+        ? [subId]
+        : [for (var i = 0; i < pieces.length; i++) '$subId~c$i'];
+    final byParent = _parts.putIfAbsent(url, () => {});
+    final before = byParent[subId]?.ids ?? [subId];
+    for (final id in before) {
+      if (!ids.contains(id)) conn.unsubscribe(id);
+    }
+    if (ids.length == 1) {
+      byParent.remove(subId);
+    } else {
+      byParent[subId] = _Parts(ids, pieces);
+    }
+    for (var i = 0; i < ids.length; i++) {
+      conn.subscribe(ids[i], pieces[i]);
+    }
+  }
+
+  void _unsubscribeOn(String url, RelayConnection conn, String subId) {
+    final parts = _parts[url]?.remove(subId);
+    for (final id in parts?.ids ?? const <String>[]) {
+      conn.unsubscribe(id);
+    }
+    conn.unsubscribe(subId);
+  }
+
+  bool _partDone(String url, String parent, String id, {required bool eose}) {
+    final parts = _parts[url]?[parent];
+    if (parts == null) return true;
+    parts.waiting.remove(id);
+    if (eose) parts.eosed = true;
+    return parts.waiting.isEmpty;
+  }
+
+  bool _partEosed(String url, String parent) =>
+      _parts[url]?[parent]?.eosed ?? false;
+
+  static final RegExp _tooManyFilters = RegExp(
+      r'max[_\s-]?filters|too many filters|filters?[;,]?\s+the limit is|\barr too big\b|at most \d+ filters',
+      caseSensitive: false);
+
+  static final RegExp _filterLimit = RegExp(
+      r'max[_\s-]?filters\D{0,3}(\d+)|the limit is (\d+)|at most (\d+) filters',
+      caseSensitive: false);
+
+  bool _resplit(String url, String subId, String reason) {
+    if (!_tooManyFilters.hasMatch(reason)) return false;
+    final parent = _parentOf(subId);
+    final conn = _connections[url];
+    final sub = _subscriptions[parent];
+    if (_disposed || conn == null || sub == null || sub.isClosed) return false;
+    final parts = _parts[url]?[parent];
+    final i = parts?.ids.indexOf(subId) ?? -1;
+    final routes = _routes[parent];
+    final all = _filtersFor(url,
+        (routes == null ? _activeFilters[parent] : routes[url]) ?? const []);
+    if (all == null) return false;
+    final sent = parts == null ? all.length : (i < 0 ? 0 : parts.pieces[i].length);
+    if (sent < 2) return false;
+    final m = _filterLimit.firstMatch(reason);
+    final named =
+        int.tryParse(m?.group(1) ?? m?.group(2) ?? m?.group(3) ?? '') ?? 0;
+    final next = named >= 1 && named < sent ? named : (sent + 1) ~/ 2;
+    _filterCap[url] = min(_filterCap[url] ?? maxFiltersPerReq, next);
+    _reqOn(url, conn, parent, all);
+    return true;
+  }
+
+  static final RegExp _authReason = RegExp(
+      r'auth[\s\-_:]*required|\bauthentic|nip-?42',
+      caseSensitive: false);
+
+  bool _scopedOn(String url, String parent) {
+    final routes = _routes[parent];
+    final filters = _filtersFor(url,
+            (routes == null ? _activeFilters[parent] : routes[url]) ?? const []) ??
+        const [];
+    return filters.any(_scopedFilter);
+  }
+
+  static const int _dmIdCap = 256;
+
+  final LinkedHashSet<String> _dmIds = LinkedHashSet<String>();
+
+  void _noteDm(NostrEvent event) {
+    if (event.kind != 1059) return;
+    _dmIds.add(event.id);
+    while (_dmIds.length > _dmIdCap) {
+      _dmIds.remove(_dmIds.first);
+    }
+  }
+
+  static const int sendWaitMax = 64;
+
+  static const Duration sendWait = Duration(seconds: 15);
+
+  int _sendWaiting = 0;
+
+  void _sendWhenOpen(RelayConnection conn, NostrEvent event) {
+    if (_sendWaiting >= sendWaitMax) return;
+    _sendWaiting++;
+    unawaited(conn.statusStream
+        .firstWhere((s) => s == RelayStatus.connected)
+        .timeout(sendWait)
+        .then<Object?>((_) => conn.publish(event), onError: (Object _) => null)
+        .whenComplete(() => _sendWaiting--));
+  }
+
+  Subscription subscribeRouted(Map<String, List<NostrFilter>> routes,
+      {String? subId}) {
+    final id = subId ?? generateSubId(_rng);
+    final readable = [
+      for (final e in routes.entries)
+        if (_connections.containsKey(e.key) &&
+            _isReadable(e.key) &&
+            e.value.isNotEmpty &&
+            _filtersFor(e.key, e.value) != null)
+          e.key
+    ].length;
+    final sub = Subscription._(
+      id,
+      this,
+      _verify,
+      readable,
+      eoseQuorum: eoseQuorum,
+      eoseTimeout: eoseTimeout,
+    );
+    _subscriptions[id] = sub;
+    _routes[id] = Map<String, List<NostrFilter>>.unmodifiable(routes);
+    _activeFilters[id] = [for (final f in routes.values) ...f];
+    sub._start();
+    for (final entry in _connections.entries) {
+      if (_isReadable(entry.key)) {
+        _subscribeOn(entry.key, entry.value, id, const []);
+      }
+    }
+    return sub;
   }
 
   static const int heldMax = 16;
@@ -601,6 +779,7 @@ class RelayPool implements PoolTransport {
 
   Future<void> removeRelay(String url) async {
     final conn = _connections.remove(url);
+    _parts.remove(url);
     await _msgSubs.remove(url)?.cancel();
     await _statusSubs.remove(url)?.cancel();
     await conn?.close();
@@ -689,6 +868,8 @@ class RelayPool implements PoolTransport {
     _wakeTimer = null;
     _held.dropAll();
     _stopSampler();
+    _parts.clear();
+    _routes.clear();
     final subs = _subscriptions.values.toList();
     for (final s in subs) {
       await s.close();
@@ -743,9 +924,10 @@ class RelayPool implements PoolTransport {
     _activeFilters.remove(sub.subId);
     for (final entry in _connections.entries) {
       if (_isReadable(entry.key)) {
-        entry.value.unsubscribe(sub.subId);
+        _unsubscribeOn(entry.key, entry.value, sub.subId);
       }
     }
+    _routes.remove(sub.subId);
   }
 
   /// Live subscriptions and filters, for replay onto a replacement pool after a swap.
@@ -784,6 +966,8 @@ class RelayPool implements PoolTransport {
     _stopSampler();
     _subscriptions.clear();
     _activeFilters.clear();
+    _parts.clear();
+    _routes.clear();
     for (final c in _connections.values) {
       c.retire();
     }
@@ -813,11 +997,18 @@ class RelayPool implements PoolTransport {
           event: event);
     }
     final geoTagged = (event.tagValue('g') ?? '').isNotEmpty;
+    _noteDm(event);
     final futures = <Future<OkMessage>>[];
     for (final entry in _connections.entries) {
       if (_anonEventFor(entry.key, event)) continue;
       if (_geoOnly(entry.key) &&
           !(geoTargets?.contains(entry.key) ?? geoTagged)) {
+        continue;
+      }
+      if (!entry.value.isConnected &&
+          _writeOnly.contains(entry.key) &&
+          isConnecting(entry.key)) {
+        _sendWhenOpen(entry.value, event);
         continue;
       }
       // Write-only relays still receive EVENTs.
@@ -858,21 +1049,31 @@ class RelayPool implements PoolTransport {
         if (geoGate != null && !geoGate(event, relayUrl)) return;
         // Record before dedup, since the discarded copies are the relay list.
         eventProvenance.record(event, relayUrl);
-        final sub = _subscriptions[subId];
+        final sub = _subscriptions[_parentOf(subId)];
         if (sub != null) {
           // Fire and forget; verification is async.
           unawaited(sub.onEvent(relayUrl, event));
         }
       case EoseMessage(:final subId):
-        _subscriptions[subId]?.onEose(relayUrl);
+        final parent = _parentOf(subId);
+        if (_partDone(relayUrl, parent, subId, eose: true)) {
+          _subscriptions[parent]?.onEose(relayUrl);
+        }
       case ClosedMessage(:final subId, :final reason):
+        if (_resplit(relayUrl, subId, reason)) return;
+        final parent = _parentOf(subId);
         // Count a relay-side CLOSED as EOSE so the quorum doesn't stall.
-        _subscriptions[subId]?.onEose(relayUrl, closed: true);
-        _noteLiveClosed(relayUrl, subId, reason);
-        _dropIfRelayWideRejection(relayUrl, reason);
-      case OkMessage(:final message):
+        if (_partDone(relayUrl, parent, subId, eose: false)) {
+          _subscriptions[parent]?.onEose(relayUrl,
+              closed: !_partEosed(relayUrl, parent));
+        }
+        _noteLiveClosed(relayUrl, parent, reason);
+        if (!_scopedOn(relayUrl, parent)) {
+          _dropIfRelayWideRejection(relayUrl, reason);
+        }
+      case OkMessage(:final id, :final message):
         // OKs are handled per connection via publish() futures.
-        _dropIfRelayWideRejection(relayUrl, message);
+        if (!_dmIds.contains(id)) _dropIfRelayWideRejection(relayUrl, message);
       case NoticeMessage(:final message):
         _dropIfRelayWideRejection(relayUrl, message);
     }
@@ -916,6 +1117,7 @@ class RelayPool implements PoolTransport {
   }
 
   void _dropIfRelayWideRejection(String relayUrl, String reason) {
+    if (_authReason.hasMatch(reason)) return;
     if (isUnsupportedKindRejection(reason)) return;
     if (!isRelayWideRejection(reason)) return;
     if (relayUrl == RelayConfig.appRelay) return;
@@ -925,4 +1127,13 @@ class RelayPool implements PoolTransport {
     debugPrint('[RelayPool] dropping $relayUrl for the session: $reason');
     unawaited(removeRelay(relayUrl));
   }
+}
+
+class _Parts {
+  _Parts(this.ids, this.pieces) : waiting = {...ids};
+
+  final List<String> ids;
+  final List<List<NostrFilter>> pieces;
+  final Set<String> waiting;
+  bool eosed = false;
 }

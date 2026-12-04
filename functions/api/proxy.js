@@ -30,6 +30,8 @@ const MAX_MEDIA_SIZE = 100 * 1024 * 1024;
 const GEO_RELAYS_URL = 'https://raw.githubusercontent.com/permissionlesstech/georelays/refs/heads/main/nostr_relays.csv';
 const GEO_RELAYS_VETTED_URL = 'https://raw.githubusercontent.com/permissionlesstech/bitchat/refs/heads/main/relays/online_relays_gps.csv';
 const GEO_RELAYS_CACHE_TTL = 300;
+const GEO_RELAYS_RETRY_TTL = 30;
+let lastGoodVettedRelays = null;
 
 const TRANSLATE_CACHE_TTL = 86400;
 const TRANSLATE_IP_RATE = 600;
@@ -151,13 +153,18 @@ async function handleGeoRelays(context) {
   if (vetted && vetted.ok) {
     try { vettedRelays = parseGeoRelaysCsv(await vetted.text()); } catch (_) {}
   }
+  if (vettedRelays.length) lastGoodVettedRelays = vettedRelays;
+  else if (lastGoodVettedRelays) vettedRelays = lastGoodVettedRelays;
+  const complete = vettedRelays.length > 0;
+  const ttl = complete ? GEO_RELAYS_CACHE_TTL : GEO_RELAYS_RETRY_TTL;
 
   const headers = new Headers(CORS_HEADERS);
   headers.set('Content-Type', 'application/json');
-  headers.set('Cache-Control', `public, max-age=${GEO_RELAYS_CACHE_TTL}, s-maxage=${GEO_RELAYS_CACHE_TTL}`);
+  headers.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}`);
   headers.set('X-Edge-Cache', 'MISS');
 
   const resp = new Response(JSON.stringify({ relays, vetted: vettedRelays }), { status: 200, headers });
+  if (!complete) return resp;
   if (context && context.waitUntil) {
     context.waitUntil(cache.put(cacheKey, resp.clone()));
   } else {

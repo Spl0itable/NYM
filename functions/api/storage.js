@@ -1895,7 +1895,10 @@ async function handleChannelAction(context, body) {
         }
       }
     });
-    return new Response(stream, { status: 200, headers: ndjsonHeaders });
+    var channelHeaders = archiveFailed
+      ? { ...ndjsonHeaders, "X-Nymchat-Archive": "partial", "Access-Control-Expose-Headers": "X-Nymchat-Archive" }
+      : ndjsonHeaders;
+    return new Response(stream, { status: 200, headers: channelHeaders });
   }
 
   if (body.action === "channel-activity") {

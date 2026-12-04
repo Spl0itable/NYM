@@ -81,7 +81,7 @@ Object.assign(NYM.prototype, {
             // Adopt the cache immediately so geohash channels work while a refresh is in flight.
             this._adoptGeoRelays(cached.relays, cached.vetted, { persist: false });
             const age = Date.now() - cached.fetchedAt;
-            if (!opts.force && age >= 0 && age < this._GEO_RELAY_TTL_MS) {
+            if (!opts.force && age >= 0 && age < this._GEO_RELAY_TTL_MS && cached.vetted.length > 0) {
                 return Promise.resolve();
             }
         }
@@ -118,9 +118,13 @@ Object.assign(NYM.prototype, {
                     fetchCsv(vettedCsvUrl).catch(() => []),
                 ]);
                 got = { relays, vetted };
+            } else if (got.vetted.length === 0) {
+                got.vetted = await fetchCsv(vettedCsvUrl).catch(() => []);
             }
             if (got && got.relays.length > 0) {
-                this._adoptGeoRelays(got.relays, got.vetted, { persist: true });
+                const fresh = got.vetted.length > 0;
+                const vetted = fresh ? got.vetted : (this._geoRelaysVetted || []);
+                this._adoptGeoRelays(got.relays, vetted, { persist: fresh });
             }
         })().catch((err) => {
             // Any cached directory was already adopted above, so a failed refresh keeps what we had.
@@ -1527,6 +1531,7 @@ Object.assign(NYM.prototype, {
         } else {
             relay.subscriptions = new Set();
         }
+        if (relay.reqFilters) relay.reqFilters.clear();
     },
 
     _isGeoOrDiscoveredRelay(relayUrl) {
@@ -1539,32 +1544,26 @@ Object.assign(NYM.prototype, {
         const relay = this.relayPool.get(relayUrl);
         if (!relay || !relay.ws || relay.ws.readyState !== WebSocket.OPEN) return;
 
-        const ws = relay.ws;
         const since24h = Math.floor(Date.now() / 1000) - 86400;
-        const isGeo = this._isGeoOrDiscoveredRelay(relayUrl);
-
-        if (isGeo) {
-            const subId = Math.random().toString(36).substring(2);
-            if (!relay.subscriptions) relay.subscriptions = new Set();
-            relay.subscriptions.add(subId);
-            relay.historySubId = subId;
-            const filters = this._buildGeoFilters(since24h);
-            this._safeWsSend(ws, JSON.stringify(this._normalizeReqPayload(["REQ", subId, ...filters])), { critical: true });
-            this._sendPresenceSubToRelay(relay);
-            return;
-        }
-
+        const filters = this._isGeoOrDiscoveredRelay(relayUrl) ? this._buildGeoFilters(since24h) : this._buildCriticalFilters(since24h);
         const subId = Math.random().toString(36).substring(2);
-
-        if (!relay.subscriptions) {
-            relay.subscriptions = new Set();
-        }
-        relay.subscriptions.add(subId);
-        relay.historySubId = subId;
-
-        const filters = this._buildCriticalFilters(since24h);
-        this._safeWsSend(ws, JSON.stringify(["REQ", subId, ...filters]), { critical: true });
+        if (!relay.subscriptions) relay.subscriptions = new Set();
+        relay.historySubId = null;
+        for (const [id, part] of this._mainReqParts(subId, filters)) this._sendRelayReq(relay, relayUrl, id, part);
         this._sendPresenceSubToRelay(relay);
+    },
+
+    _sendRelayReq(relay, relayUrl, subId, filters) {
+        const payload = this._normalizeReqPayload(['REQ', subId, ...filters]);
+        const kept = payload.slice(2);
+        if (!kept.length || this._relayRefusesReq(relayUrl, kept)) return false;
+        if (!relay.subscriptions) relay.subscriptions = new Set();
+        relay.subscriptions.add(subId);
+        if (!relay.historySubId) relay.historySubId = subId;
+        if (!relay.reqFilters) relay.reqFilters = new Map();
+        relay.reqFilters.set(subId, kept);
+        this._safeWsSend(relay.ws, JSON.stringify(payload), { critical: true });
+        return true;
     },
 
     _presenceSubWanted() {
@@ -3601,6 +3600,7 @@ Object.assign(NYM.prototype, {
             const subId = data[1];
             const filters = data.slice(2);
             if (subId) this._trackSubKinds(subId, filters);
+            if (subId) this._trackSubScope(subId, filters);
             return ['REQ', subId, ...this._normalizeFilters(filters)];
         }
         return data;
@@ -3621,6 +3621,50 @@ Object.assign(NYM.prototype, {
             const firstKey = this._subKinds.keys().next().value;
             this._subKinds.delete(firstKey);
         }
+    },
+
+    _trackSubScope(subId, filters) {
+        if (!this._subScoped) this._subScoped = new Map();
+        this._subScoped.delete(subId);
+        this._subScoped.set(subId, filters.some((f) => this._isScopedFilter(f)));
+        if (this._subScoped.size > 2000) this._subScoped.delete(this._subScoped.keys().next().value);
+    },
+
+    _subIsScoped(subId) {
+        return !!(this._subScoped && this._subScoped.get(subId));
+    },
+
+    _sentEventIsDm(eventId) {
+        return !!(this._sentEventKinds && this._sentEventKinds.get(eventId) === 1059);
+    },
+
+    _reqShape(filters) {
+        const masked = new Set(['authors', 'ids', '#p', '#e']);
+        return (filters || []).map((f) => JSON.stringify(Object.keys(f || {})
+            .filter((k) => k !== 'since' && k !== 'until' && k !== 'limit').sort()
+            .map((k) => [k, masked.has(k) ? '*' : f[k]]))).sort().join('|');
+    },
+
+    _noteRelayRefusal(relayUrl, subId) {
+        const relay = this.relayPool instanceof Map ? this.relayPool.get(relayUrl) : null;
+        const filters = relay && relay.reqFilters && relay.reqFilters.get(subId);
+        if (!filters) return;
+        relay.reqFilters.delete(subId);
+        if (relay.subscriptions) relay.subscriptions.delete(subId);
+        if (!this._relayRefused) this._relayRefused = new Map();
+        let set = this._relayRefused.get(relayUrl);
+        if (!set) {
+            if (this._relayRefused.size >= 512) this._relayRefused.delete(this._relayRefused.keys().next().value);
+            set = new Set();
+            this._relayRefused.set(relayUrl, set);
+        }
+        if (set.size >= 32) set.delete(set.values().next().value);
+        set.add(this._reqShape(filters));
+    },
+
+    _relayRefusesReq(relayUrl, filters) {
+        const set = this._relayRefused && this._relayRefused.get(relayUrl);
+        return !!(set && set.size && set.has(this._reqShape(filters)));
     },
 
     _extractUnsupportedKind(reason) {
@@ -3731,10 +3775,13 @@ Object.assign(NYM.prototype, {
             this._poolSubscribe();
             return;
         }
-        const filters = this._lastPoolFilters.map((f) => ({ ...f }));
         const host = p._pendingFor;
-        if (host && this._poolHeardSince(host, host._refreshAt || Infinity)) this._applyReconnectSince(filters, this._poolReturnSinceCap(p.id));
-        this._safeWsSend(p.ws, JSON.stringify(this._normalizeReqPayload(["REQ", this._lastPoolSubId, ...filters])), { critical: true });
+        const catchUp = !!(host && this._poolHeardSince(host, host._refreshAt || Infinity));
+        for (const [id, part] of this._mainReqParts(this._lastPoolSubId, this._lastPoolFilters)) {
+            const filters = part.map((f) => ({ ...f }));
+            if (catchUp) this._applyReconnectSince(filters, this._poolReturnSinceCap(p.id));
+            this._safeWsSend(p.ws, JSON.stringify(this._normalizeReqPayload(["REQ", id, ...filters])), { critical: true });
+        }
         p._mainSubId = this._lastPoolSubId;
         p._mainSubAt = Date.now();
         this._poolEphOnEntry(p);
@@ -3770,6 +3817,47 @@ Object.assign(NYM.prototype, {
         return this._buildCriticalFilters(since24h);
     },
 
+    _MAX_FILTERS_PER_REQ: 10,
+
+    _isScopedFilter(f) {
+        return !!f && (Array.isArray(f['#p']) || Array.isArray(f.authors));
+    },
+
+    _isChannelFilter(f) {
+        if (!f || !Array.isArray(f.kinds) || this._isScopedFilter(f)) return false;
+        if (f.kinds.includes(20000) || f.kinds.includes(23333)) return true;
+        const k = Array.isArray(f['#k']) ? f['#k'].map(String) : [];
+        if ((f.kinds.includes(7) || f.kinds.includes(5) || f.kinds.includes(9735)) && (k.includes('20000') || k.includes('23333'))) return true;
+        const t = Array.isArray(f['#t']) ? f['#t'] : [];
+        return f.kinds.includes(30078) && t.some((x) => x === 'nym-presence' || x === 'nym-poll' || x === 'nym-poll-vote');
+    },
+
+    _chunkReqFilters(filters, max) {
+        const size = Math.max(1, max || this._MAX_FILTERS_PER_REQ);
+        const list = Array.isArray(filters) ? filters : [];
+        const out = [];
+        for (const group of [list.filter((f) => !this._isScopedFilter(f)), list.filter((f) => this._isScopedFilter(f))]) {
+            for (let i = 0; i < group.length; i += size) out.push(group.slice(i, i + size));
+        }
+        return out;
+    },
+
+    _mainReqParts(subId, filters) {
+        const channel = [];
+        const personal = [];
+        for (const f of Array.isArray(filters) ? filters : []) (this._isChannelFilter(f) ? channel : personal).push(f);
+        const parts = [];
+        this._chunkReqFilters(channel).forEach((chunk, i) => parts.push([i ? `${subId}~g${i}` : subId, chunk]));
+        this._chunkReqFilters(personal).forEach((chunk, i) => parts.push([`${subId}~p${i}`, chunk]));
+        return parts;
+    },
+
+    _poolPartIds() {
+        if (!this._lastPoolSubId) return [];
+        const ids = this._mainReqParts(this._lastPoolSubId, this._lastPoolFilters || []).map((part) => part[0]);
+        return ids.length ? ids : [this._lastPoolSubId];
+    },
+
     _buildCriticalFilters(since24h, channelSince) {
         const filters = [];
         const nowSec = Math.floor(Date.now() / 1000);
@@ -3783,7 +3871,7 @@ Object.assign(NYM.prototype, {
         }
         if (channelMode) {
             // Deliberately unscoped: the sidebar discovers channels by watching this stream.
-            filters.push({ kinds: [20000], since: chSince });
+            filters.push(d1Available ? { kinds: [20000], since: nowSec - 3600, limit: 200 } : { kinds: [20000], since: chSince });
             filters.push({ kinds: [23333], since: chSince });
         }
         if (this.pubkey) {
@@ -3899,6 +3987,7 @@ Object.assign(NYM.prototype, {
             if (!f || !Array.isArray(f.kinds) || f.kinds.length === 0) continue;
             if (f.authors || f['#p']) continue;
             if (f.kinds.includes(1059)) continue;
+            if (f.kinds.length === 1 && f.kinds[0] === 20000 && typeof f.limit === 'number') continue;
             let oldest = Infinity;
             for (const k of f.kinds) {
                 const w = this._poolKindNewest.get(k);
@@ -3924,14 +4013,14 @@ Object.assign(NYM.prototype, {
 
         if (this._lastPoolSubId) {
             if (!this._poolSubsRetiring) this._poolSubsRetiring = new Set();
-            this._poolSubsRetiring.add(this._lastPoolSubId);
+            for (const id of this._poolPartIds()) this._poolSubsRetiring.add(id);
         }
         const subId = Math.random().toString(36).substring(2);
         this._lastPoolSubId = subId;
         // With D1 backfill available, ask relays for a short real-time window only; else 24h.
         const filters = this._poolBuildFilters();
         this._lastPoolFilters = filters;
-        this._poolSend(["REQ", subId, ...filters]);
+        for (const [id, part] of this._mainReqParts(subId, filters)) this._poolSend(["REQ", id, ...part]);
         this._sendPresenceSubToPool();
         this._schedulePoolSubRetire(this._poolSubRetireMaxMs);
 
@@ -3982,8 +4071,9 @@ Object.assign(NYM.prototype, {
             this._poolSubRetireTimer = null;
             const ids = [...(this._poolSubsRetiring || [])];
             if (this._poolSubsRetiring) this._poolSubsRetiring.clear();
+            const live = new Set(this._poolPartIds());
             for (const id of ids) {
-                if (id !== this._lastPoolSubId) this._poolSend(["CLOSE", id]);
+                if (!live.has(id)) this._poolSend(["CLOSE", id]);
             }
         }, ms);
     },
@@ -5017,6 +5107,7 @@ Object.assign(NYM.prototype, {
 
                 connectionTimeout = setTimeout(() => {
                     if (ws.readyState !== WebSocket.OPEN) {
+                        this._dropWriteOnlyQueue(relayUrl);
                         ws.close();
                         if (relayUrl !== this.appRelay) {
                             this.blacklistedRelays.add(relayUrl);
@@ -5049,6 +5140,7 @@ Object.assign(NYM.prototype, {
                     });
 
                     this.clearRelayFailure(relayUrl);
+                    this._flushWriteOnlyQueue(relayUrl, ws);
                     this._flushHeldEvents();
                     resolve();
                 };
@@ -5067,6 +5159,7 @@ Object.assign(NYM.prototype, {
                 ws.onerror = () => {
                     clearTimeout(verificationTimeout);
                     clearTimeout(connectionTimeout);
+                    this._dropWriteOnlyQueue(relayUrl);
 
                     if (relayUrl !== this.appRelay) {
                         this.blacklistedRelays.add(relayUrl);
@@ -5079,6 +5172,7 @@ Object.assign(NYM.prototype, {
                 ws.onclose = (event) => {
                     clearTimeout(verificationTimeout);
                     clearTimeout(connectionTimeout);
+                    this._dropWriteOnlyQueue(relayUrl);
 
                     const wasConnected = this.relayPool.has(relayUrl) &&
                         this.relayPool.get(relayUrl).ws === ws;
@@ -6256,6 +6350,8 @@ Object.assign(NYM.prototype, {
             if (relay && relay.ws && relay.ws.readyState === WebSocket.OPEN) {
                 priority.push(relay);
                 sent.add(url);
+            } else if (this.writeOnlyRelays && this.writeOnlyRelays.has(url)) {
+                this._queueWriteOnly(url, msg);
             }
         }
         this.relayPool.forEach((relay, url) => {
@@ -6268,6 +6364,31 @@ Object.assign(NYM.prototype, {
         this._broadcastAsync(rest, msg, { critical: true });
 
         return sent.size;
+    },
+
+    _WRITE_ONLY_QUEUE_MAX: 50,
+
+    _queueWriteOnly(url, msg) {
+        if (!this.pendingConnections || !this.pendingConnections.has(url)) return;
+        if (!this._writeOnlyQueue) this._writeOnlyQueue = new Map();
+        let list = this._writeOnlyQueue.get(url);
+        if (!list) {
+            list = [];
+            this._writeOnlyQueue.set(url, list);
+        }
+        if (list.length >= this._WRITE_ONLY_QUEUE_MAX) list.shift();
+        list.push(msg);
+    },
+
+    _flushWriteOnlyQueue(url, ws) {
+        const list = this._writeOnlyQueue && this._writeOnlyQueue.get(url);
+        if (!list) return;
+        this._writeOnlyQueue.delete(url);
+        for (const msg of list) this._safeWsSend(ws, msg, { critical: true });
+    },
+
+    _dropWriteOnlyQueue(url) {
+        if (this._writeOnlyQueue) this._writeOnlyQueue.delete(url);
     },
 
     sendRequestToAllRelays(message) {
@@ -6394,6 +6515,7 @@ Object.assign(NYM.prototype, {
         writeOnly.forEach(url => {
             const r = this.relayPool.get(url);
             if (r && r.ws && r.ws.readyState === WebSocket.OPEN) writeOnlyTargets.push(r);
+            else this._queueWriteOnly(url, msg);
         });
 
         if (wideFanout) {
@@ -6808,11 +6930,12 @@ Object.assign(NYM.prototype, {
                 const hasEventId = typeof okEventId === 'string' && okEventId.length > 0;
                 if (accepted === true && hasEventId && this._dmInflight) this._dmInflight.delete(okEventId);
                 if (accepted === true && hasEventId && typeof this._pmWrapAccepted === 'function') this._pmWrapAccepted(okEventId);
-                if (this._isUnsupportedKind(reason)) {
+                if (this._isAuthRejection(reason)) {
+                } else if (this._isUnsupportedKind(reason)) {
                     if (hasEventId) this._recordEventKindRejection(attributedRelay, okEventId);
                     else this._permanentlyBlacklistRelay(attributedRelay, reason);
                 } else if (this._isRelayWideRejection(reason)) {
-                    this._permanentlyBlacklistRelay(attributedRelay, reason);
+                    if (!(hasEventId && this._sentEventIsDm(okEventId))) this._permanentlyBlacklistRelay(attributedRelay, reason);
                 } else if (accepted === false) {
                     if (this._isPermanentRejection(reason)) {
                         if (hasEventId) this._recordEventKindRejection(attributedRelay, okEventId);
@@ -6850,13 +6973,6 @@ Object.assign(NYM.prototype, {
                 }
                 break;
             }
-            case 'AUTH': {
-                // We don't implement NIP-42; drop relays asking for AUTH.
-                const authRelay = (typeof data[0] === 'string' && data[0].startsWith('wss://'))
-                    ? data[0] : relayUrl;
-                this._permanentlyBlacklistRelay(authRelay, 'auth-required');
-                break;
-            }
             case 'CLOSED': {
                 // Direct: ["CLOSED", subId, reason]; pool: ["CLOSED", subId, reason, relayUrl].
                 const closedSubId = data[0];
@@ -6870,7 +6986,14 @@ Object.assign(NYM.prototype, {
                         this._backfillSubs.delete(closedSubId);
                     }
                 }
-                if (this._isUnsupportedKind(reason)) {
+                const fromRelay = attributedRelay === relayUrl && relayUrl !== 'relay-pool';
+                if (this._isTooManyFilters(reason)) {
+                    if (fromRelay) this._resplitRelayReq(relayUrl, closedSubId, reason);
+                    break;
+                }
+                if (this._isAuthRejection(reason) || (this._isRelayWideRejection(reason) && this._subIsScoped(closedSubId))) {
+                    if (fromRelay) this._noteRelayRefusal(relayUrl, closedSubId);
+                } else if (this._isUnsupportedKind(reason)) {
                     this._recordUnsupportedKindRejection(attributedRelay, closedSubId, reason);
                 } else if (this._isRelayWideRejection(reason)) {
                     this._permanentlyBlacklistRelay(attributedRelay, reason);
@@ -6888,7 +7011,8 @@ Object.assign(NYM.prototype, {
                 const notice = data[0];
                 const attributedRelay = (typeof data[1] === 'string' && data[1].startsWith('wss://'))
                     ? data[1] : relayUrl;
-                if (this._isUnsupportedKind(notice)) {
+                if (this._isAuthRejection(notice)) {
+                } else if (this._isUnsupportedKind(notice)) {
                     // Per-REQ only: don't blacklist the relay for other kinds.
                 } else if (this._isRelayWideRejection(notice)) {
                     this._permanentlyBlacklistRelay(attributedRelay, notice);
@@ -7066,6 +7190,30 @@ Object.assign(NYM.prototype, {
         return /kinds?\s*not\s*supported/i.test(reason)
             || /\bNIP[\s\-_:]*\d+\b/i.test(reason)
             || /\bkinds?[\s\-_:]*\d+\b/i.test(reason);
+    },
+
+    _isAuthRejection(reason) {
+        if (typeof reason !== 'string') return false;
+        return /auth[\s\-_:]*required/i.test(reason) || /\bauthentic/i.test(reason) || /nip-?42/i.test(reason);
+    },
+
+    _isTooManyFilters(reason) {
+        if (typeof reason !== 'string') return false;
+        return /max[_\s-]?filters|too many filters|filters?[;,]?\s+the limit is|\barr too big\b|at most \d+ filters/i.test(reason);
+    },
+
+    _resplitRelayReq(relayUrl, subId, reason) {
+        const relay = this.relayPool instanceof Map ? this.relayPool.get(relayUrl) : null;
+        const filters = relay && relay.reqFilters && relay.reqFilters.get(subId);
+        if (!filters) return;
+        relay.reqFilters.delete(subId);
+        if (relay.subscriptions) relay.subscriptions.delete(subId);
+        if (relay.historySubId === subId) relay.historySubId = null;
+        if (filters.length < 2 || String(subId).split('~s').length > 6) return;
+        const m = String(reason).match(/max[_\s-]?filters\D{0,3}(\d+)|the limit is (\d+)|at most (\d+) filters/i);
+        const limit = m ? Number(m[1] || m[2] || m[3]) : 0;
+        const size = limit >= 1 && limit < filters.length ? limit : Math.ceil(filters.length / 2);
+        this._chunkReqFilters(filters, size).forEach((chunk, i) => this._sendRelayReq(relay, relayUrl, `${subId}~s${i}`, chunk));
     },
 
     _isRelayWideRejection(reason) {

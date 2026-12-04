@@ -824,7 +824,7 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    trackMessage(pubkey, channel, isHistorical = false, content = '') {
+    trackMessage(pubkey, channel, isHistorical = false) {
         if (isHistorical) return;
 
         const now = Date.now();
@@ -855,10 +855,6 @@ Object.assign(NYM.prototype, {
                 }
             }
         }
-
-        if (content) {
-            this._trackContent(pubkey, content, now);
-        }
     },
 
     _hashContent(s) {
@@ -871,48 +867,8 @@ Object.assign(NYM.prototype, {
         return h >>> 0;
     },
 
-    _trackContent(pubkey, content, now) {
-        if (!this.contentFloodTracking) this.contentFloodTracking = new Map();
-        const normalized = content.replace(/\s+/g, ' ').trim().toLowerCase();
-        if (normalized.length < 6) return;
-
-        let entry = this.contentFloodTracking.get(pubkey);
-        if (!entry) {
-            entry = { hashes: new Map(), blockedUntil: 0 };
-            this.contentFloodTracking.set(pubkey, entry);
-        }
-
-        const WINDOW = 120000;
-        for (const [h, info] of entry.hashes) {
-            if (now - info.lastSeen > WINDOW) entry.hashes.delete(h);
-        }
-
-        const hash = this._hashContent(normalized);
-        let info = entry.hashes.get(hash);
-        if (!info) {
-            info = { count: 0, lastSeen: now };
-            entry.hashes.set(hash, info);
-        }
-        info.count++;
-        info.lastSeen = now;
-
-        if (info.count >= 3) {
-            entry.blockedUntil = now + 900000;
-        }
-    },
-
-    isContentFlooding(pubkey) {
-        if (!this.contentFloodTracking) return false;
-        const entry = this.contentFloodTracking.get(pubkey);
-        if (!entry) return false;
-        if (Date.now() < entry.blockedUntil) return true;
-        entry.blockedUntil = 0;
-        return false;
-    },
-
     CAMPAIGN_WINDOW_MS: 900000,
     CAMPAIGN_ALLOWANCE: 3,
-    CAMPAIGN_SENDER_REPEAT: 3,
     CAMPAIGN_MIN_LENGTH: 24,
     CAMPAIGN_MIN_SHINGLES: 8,
     CAMPAIGN_SIMILARITY: 0.6,
@@ -1006,7 +962,7 @@ Object.assign(NYM.prototype, {
     },
 
     checkCampaign(content, pubkey, createdAtMs, now) {
-        const none = { flood: false, mute: false };
+        const none = { flood: false };
         const tokens = this._campaignTokens(content);
         const text = tokens.join(' ');
         if (text.length < this.CAMPAIGN_MIN_LENGTH) return none;
@@ -1039,15 +995,12 @@ Object.assign(NYM.prototype, {
         if (hits.length > this.CAMPAIGN_MAX_HITS) hits.splice(0, hits.length - this.CAMPAIGN_MAX_HITS);
         cluster.hits = hits;
 
-        let copies = 0, mine = 0;
+        let copies = 0;
         for (const h of hits) {
             if (Math.abs(h.at - t) > W && Math.abs(h.created - created) > W) continue;
             copies++;
-            if (pubkey && h.pubkey === pubkey) mine++;
         }
-        const flood = copies > this.CAMPAIGN_ALLOWANCE;
-        const mute = !!pubkey && (mine >= this.CAMPAIGN_SENDER_REPEAT || (flood && mine >= 2));
-        return { flood, mute };
+        return { flood: copies > this.CAMPAIGN_ALLOWANCE };
     },
 
     isAutoMuted(pubkey) {
@@ -1073,8 +1026,6 @@ Object.assign(NYM.prototype, {
         return true;
     },
     isFlooding(pubkey, channel) {
-        if (this.isContentFlooding(pubkey)) return true;
-
         const channelTracking = this.floodTracking.get(channel);
         if (!channelTracking) return false;
 
@@ -1269,7 +1220,7 @@ Object.assign(NYM.prototype, {
         return channelMessages.some(m =>
             m.id === message.id ||
             (m.content === message.content &&
-                m.author === message.author &&
+                m.pubkey === message.pubkey &&
                 Math.abs(m.timestamp - message.timestamp) < 2000)
         );
     },

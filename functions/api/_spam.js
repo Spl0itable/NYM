@@ -220,7 +220,6 @@ export function defaultSpamSettings(env) {
     mode: "shadow",
     holdMs: 5000,
     holdUntilJudged: true,
-    keySurge: true,
     requireBadge: "off",
     exemptPubkeys: [],
     unmuteAfterOk: 1,
@@ -256,7 +255,6 @@ export function normalizeSpamSettings(input, base) {
   if (input.mode === "reject" || input.mode === "shadow") out.mode = input.mode;
   if (input.holdMs != null) out.holdMs = Math.round(clampNum(input.holdMs, 0, 15000, out.holdMs));
   if (typeof input.holdUntilJudged === "boolean") out.holdUntilJudged = input.holdUntilJudged;
-  if (typeof input.keySurge === "boolean") out.keySurge = input.keySurge;
   if (input.requireBadge === "off" || input.requireBadge === "challenged" || input.requireBadge === "attested") out.requireBadge = input.requireBadge;
   if (input.unmuteAfterOk != null) out.unmuteAfterOk = Math.round(clampNum(input.unmuteAfterOk, 0, 10, out.unmuteAfterOk));
   if (input.mutedSampleMinutes != null) out.mutedSampleMinutes = clampNum(input.mutedSampleMinutes, 0, 60, out.mutedSampleMinutes);
@@ -538,16 +536,6 @@ const COPY_FLOOD_MIN_CHARS = 20;
 const COPY_FLOOD_TEXT_MS = 6 * 3600000;
 const COPY_FLOOD_MAX = 5000;
 const FLOOD_TEXTS_MAX = 500;
-const SURGE_KEYS = 12;
-const SURGE_WINDOW_MS = 60000;
-const SURGE_QUIET_MS = 5 * 60000;
-const SURGE_NEWCOMER_MS = 5 * 60000;
-const SURGE_LOOKBACK_MS = 2 * 60000;
-const SURGE_LIVE_MS = 2 * 60000;
-let SURGE_WARMUP_MS = 5 * 60000;
-export function _setSurgeWarmupMs(ms) { SURGE_WARMUP_MS = ms; }
-const SURGE_KEYS_MAX = 200000;
-const SURGE_CHANNELS_MAX = 5000;
 const GIBBERISH_MIN_WORDS = 3;
 const GIBBERISH_SHARE = 0.6;
 const REVIEWS_PER_SENDER = 3;
@@ -1481,7 +1469,7 @@ function freshCounters() {
     inspected: 0, unbadged: 0, queued: 0, held: 0, audited: 0, cached: 0, rules: 0, coalesced: 0, overflow: 0, dropped: 0, retracted: 0, timedOut: 0,
     muted: 0, skippedBudget: 0, skippedCooldown: 0, rateLimited: 0, nymOnly: 0, chatter: 0, notCandidate: 0, modelCalls: 0, batches: 0, batched: 0, batchMissed: 0, fallbacks: 0, reportReviews: 0, raced: 0, errors: 0, deferred: 0, unreviewedDropped: 0, lateReleased: 0,
     overBudgetDropped: 0, unverified: 0, lite: 0, remuted: 0, recordMuted: 0, flushes: 0, writeErrors: 0, writeRetries: 0, writeDropped: 0,
-    fastMarker: 0, fastRepeat: 0, fastUrl: 0, fastSimilar: 0, fastFamily: 0, fastBurst: 0, fastActor: 0, fastLexicon: 0, fastTag: 0, fastCopies: 0, fastSurge: 0, fastGibberish: 0, floodSwept: 0, surges: 0, reviews: 0, reviewLifted: 0,
+    fastMarker: 0, fastRepeat: 0, fastUrl: 0, fastSimilar: 0, fastFamily: 0, fastBurst: 0, fastActor: 0, fastLexicon: 0, fastTag: 0, fastCopies: 0, fastGibberish: 0, floodSwept: 0, reviews: 0, reviewLifted: 0,
     timeoutDropped: 0, stalls: 0, abandoned: 0, offReleased: 0, ioTimeouts: 0, cacheSkipped: 0, flushAbandoned: 0, settingsTimeouts: 0,
     parked: 0, modelQueued: 0, delivered: 0, unsupported: 0, sampled: 0, unmuted: 0, labelled: 0, unbacked: 0,
     holdExtended: 0, preloaded: 0, preloadReleased: 0, routesBroken: 0
@@ -1565,10 +1553,6 @@ const state = {
   withheld: new Map(),
   floodTexts: new Map(),
   floodBad: new Map(),
-  firstKey: new Map(),
-  newKeys: new Map(),
-  floods: new Map(),
-  watchedSince: new Map(),
   campaign: new Map(),
   schema: new Map(),
   configReady: false,
@@ -1627,7 +1611,7 @@ export function _resetSpamState() {
   state.wtimer = null; state.wtimerAt = 0; state.wbuf = []; state.wbufSince = 0; state.wrows.clear(); state.wenv = null;
   if (state.flushRun) state.flushRun.abandoned = true;
   state.flushRun = null; state.lastFlushAt = 0; state.lastFlushError = null; state.lastFlushErrorAt = 0;
-  state.records.clear(); state.nopeLive.clear(); state.settled.clear(); state.withheld.clear(); state.floodTexts.clear(); state.floodBad.clear(); state.firstKey.clear(); state.newKeys.clear(); state.floods.clear(); state.watchedSince.clear(); state.campaign.clear(); state.schema.clear();
+  state.records.clear(); state.nopeLive.clear(); state.settled.clear(); state.withheld.clear(); state.floodTexts.clear(); state.floodBad.clear(); state.campaign.clear(); state.schema.clear();
   state.configReady = false; state.auditMissing = false; state.knowMissing = false; state.lastWriteError = null; state.lastWriteErrorAt = 0;
   state.tails.clear(); state.markers.clear(); state.markersDirty = false; state.markersPulledAt = 0; state.markerSync = null;
   state.nyms.clear(); state.stems.clear(); state.urls.clear(); state.bands.clear(); state.sims = []; state.hamDocs = []; state.hamDf.clear();
@@ -2970,70 +2954,6 @@ function badgedKey(env, job, now) {
   return tier === "attested" || tier === "challenged";
 }
 
-function newcomerKey(env, job, now) {
-  if (isClean(job.pubkey, now) || Number(job.pow) >= LOW_TRUST_POW_BITS) return false;
-  const own = state.records.get(job.pubkey);
-  if (own && own.rec) return false;
-  return !badgedKey(env, job, now);
-}
-
-function noteSurge(env, job, now) {
-  const ch = job.channel;
-  if (!ch) return false;
-  let since = state.watchedSince.get(ch);
-  if (since === undefined) { since = now; state.watchedSince.set(ch, now); trimMap(state.watchedSince, SURGE_CHANNELS_MAX); }
-  const key = ch + "|" + job.pubkey;
-  if (state.firstKey.has(key)) return false;
-  const created = Number(job.createdAt) || now;
-  const live = Math.abs(now - created) <= SURGE_LIVE_MS;
-  if (state.firstKey.size >= SURGE_KEYS_MAX) state.firstKey.clear();
-  state.firstKey.set(key, live ? now : Math.min(now, created));
-  if (!live || now - since < SURGE_WARMUP_MS || !newcomerKey(env, job, now)) return false;
-  let a = state.newKeys.get(ch);
-  if (!a) { a = []; state.newKeys.set(ch, a); trimMap(state.newKeys, SURGE_CHANNELS_MAX); }
-  a.push(now);
-  while (a.length && now - a[0] > SURGE_WINDOW_MS) a.shift();
-  if (a.length < SURGE_KEYS) return false;
-  const fl = state.floods.get(ch);
-  if (fl && now - fl.last < SURGE_QUIET_MS) { fl.last = now; return false; }
-  state.floods.set(ch, { start: now, last: now });
-  trimMap(state.floods, SURGE_CHANNELS_MAX);
-  state.counters.surges++;
-  return true;
-}
-
-function surgeNewcomer(env, job, now, s) {
-  if (!s || !s.keySurge || !job.channel) return false;
-  const fl = state.floods.get(job.channel);
-  if (!fl || now - fl.last >= SURGE_QUIET_MS) return false;
-  const f = state.firstKey.get(job.channel + "|" + job.pubkey);
-  if (f === undefined || f < fl.start - SURGE_LOOKBACK_MS || now - f >= SURGE_NEWCOMER_MS) return false;
-  return newcomerKey(env, job, now);
-}
-
-function sweepSurge(env, channel, now, s) {
-  const fl = state.floods.get(channel);
-  if (!s || !s.keySurge || !s.autoEnforce || !fl) return;
-  const since = fl.start - SURGE_LOOKBACK_MS;
-  const fresh = (pk) => { const f = state.firstKey.get(channel + "|" + pk); return f !== undefined && f >= since; };
-  const caught = (j) => !!j && j.channel === channel && !state.restored.has(j.id) && fresh(j.pubkey) && newcomerKey(env, j, now);
-  const ids = new Set(takeQueued(caught).map((q) => q.id));
-  for (const [id, pend] of Array.from(state.pending)) if (caught(pend.job)) ids.add(id);
-  for (const id of ids) {
-    noteDropped(id);
-    if (s.blockEvents) hideLocally(id);
-    if (state.pending.has(id)) settle(id, true);
-    state.counters.floodSwept++;
-  }
-  for (const [id, e] of Array.from(state.settled)) {
-    if (e.channel !== channel || !e.pubkey || state.restored.has(id) || !fresh(e.pubkey) || isClean(e.pubkey, now)) continue;
-    noteDropped(id);
-    if (s.blockEvents) hideLocally(id);
-    lateDrop(id);
-    state.counters.floodSwept++;
-  }
-}
-
 function copyFloodVerdict(keys) {
   return fastRule("copies", "bot-flood", 0.97, "the same text as a flood just posted by " + keys + " keys", { mute: true, evidence: { similarSpamPubkeys: keys } });
 }
@@ -3107,7 +3027,6 @@ function fastVerdict(job, now, s, env) {
   if (gibberishText(job.content)) return fastRule("gibberish", "gibberish", 0.95, "mostly random-looking words", { mute: true });
   const floodKeys = knownFloodText(job.floodNorm, now);
   if (floodKeys && copyFloodCandidate(job) && !badgedKey(env, job, now)) return copyFloodVerdict(floodKeys);
-  if (surgeNewcomer(env, job, now, s)) return fastRule("surge", "bot-flood", 0.9, "a new key posting while a flood of new keys hits this channel", { noRecord: true });
   return null;
 }
 
@@ -5498,15 +5417,12 @@ export function spamEngine(env, context) {
       queued.review = review;
       queued.floodNorm = floodNorm(job.content);
       let copyKeys = null;
-      let surge = false;
       if (fresh) {
         noteTail(queued, now);
         noteNym(queued, now);
-        surge = noteSurge(env, queued, now);
         copyKeys = noteCopies(queued, now);
       }
       if (s.autoEnforce) {
-        if (surge) sweepSurge(env, queued.channel, now, s);
         if (copyKeys) sweepCopies(env, context, queued.floodNorm, copyKeys.size, now, s);
         const fast = fastVerdict(queued, now, s, env);
         if (fast) {
@@ -5521,7 +5437,7 @@ export function spamEngine(env, context) {
             trimMap(state.burstSpam, MUTED_MAX);
             dropPendingFrom(env, context, pubkey, job.id);
           }
-          if (!fast.noRecord) keepAlive(context, liteRecord(env, context, queued, fast));
+          keepAlive(context, liteRecord(env, context, queued, fast));
           return "drop";
         }
       }

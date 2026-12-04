@@ -1176,6 +1176,7 @@ class NostrController {
 
       // The boot channel skips [switchChannel], so subscribe its typing/receipt feed here.
       _subscribeActiveChannelTyping();
+      _syncGeoChannels();
 
       recordOwnActivity('connect');
 
@@ -13364,6 +13365,7 @@ class NostrController {
     final gh = geohash.isNotEmpty ? geohash : channel;
     final previous = _mainGeohash;
     _mainGeohash = isChannelGeohash(gh) ? gh : '';
+    _syncGeoChannels();
     final released =
         previous.isNotEmpty && previous != _mainGeohash && _pruneGeoRelays();
     if (isChannelGeohash(gh)) {
@@ -13375,6 +13377,25 @@ class NostrController {
 
   String _mainGeohash = '';
   final Set<String> _columnGeohashes = <String>{};
+
+  void _syncGeoChannels() {
+    final svc = _service;
+    if (svc == null) return;
+    final appState = _ref.read(appStateProvider.notifier);
+    final state = _ref.read(appStateProvider);
+    final view = state.view;
+    svc.setGeoChannels(<String>{
+      if (view.kind == ViewKind.channel && isChannelGeohash(view.id))
+        view.id.toLowerCase(),
+      if (_mainGeohash.isNotEmpty) _mainGeohash.toLowerCase(),
+      for (final g in _columnGeohashes) g.toLowerCase(),
+      for (final c in state.channels)
+        if (c.isGeohash &&
+            isChannelGeohash(c.key) &&
+            !appState.isDiscoveredChannel(c.key))
+          c.key,
+    });
+  }
 
   bool _pruneGeoRelays() {
     final svc = _service;
@@ -13424,6 +13445,7 @@ class NostrController {
     unawaited(_backfillChannelArchive(key));
     if (isChannelGeohash(key)) {
       _columnGeohashes.add(key);
+      _syncGeoChannels();
       unawaited(_service?.connectGeoRelaysForGeohash(key) ?? Future.value());
     }
     final view = _ref.read(appStateProvider).view;
@@ -13507,6 +13529,7 @@ class NostrController {
       _dropFolderRef(pinKey(kind, id));
 
   void _persistJoinedChannels() {
+    _syncGeoChannels();
     final kv = _ref.read(keyValueStoreProvider);
     final channels = _ref.read(appStateProvider).channels;
     final keys = jsonEncode(channels.map((c) => c.key).toList());
@@ -14890,6 +14913,7 @@ class NostrController {
         .markConversationSeen(view.id, tsSec: nowSec);
     // Also dismiss its OS notifications.
     unawaited(_clearOsNotificationsFor(view));
+    _syncGeoChannels();
     // The geo-relay keep-alive runs only while a geohash channel is the active view.
     if (view.kind == ViewKind.channel && isChannelGeohash(view.id)) {
       _service?.startGeoRelayKeepAlive(view.id);
