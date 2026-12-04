@@ -74,6 +74,7 @@ Object.assign(NYM.prototype, {
             }
             if (!conversation.length && quoteContext) {
                 conversation = this._extractQuoteChain(quoteContext);
+                if (!anon && typeof this._botOwnEntries === 'function') conversation = this._botOwnEntries(conversation, as ? as.pubkey : typedPubkey, storageKey);
             }
         }
         let channelMessages = [];
@@ -222,6 +223,7 @@ Object.assign(NYM.prototype, {
             const scrubbed = anonModel.scrubContext({ messages: channelMessages, users: activeUsers, self: [this.pubkey] });
             channelMessages = scrubbed.messages;
             activeUsers = scrubbed.users;
+            conversation = conversation.map((e) => ({ author: e.author, text: e.text }));
         } else if (as) {
             channelMessages = channelMessages.filter((m) => !m.pending);
             if (!channelMessages.some((m) => m.pubkey === this.pubkey)) activeUsers = activeUsers.filter((u) => u.pubkey !== this.pubkey);
@@ -474,24 +476,9 @@ Object.assign(NYM.prototype, {
     async _botChannelPublishReply(ev, as, landed) {
         if (as && typeof as.publish === 'function') {
             as.publish(ev);
-        } else if (typeof this._anyRelayOpen === 'function' && !this._anyRelayOpen()) {
-            if (typeof this._noteQueuedSend === 'function') this._noteQueuedSend(ev.id);
-            this.broadcastEvent(['EVENT', ev]);
         } else {
-            const msg = JSON.stringify(['EVENT', ev]);
-            if (this.useRelayProxy && this.poolSockets.length > 0) {
-                for (const pool of this.poolSockets) {
-                    if (pool.ws && pool.ws.readyState === WebSocket.OPEN) {
-                        try { pool.ws.send(msg); } catch { }
-                    }
-                }
-            } else {
-                for (const [, ws] of this.relayPool) {
-                    if (ws.readyState === WebSocket.OPEN) {
-                        try { ws.send(msg); } catch { }
-                    }
-                }
-            }
+            if (typeof this._anyRelayOpen === 'function' && !this._anyRelayOpen() && typeof this._noteQueuedSend === 'function') this._noteQueuedSend(ev.id);
+            this.sendToRelay(['EVENT', ev]);
         }
         if (!landed && typeof this.handleEvent === 'function' && typeof this._verifyRelayEventAsync === 'function') {
             try {
@@ -882,7 +869,7 @@ Object.assign(NYM.prototype, {
             return;
         }
 
-        let channel = args.trim().toLowerCase();
+        let channel = args.trim();
 
         if (channel.startsWith('#')) {
             channel = channel.substring(1);
@@ -933,7 +920,11 @@ Object.assign(NYM.prototype, {
         }
 
         const oldNym = this.nym;
-        const newNym = window.NymSuffix.capBase(args.trim());
+        const newNym = window.NymSuffix.normalize(args, { pubkey: this.pubkey });
+        if (!newNym) {
+            this.displaySystemMessage('Usage: /nick newnym');
+            return;
+        }
 
         if (oldNym === newNym) {
             this.displaySystemMessage('That is already your current nym');
@@ -1399,7 +1390,7 @@ Object.assign(NYM.prototype, {
         const slapContent = `/me slaps ${targetMention} around a bit with a large trout 🐟`;
 
         try {
-            await this._sendToCurrentTarget(slapContent);
+            await this._sendActionEmote('slap', targetPubkey, targetNym, slapContent);
         } catch (error) {
             this.displaySystemMessage(this.uiText('Failed to send slap: {error}', { error: error.message }));
         }
@@ -1427,7 +1418,7 @@ Object.assign(NYM.prototype, {
         const hugContent = `/me gives ${targetMention} a warm hug 🫂`;
 
         try {
-            await this._sendToCurrentTarget(hugContent);
+            await this._sendActionEmote('hug', targetPubkey, targetNym, hugContent);
         } catch (error) {
             this.displaySystemMessage(this.uiText('Failed to send hug: {error}', { error: error.message }));
         }
@@ -1447,6 +1438,23 @@ Object.assign(NYM.prototype, {
         } catch (error) {
             this.displaySystemMessage(this.uiText('Failed to send message: {error}', { error: error.message }));
         }
+    },
+
+    async _sendActionEmote(kind, targetPubkey, targetNym, fallback) {
+        const A = window.NymBitchatActions;
+        const key = !this.inPMMode ? (this.currentGeohash || this.currentChannel) : null;
+        const wire = key && typeof this.channelWire === 'function' ? this.channelWire(key) : null;
+        if (!A || !wire || wire.kind !== 20000) return this._sendToCurrentTarget(fallback);
+        const target = targetPubkey
+            ? window.NymNickParse.mentionText(targetNym, targetPubkey).slice(1)
+            : String(targetNym || '').replace(/^@/, '');
+        const viaMesh = typeof this.meshShouldCarry === 'function' && this.meshShouldCarry(key);
+        const actor = viaMesh && this._mesh && typeof this._mesh._displayNickname === 'function'
+            ? this._mesh._displayNickname()
+            : this._wireNym(this.pubkey, this.nym);
+        const content = A.build(kind, actor, target);
+        if (viaMesh && typeof this._sendChannelOverMesh === 'function') return this._sendChannelOverMesh(content, key, null);
+        return this.publishMessage(content, key, key);
     },
 
     async _sendToCurrentTarget(content) {

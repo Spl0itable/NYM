@@ -34,6 +34,14 @@ class MeshPublicMessage {
   bool get isImage => fileMime?.startsWith('image/') ?? false;
 }
 
+class MeshRouteLink {
+  MeshRouteLink({required this.peerID, required this.pubkey, this.viaRoute = true});
+
+  final String peerID;
+  final String pubkey;
+  final bool viaRoute;
+}
+
 class MeshPrivateMessage {
   MeshPrivateMessage({
     required this.senderPeerID,

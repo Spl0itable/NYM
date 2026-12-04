@@ -744,6 +744,14 @@ class GroupToolsService {
 
   bool isPendingJoin(String groupId) => pendingJoins().containsKey(groupId);
 
+  ({String inviter, List<String> deciders})? _pendingView(String groupId) {
+    final p = pendingJoins()[groupId];
+    return p == null ? null : (inviter: p.inviter, deciders: p.deciders);
+  }
+
+  bool isPendingJoinFrom(String groupId, String sender) =>
+      GroupLogic.pendingJoinSkipsGate(_pendingView(groupId), sender);
+
   PendingJoin rememberPendingJoin(InvitePayload p) {
     final fields = verifySummary(p);
     final name = GroupTools.sanitizeName(p.n, 40);
@@ -809,7 +817,7 @@ class GroupToolsService {
     if (type == GroupToolsTypes.joinResolved) {
       if (isOwn) return true;
       final g = hooks.group(groupId);
-      final joiner = tv('joiner');
+      final joiner = GroupLogic.guardPk(tv('joiner'));
       if (g == null || joiner == null) return true;
       if (!GroupTools.mayApproveJoins(role(groupId, sender))) return true;
       g.joinRequests = GroupTools.removeJoinRequest(g.joinRequests, joiner);
@@ -841,9 +849,11 @@ class GroupToolsService {
         }
         return true;
       }
-      if (sender != p.inviter && !p.deciders.contains(sender)) return true;
+      final verdict =
+          GroupLogic.joinDeclinedVerdict(_pendingView(groupId), sender, tv('reason'));
+      if (verdict == 'ignore') return true;
       clearPendingJoin(groupId);
-      if (tv('reason') == 'full') {
+      if (verdict == 'full') {
         _notice('{group} is full, so you couldn\'t join.',
             {'group': _pendingName(p)});
         _changed();

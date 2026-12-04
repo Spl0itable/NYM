@@ -53,6 +53,7 @@ import '../../state/settings_provider.dart';
 import '../../state/view_history.dart';
 import '../../state/pm_only_mode.dart';
 import '../common/hit_slop.dart';
+import '../common/lead_line.dart';
 import '../common/nym_action_sheet.dart';
 import '../context_menu/group_context_menu_panel.dart' show showGroupMenuSheet;
 import '../common/nym_avatar.dart';
@@ -64,6 +65,8 @@ import '../columns/columns_deck.dart';
 import 'message_row.dart' show formatRelativeTime;
 import 'composer.dart';
 import 'pm_only_empty_state.dart';
+import '../sidebar/pm_context_menu.dart'
+    show SidebarQuickMenuItem, groupRowMenuItems, pmRowMenuItems;
 import '../sidebar/sidebar_chrome.dart';
 import '../../features/composer/composer_model.dart';
 import 'messages_list.dart';
@@ -818,6 +821,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
     Widget avatar;
     Widget titleText;
     String sub;
+    var place = '';
     String? onlineIn;
     var dot = false;
     switch (view.kind) {
@@ -827,7 +831,8 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
                 size: 18, color: c.primary));
         titleText = Text(title,
             maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle);
-        sub = geohash != null && loc.text.isNotEmpty
+        sub = '';
+        place = geohash != null && loc.text.isNotEmpty
             ? '${loc.text}${loc.dist}'
             : '';
         onlineIn = view.id.toLowerCase();
@@ -933,9 +938,22 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
                     child: _RoomReport(
                       room: _room,
                       onRoom: _onTitleRoom,
-                      child: KeyedSubtree(
-                          key: const ValueKey('chatHeaderTitle'),
-                          child: titleText),
+                      child: place.isEmpty
+                          ? KeyedSubtree(
+                              key: const ValueKey('chatHeaderTitle'),
+                              child: titleText)
+                          : LeadLine(
+                              lead: KeyedSubtree(
+                                  key: const ValueKey('chatHeaderTitle'),
+                                  child: titleText),
+                              tail: KeyedSubtree(
+                                key: const ValueKey('chatHeaderPlace'),
+                                child: LeadLine(
+                                  lead: subLine(' · '),
+                                  tail: subLine('\u2068$place\u2069'),
+                                ),
+                              ),
+                            ),
                     ),
                   ),
                   for (final b in badges) ...[
@@ -969,28 +987,8 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
                           ? subLine(sub)
                           : _ChannelOnlineLine(
                               channel: onlineIn,
-                              line: (count) {
-                                final online = tr('{count} online nyms',
-                                    {'count': _abbreviateCount(count)});
-                                if (sub.isEmpty) return subLine(online);
-                                final rest = ' · \u2068$sub\u2069';
-                                return Semantics(
-                                  label: '$online$rest',
-                                  excludeSemantics: true,
-                                  child: LayoutBuilder(
-                                    builder: (context, box) => Row(
-                                      children: [
-                                        ConstrainedBox(
-                                          constraints: BoxConstraints(
-                                              maxWidth: box.maxWidth),
-                                          child: subLine(online),
-                                        ),
-                                        Flexible(child: subLine(rest)),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              }),
+                              line: (count) => subLine(tr('{count} online nyms',
+                                  {'count': _abbreviateCount(count)}))),
                     ),
                   ],
                 ),
@@ -1054,19 +1052,37 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
     };
   }
 
-  List<_MoreItem> _channelOptions(ChatView view) {
+  List<_MoreItem> _rowOptions(ChatView view) {
     final app = ref.read(appStateProvider);
-    final entry = app.channels.firstWhere(
-      (c) => c.key == view.id,
-      orElse: () => ChannelEntry(channel: view.id),
-    );
-    final items = channelRowMenuItems(context, ref, entry,
-        at: _moreAnchor(),
-        root: Navigator.of(context, rootNavigator: true).context);
+    final at = _moreAnchor();
+    final root = Navigator.of(context, rootNavigator: true).context;
+    final List<SidebarQuickMenuItem> items;
+    final String prefix;
+    switch (view.kind) {
+      case ViewKind.channel:
+        final entry = app.channels.firstWhere(
+          (c) => c.key == view.id,
+          orElse: () => ChannelEntry(channel: view.id),
+        );
+        items = channelRowMenuItems(context, ref, entry, at: at, root: root);
+        prefix = 'chan';
+      case ViewKind.pm:
+        if (!app.pmConversations.any((p) => p.pubkey == view.id)) {
+          return const <_MoreItem>[];
+        }
+        items = pmRowMenuItems(context, ref, view.id, at: at, root: root);
+        prefix = 'opt';
+      case ViewKind.group:
+        if (!app.groups.any((g) => g.id == view.id)) {
+          return const <_MoreItem>[];
+        }
+        items = groupRowMenuItems(context, ref, view.id, at: at, root: root);
+        prefix = 'opt';
+    }
     return [
       for (var i = 0; i < items.length; i++)
         (
-          id: 'chan-$i',
+          id: '$prefix-$i',
           label: items[i].label,
           svg: items[i].svg,
           onTap: items[i].onSelected,
@@ -1083,9 +1099,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
       List<({String id, Widget button, String label, String svg, VoidCallback? onTap})>
           overflow,
       {bool empty = false}) {
-    final options = view.kind == ViewKind.channel && !empty
-        ? _channelOptions(view)
-        : const <_MoreItem>[];
+    final options = empty ? const <_MoreItem>[] : _rowOptions(view);
     final chatItems = <_MoreItem>[
       for (final a in overflow)
         if (!(options.isNotEmpty && a.id == 'favorite'))

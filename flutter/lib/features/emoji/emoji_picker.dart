@@ -62,6 +62,7 @@ class EmojiPicker extends ConsumerStatefulWidget {
 class _EmojiPickerState extends ConsumerState<EmojiPicker>
     with WidgetsBindingObserver {
   final _searchController = TextEditingController();
+  final _headerKey = GlobalKey();
   String _query = '';
 
   late final Map<String, List<String>> _emojiToNames = buildEmojiToNames();
@@ -360,6 +361,7 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
 
   Widget _header(NymColors c) {
     return Container(
+      key: _headerKey,
       padding: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: c.glassBorder)),

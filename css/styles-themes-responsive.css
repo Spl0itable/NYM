@@ -210,13 +210,13 @@ body.light-mode .verified-badge::before {
         display: none;
     }
 
-    #groupContextMenu {
+    #groupContextMenu:not(.in-sheet) {
         width: 100%;
         max-width: 100%;
         border-left: none;
     }
 
-    #groupContextMenu.active {
+    #groupContextMenu.active:not(.in-sheet) {
         box-shadow: none;
     }
 
@@ -397,9 +397,13 @@ body.light-mode .verified-badge::before {
         gap: 5px;
     }
 
-    .message-time,
-    .message-author {
+    .message-time {
         display: inline;
+        margin-right: 10px;
+    }
+
+    .message-author {
+        display: flex;
         margin-right: 10px;
     }
 

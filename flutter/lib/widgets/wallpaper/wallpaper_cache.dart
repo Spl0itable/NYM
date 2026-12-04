@@ -20,15 +20,36 @@ class WallpaperCache {
   static String _fileNameFor(String url) =>
       '${sha256.convert(utf8.encode(url)).toString().substring(0, 32)}.img';
 
+  static String? _dirPath;
+
   static Future<Directory> _dir() async {
     final base = await getApplicationSupportDirectory();
     final dir = Directory('${base.path}/$_dirName');
     if (!await dir.exists()) await dir.create(recursive: true);
+    _dirPath = dir.path;
     return dir;
   }
 
+  static Future<void> prime() async {
+    try {
+      await _dir();
+    } catch (_) {}
+  }
+
   /// Synchronous so `build` can use it without a FutureBuilder flash.
-  static File? cached(String url) => _resolved[url];
+  static File? cached(String url) {
+    final hit = _resolved[url];
+    final dir = _dirPath;
+    if (hit != null || dir == null || url.isEmpty) return hit;
+    try {
+      final file = File('$dir/${_fileNameFor(url)}');
+      if (file.existsSync() && file.lengthSync() > 0) {
+        _resolved[url] = file;
+        return file;
+      }
+    } catch (_) {}
+    return null;
+  }
 
   /// Called at upload time so the picking device never fetches the image back.
   static Future<File?> store(String url, Uint8List bytes) async {
@@ -109,6 +130,7 @@ class WallpaperCache {
   static void resetForTest() {
     _resolved.clear();
     _inflight.clear();
+    _dirPath = null;
   }
 
   @visibleForTesting

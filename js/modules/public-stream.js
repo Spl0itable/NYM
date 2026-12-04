@@ -12,7 +12,7 @@
     const SETTING = 'sidebarChannelsMode';
     const LOCAL_KEY = 'nym_sidebar_channels_mode';
     const MODES = Object.freeze(['list', 'stream']);
-    const HIDE_FLAGS = Object.freeze(['deleted', 'pendingDeletion', 'gated', 'contentHidden', 'blocked', 'expired', 'threadReply', 'botThreadForeign']);
+    const HIDE_FLAGS = Object.freeze(['deleted', 'pendingDeletion', 'gated', 'contentHidden', 'blocked', 'expired', 'botThreadForeign']);
     const LABELS = Object.freeze({
         text: '{time}, {channel}, {nym}: {text}',
         bare: '{time}, {channel}, {nym}',

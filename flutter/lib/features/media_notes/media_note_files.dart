@@ -40,15 +40,7 @@ class MediaNoteFiles {
   static Future<Uint8List> fetch(String url, {http.Client? client}) async {
     final c = client ?? http.Client();
     try {
-      final proxied = proxiedMedia(url);
-      try {
-        final res = await c.get(Uri.parse(proxied));
-        if (res.statusCode == 200) return res.bodyBytes;
-        if (proxied == url) throw HttpException('HTTP ${res.statusCode}');
-      } catch (_) {
-        if (proxied == url) rethrow;
-      }
-      final res = await c.get(Uri.parse(url));
+      final res = await c.get(Uri.parse(proxiedMedia(url)));
       if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
       return res.bodyBytes;
     } finally {

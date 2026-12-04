@@ -333,6 +333,52 @@
             }
             if (menu) menu.classList.remove('in-sheet');
         },
+
+        _groupSheetMount() {
+            const menu = document.getElementById('groupContextMenu');
+            if (!menu) return;
+            let wrap = document.getElementById('groupSheetModal');
+            if (!wrap) {
+                wrap = document.createElement('div');
+                wrap.className = 'modal user-sheet-modal';
+                wrap.id = 'groupSheetModal';
+                wrap.setAttribute('data-sheet', '');
+                wrap.setAttribute('data-sheet-expand', '');
+                wrap.setAttribute('role', 'dialog');
+                wrap.setAttribute('aria-label', this._msgSheetText('Group menu'));
+                wrap.innerHTML = '<div class="modal-content user-sheet">'
+                    + `<button type="button" class="modal-close user-sheet-close" data-sheet-close aria-label="${this.escapeHtml(this._msgSheetText('Close'))}">✕</button>`
+                    + '</div>';
+                document.body.appendChild(wrap);
+                wrap.querySelector('.user-sheet-close').onclick = () => this.closeGroupContextMenu();
+            }
+            if (!this._groupSheetHome) {
+                this._groupSheetHome = document.createComment('group-sheet-home');
+                menu.before(this._groupSheetHome);
+            }
+            const panel = wrap.querySelector('.user-sheet');
+            if (menu.parentNode !== panel) panel.appendChild(menu);
+            menu.classList.add('in-sheet');
+            const head = menu.querySelector('.context-menu-avatar-header');
+            if (head && !head.hasAttribute('data-sheet-handle')) head.setAttribute('data-sheet-handle', '');
+            const overlay = document.getElementById('groupContextMenuOverlay');
+            if (overlay) overlay.classList.remove('active');
+            wrap.classList.add('active');
+        },
+
+        _groupSheetUnmount() {
+            const wrap = document.getElementById('groupSheetModal');
+            const menu = document.getElementById('groupContextMenu');
+            if (wrap) wrap.classList.remove('active');
+            if (menu && this._groupSheetHome && menu.parentNode !== this._groupSheetHome.parentNode) {
+                this._groupSheetHome.after(menu);
+            }
+            if (menu) {
+                menu.classList.remove('in-sheet');
+                const head = menu.querySelector('.context-menu-avatar-header');
+                if (head) head.removeAttribute('data-sheet-handle');
+            }
+        },
     });
 
     const USER_SHEET_HIDDEN = ['ctxReact', 'ctxQuote', 'ctxCopyMessage', 'ctxTranslate', 'ctxEditMessage',
@@ -364,6 +410,31 @@
             const r = origClose.apply(this, arguments);
             try {
                 if (menu && !menu.classList.contains('active')) this._userSheetUnmount();
+            } catch (_) { }
+            return r;
+        };
+    }
+
+    const origGroupShow = NYM.prototype.showGroupContextMenu;
+    if (typeof origGroupShow === 'function') {
+        NYM.prototype.showGroupContextMenu = function () {
+            const r = origGroupShow.apply(this, arguments);
+            try {
+                const menu = document.getElementById('groupContextMenu');
+                if (menu && menu.classList.contains('active') && this._msgSheetNarrow()) this._groupSheetMount();
+                else this._groupSheetUnmount();
+            } catch (_) { }
+            return r;
+        };
+    }
+
+    const origGroupClose = NYM.prototype.closeGroupContextMenu;
+    if (typeof origGroupClose === 'function') {
+        NYM.prototype.closeGroupContextMenu = function () {
+            const menu = document.getElementById('groupContextMenu');
+            const r = origGroupClose.apply(this, arguments);
+            try {
+                if (menu && !menu.classList.contains('active')) this._groupSheetUnmount();
             } catch (_) { }
             return r;
         };

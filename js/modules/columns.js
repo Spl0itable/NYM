@@ -409,9 +409,18 @@ Object.assign(NYM.prototype, {
             const created = this._cvColumns.find(c => c.key === key);
             if (created) this._cvScrollToCol(created);
         }
-        if (!this._navigating && typeof this._pushNavigation === 'function') {
-            this._pushNavigation(this._cvNavEntry(desc));
-        }
+        this._cvPushNav(desc);
+    },
+
+    _cvPushNav(desc) {
+        if (this._navigating || typeof this._pushNavigation !== 'function') return;
+        const col = this._cvColumns.find(c => c.key === this._cvColKey(desc));
+        const open = col && typeof this._threadOpenFor === 'function' ? this._threadOpenFor(col.key) : null;
+        const thread = open && typeof this._threadNavEntry === 'function' ? this._threadNavEntry(open.at.rootId, open.at.ctx) : null;
+        const current = this.navigationHistory[this.navigationIndex];
+        if (thread && current && current.type === 'thread' && current.rootId === thread.rootId) return;
+        this._pushNavigation(this._cvNavEntry(desc));
+        if (thread) this._pushNavigation(thread);
     },
 
     _cvNavEntry(desc) {
@@ -430,9 +439,7 @@ Object.assign(NYM.prototype, {
         if (!col) return;
         this._cvFocusColumn(id);
         this._cvScrollToCol(col);
-        if (!this._navigating && typeof this._pushNavigation === 'function') {
-            this._pushNavigation(this._cvNavEntry(this._cvDescForSave(col)));
-        }
+        this._cvPushNav(this._cvDescForSave(col));
     },
 
     _cvStepFocused(dir) {
@@ -537,7 +544,7 @@ Object.assign(NYM.prototype, {
         scrollBtn.className = 'cv-scroll-bottom';
         scrollBtn.title = 'Scroll to bottom';
         scrollBtn.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>';
-        scrollBtn.addEventListener('click', (e) => { e.stopPropagation(); if (typeof this._cnUnpin === 'function') this._cnUnpin(col.key); scroller.scrollTo({ top: 0, behavior: 'smooth' }); });
+        scrollBtn.addEventListener('click', (e) => { e.stopPropagation(); if (typeof this._cnUnpin === 'function') this._cnUnpin(col.key); if (typeof this._threadToLatest === 'function') this._threadToLatest(col.listEl); scroller.scrollTo({ top: 0, behavior: 'smooth' }); });
         const fabRow = document.createElement('div');
         fabRow.className = 'cn-fabs cn-fabs-col';
         fabRow.appendChild(scrollBtn);
@@ -885,7 +892,9 @@ Object.assign(NYM.prototype, {
             const wasBottom = col._atBottom;
             col._atBottom = distanceFromBottom < 120 && !this._readerAwayOn(sc);
             if (col._atBottom && !wasBottom) this._cvMarkColumnRead(col.key);
-            if (col.scrollBtn) col.scrollBtn.classList.toggle('visible', window.NymChatNav.bottomShown(distanceFromBottom, col.scrollBtn.classList.contains('visible')));
+            if (typeof this._threadOnScroll === 'function') this._threadOnScroll(col.listEl);
+            const threadAway = typeof this._threadWinDetached === 'function' && this._threadWinDetached(col.listEl);
+            if (col.scrollBtn) col.scrollBtn.classList.toggle('visible', threadAway || window.NymChatNav.bottomShown(distanceFromBottom, col.scrollBtn.classList.contains('visible')));
             const distanceFromTop = (sc.scrollHeight - sc.clientHeight) - distanceFromBottom;
             if (distanceFromTop <= 5 && !col._loadingOlder) {
                 const isPM = col.type !== 'channel';

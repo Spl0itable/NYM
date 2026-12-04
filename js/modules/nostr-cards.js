@@ -269,8 +269,8 @@
                 ? event.tags.find(t => Array.isArray(t) && t[0] === 'n')
                 : null;
             const rawNym = nymTag && typeof nymTag[1] === 'string'
-                ? (typeof this.stripPubkeySuffix === 'function'
-                    ? this.stripPubkeySuffix(nymTag[1]) : nymTag[1])
+                ? (typeof this.receivedNym === 'function'
+                    ? this.receivedNym(nymTag[1], event.pubkey) : nymTag[1])
                 : '';
             const author = typeof this.resolveDisplayNym === 'function'
                 ? this.resolveDisplayNym(event.pubkey, rawNym)
@@ -541,6 +541,7 @@
 
         jumpToNostrRef(id, left) {
             if (!id) return;
+            if (!left && this.activeThread && typeof this._threadRevealReply === 'function') this._threadRevealReply(id);
             if (!left && this.activeThread && typeof this._usLeaveThread === 'function') {
                 const row = this.findMessageElementAnywhere(id);
                 if (!(row && row.closest && row.closest('.thread-view-active'))) {
@@ -567,6 +568,7 @@
         },
 
         _scrollToLoadedMessage(id) {
+            if (typeof this._threadRevealReply === 'function') this._threadRevealReply(id);
             const el = (typeof this.findMessageElementAnywhere === 'function')
                 ? this.findMessageElementAnywhere(id) : null;
             if (!el || !el.isConnected) return false;

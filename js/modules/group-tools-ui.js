@@ -337,6 +337,11 @@
             return this._gtPending;
         },
 
+        _gtPendingJoinFrom(groupId, pubkey) {
+            const p = this._gtPendingJoins()[groupId];
+            return T().pendingJoinSkipsGate(p ? { inviter: p.a, deciders: Array.isArray(p.deciders) ? p.deciders : [] } : null, pubkey);
+        },
+
         _gtSavePendingJoins() {
             save(PENDING_JOINS_KEY + (this.pubkey || ''), this._gtPendingJoins());
         },
@@ -367,7 +372,7 @@
             if (msgType === TY.joinResolved) {
                 if (isOwn) return true;
                 const group = this.groupConversations.get(groupId);
-                const joiner = tagv('joiner');
+                const joiner = T().guardPk(tagv('joiner'));
                 if (!group || !joiner) return true;
                 if (!T().mayApproveJoins(this._gtRole(groupId, senderPubkey))) return true;
                 group.joinRequests = T().removeJoinRequest(group.joinRequests || [], joiner);
@@ -379,17 +384,7 @@
                 if (isOwn) return true;
                 const pend = this._gtPendingJoins();
                 const p = pend[groupId];
-                const fullReason = msgType === TY.joinDeclined && tagv('reason') === 'full';
-                if (!p) {
-                    if (fullReason) {
-                        const group = this.groupConversations.get(groupId);
-                        if (group && group.members.includes(this.pubkey) && senderPubkey !== this.pubkey
-                            && (senderPubkey === group.joinedVia || this._isGroupOwner(groupId, senderPubkey) || this._isGroupAdmin(groupId, senderPubkey))) {
-                            this._gcLeaveFull(groupId, typeof this._groupLabel === 'function' ? this._groupLabel(group) : group.name);
-                        }
-                    }
-                    return true;
-                }
+                if (!p) return true;
                 if (msgType === TY.joinWaiting) {
                     if (senderPubkey !== p.a) return true;
                     p.deciders = (rumor.tags || []).filter((t) => Array.isArray(t) && t[0] === 'decider' && /^[0-9a-f]{64}$/.test(t[1] || '')).map((t) => t[1]).slice(0, 20);
@@ -401,12 +396,12 @@
                     }
                     return true;
                 }
-                const allowed = [p.a].concat(p.deciders || []);
-                if (!allowed.includes(senderPubkey)) return true;
+                const verdict = T().joinDeclinedVerdict({ inviter: p.a, deciders: Array.isArray(p.deciders) ? p.deciders : [] }, senderPubkey, tagv('reason'));
+                if (verdict === 'ignore') return true;
                 delete pend[groupId];
                 this._gtSavePendingJoins();
                 if (this._pendingInviteJoins) this._pendingInviteJoins.delete(groupId);
-                if (fullReason) {
+                if (verdict === 'full') {
                     this._gtNotice(this._gx("{group} is full, so you couldn't join.", { group: this._gtPendingName(p) }));
                     return true;
                 }

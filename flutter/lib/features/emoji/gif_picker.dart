@@ -170,6 +170,7 @@ class _GifPickerState extends ConsumerState<GifPicker>
     with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
+  final _headerKey = GlobalKey();
   Timer? _debounce;
 
   List<GifItem> _favorites = const [];
@@ -382,6 +383,7 @@ class _GifPickerState extends ConsumerState<GifPicker>
       ),
     );
     return Container(
+      key: _headerKey,
       padding: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: c.glassBorder)),
@@ -414,18 +416,17 @@ class _GifPickerState extends ConsumerState<GifPicker>
       return _centered(c, msg, isError: true);
     }
 
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showFavs) ...[
-            _sectionLabel(c, tr('Favorites')),
-            _grid(_favorites),
-            if (_gifs.isNotEmpty) _sectionLabel(c, tr('Trending')),
-          ],
-          _grid(_gifs),
+    return CustomScrollView(
+      shrinkWrap: true,
+      slivers: [
+        if (showFavs) ...[
+          SliverToBoxAdapter(child: _sectionLabel(c, tr('Favorites'))),
+          _grid(_favorites),
+          if (_gifs.isNotEmpty)
+            SliverToBoxAdapter(child: _sectionLabel(c, tr('Trending'))),
         ],
-      ),
+        _grid(_gifs),
+      ],
     );
   }
 
@@ -445,16 +446,17 @@ class _GifPickerState extends ConsumerState<GifPicker>
   }
 
   Widget _grid(List<GifItem> gifs) {
-    if (gifs.isEmpty) return const SizedBox.shrink();
-    return GridView.count(
-      crossAxisCount: 2,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      // Explicit zero padding, or GridView absorbs the status-bar inset as a phantom band.
-      padding: EdgeInsets.zero,
-      mainAxisSpacing: 8,
-      crossAxisSpacing: 8,
-      children: [for (final g in gifs) _gifTile(g)],
+    if (gifs.isEmpty) return const SliverToBoxAdapter(child: SizedBox.shrink());
+    return SliverGrid(
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+      ),
+      delegate: SliverChildBuilderDelegate(
+        (context, i) => _gifTile(gifs[i]),
+        childCount: gifs.length,
+      ),
     );
   }
 

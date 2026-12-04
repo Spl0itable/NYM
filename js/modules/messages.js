@@ -1237,6 +1237,25 @@ Object.assign(NYM.prototype, {
         });
     },
 
+    _bitchatActionFor(message) {
+        const A = window.NymBitchatActions;
+        const content = message && message.content;
+        if (!A || typeof content !== 'string' || content.trimStart().charCodeAt(0) !== 42) return null;
+        let sender = null;
+        if (message.isOwn) sender = this.nym;
+        else if (message.isPM) {
+            const u = this.users && this.users.get(message.pubkey);
+            const convo = this.pmConversations && this.pmConversations.get(message.conversationPubkey || message.pubkey);
+            const known = (u && u.nym) || (convo && convo.nym) || null;
+            sender = known && !(typeof this._isPlaceholderNym === 'function' && this._isPlaceholderNym(known)) ? this.parseNymFromDisplay(known) : null;
+        } else sender = message.author;
+        const parsed = A.parse(content, { sender, isPM: !!message.isPM });
+        if (!parsed) return null;
+        const me = typeof this._wireNym === 'function' ? this._wireNym(this.pubkey, this.nym) : A.stripSuffix(this.nym);
+        parsed.mentioned = !message.isOwn && A.mentions(parsed.target, { me, suffix: this.pubkey ? this.pubkey.slice(-4) : '', isPM: !!message.isPM });
+        return parsed;
+    },
+
     isMentioned(content) {
         const NP = window.NymNickParse;
         if (!content || !this.nym || !NP) return false;
@@ -1638,8 +1657,9 @@ Object.assign(NYM.prototype, {
 
         const isMentioned = !message.isOwn && this.isMentioned(message.content);
 
-        if (message.content.startsWith('/me ')) {
-            const actionMentioned = message.isPM
+        const bitchatAction = message.content.startsWith('/me ') ? null : this._bitchatActionFor(message);
+        if (message.content.startsWith('/me ') || bitchatAction) {
+            const actionMentioned = bitchatAction ? bitchatAction.mentioned : message.isPM
                 ? (typeof this._gtGroupRowMentioned === 'function' && this._gtGroupRowMentioned(message))
                 : isMentioned;
             messageEl.className = actionMentioned ? 'system-message me-message mentioned' : 'system-message me-message';
@@ -1660,7 +1680,7 @@ Object.assign(NYM.prototype, {
             const actionContent = message.content.substring(4);
 
             // Mentions get avatar + flair from the formatter's ctx.mentionInfo pass.
-            const formattedAction = this.formatMessage(actionContent);
+            const formattedAction = bitchatAction ? this.escapeHtml(bitchatAction.text) : this.formatMessage(actionContent);
 
             messageEl.innerHTML = `* ${authorWithFlair} ${formattedAction} *`;
         } else {
@@ -2709,7 +2729,8 @@ Object.assign(NYM.prototype, {
     },
 
     _channelReceiptOk(message) {
-        return !!message && !message._spamGated && !this.isContentHidden(message);
+        return !!message && !message._spamGated && !this.isContentHidden(message) &&
+            !(typeof this._threadReplyHidden === 'function' && this._threadReplyHidden(message));
     },
 
     _getMessagesScroller() {
@@ -4457,7 +4478,8 @@ Object.assign(NYM.prototype, {
         // Search the thread first, since the flat view collapses thread replies away.
         const inThread = blockquoteEl.closest('.thread-view-active') && this.activeThread;
         if (inThread) {
-            if (this._jumpToQuotedMessage(desc, target, { domOnly: true })) return;
+            const pool = typeof this._threadJumpPool === 'function' ? this._threadJumpPool(blockquoteEl) : null;
+            if (this._jumpToQuotedMessage(desc, target, { domOnly: true, pool })) return;
             if (typeof this.closeThreadView === 'function') {
                 if (typeof this._usLeaveThread === 'function') this._usLeaveThread();
                 else this.closeThreadView();
@@ -4516,7 +4538,31 @@ Object.assign(NYM.prototype, {
             return bestScore > 0 ? bestEl : null;
         };
 
-        let best = findInDom();
+        const pickIndex = (store) => {
+            let targetIdx = -1;
+            let bestScore = -1;
+            for (let i = 0; i < store.length; i++) {
+                const m = store[i];
+                if (!m) continue;
+                const mKey = (m.isPM && m.nymMessageId) ? m.nymMessageId : m.id;
+                if (hostKey && mKey === hostKey) continue;
+                if (!matchesAuthor(m.author, m.pubkey)) continue;
+                const raw = (m.content || '').replace(/\s+/g, ' ').trim();
+                if (!raw) continue;
+                const replyOnly = stripQuoteLines(m.content || '');
+                const score = scoreHaystack(replyOnly || raw);
+                if (score > bestScore) { bestScore = score; targetIdx = i; }
+            }
+            return bestScore > 0 ? targetIdx : -1;
+        };
+
+        let best = null;
+        if (Array.isArray(opts.pool) && typeof this._threadRevealReply === 'function') {
+            const hit = opts.pool[pickIndex(opts.pool)];
+            const id = hit ? this._threadRowKey(hit) : null;
+            if (id && this._threadRevealReply(id)) best = container.querySelector(this._threadSel(id));
+        }
+        if (!best) best = findInDom();
 
         if (!best && !opts.domOnly) {
             const isPM = container.dataset.virtualScrollIsPM === 'true';
@@ -4524,22 +4570,8 @@ Object.assign(NYM.prototype, {
             if (storageKey) {
                 const store = isPM ? this.getFilteredPMMessages(storageKey) : this.getFilteredMessages(storageKey);
                 const startMap = isPM ? this.pmRenderedStart : this.channelRenderedStart;
-                const renderedStart = startMap.get(storageKey) || 0;
-                let targetIdx = -1;
-                let bestScore = -1;
                 // Search the whole store, since rows scrolled far up are trimmed from the DOM.
-                for (let i = 0; i < store.length; i++) {
-                    const m = store[i];
-                    if (!m) continue;
-                    const mKey = (m.isPM && m.nymMessageId) ? m.nymMessageId : m.id;
-                    if (hostKey && mKey === hostKey) continue;
-                    if (!matchesAuthor(m.author, m.pubkey)) continue;
-                    const raw = (m.content || '').replace(/\s+/g, ' ').trim();
-                    if (!raw) continue;
-                    const replyOnly = stripQuoteLines(m.content || '');
-                    const score = scoreHaystack(replyOnly || raw);
-                    if (score > bestScore) { bestScore = score; targetIdx = i; }
-                }
+                const targetIdx = pickIndex(store);
                 if (targetIdx >= 0) {
                     const targetMsg = store[targetIdx];
                     if (!isPM && container.id === 'messagesContainer') this._chWinJumpTo(storageKey, targetMsg.id);

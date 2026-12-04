@@ -25,13 +25,19 @@
         var gap = 4;
         var edge = 8;
         var r = btn.getBoundingClientRect();
+        var top = r.bottom + gap;
+        menu.style.setProperty('--hm-top', Math.round(top) + 'px');
         var w = menu.offsetWidth;
         var h = menu.offsetHeight;
+        var full = h + menu.scrollHeight - menu.clientHeight;
         var vw = document.documentElement.clientWidth || window.innerWidth;
         var vh = document.documentElement.clientHeight || window.innerHeight;
         var left = Math.min(Math.max(edge, r.right - w), Math.max(edge, vw - w - edge));
-        var top = r.bottom + gap;
-        if (top + h > vh - edge && r.top - gap - h >= edge) top = r.top - gap - h;
+        if (full > h && r.top - gap - full >= edge) {
+            top = r.top - gap - full;
+            h = full;
+            menu.style.setProperty('--hm-top', Math.round(top) + 'px');
+        }
         top = Math.max(edge, Math.min(top, vh - h - edge));
         menu.style.left = Math.round(left) + 'px';
         menu.style.top = Math.round(top) + 'px';
@@ -66,6 +72,7 @@
         if (headerMoreSheet(menu)) return;
         menu.classList.remove('nm-hidden');
         placeHeaderMore();
+        menu.scrollTop = 0;
         if (btn) btn.setAttribute('aria-expanded', 'true');
         var first = menu.querySelector('[role="menuitem"]');
         if (first) { try { first.focus(); } catch (_) { } }
@@ -105,12 +112,16 @@
             e.preventDefault();
             var i = items.indexOf(document.activeElement);
             var next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
-            items[next].focus();
+            try { items[next].focus({ preventScroll: true }); } catch (_) { items[next].focus(); }
+            try { items[next].scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (_) { }
         }
     }, true);
 
     window.addEventListener('resize', placeHeaderMore);
-    document.addEventListener('scroll', placeHeaderMore, true);
+    document.addEventListener('scroll', function (e) {
+        if (e.target === moreMenu()) return;
+        placeHeaderMore();
+    }, true);
 
 
     var LM = function () { return window.NymLayoutModel; };
@@ -1418,13 +1429,6 @@
         return out;
     }
 
-    function subBox(cls, kids) {
-        var s = document.createElement('span');
-        s.className = cls;
-        kids.forEach(function (k) { s.appendChild(k); });
-        return s;
-    }
-
     function renderHeader() {
         var n = window.nym;
         var src = document.getElementById('currentChannel');
@@ -1439,7 +1443,6 @@
         var enc = uiT(n, 'end-to-end encrypted');
         var subText = '';
         var dot = false;
-        var split = false;
         av.className = 'uh-avatar';
         av.replaceChildren();
         title.replaceChildren();
@@ -1473,16 +1476,20 @@
             av.innerHTML = n._channelGlyphSvg(true, 18);
             title.textContent = '#' + geoKey(n);
             var place = textOf(src.querySelector('.channel-location'));
-            subText = joinSub([textOf(meta), userPart(place)]);
-            split = subText.length > 1;
+            if (place) {
+                var pl = document.createElement('span');
+                pl.className = 'uh-place';
+                pl.appendChild(document.createTextNode(' · '));
+                pl.appendChild(subNodes(userPart(place))[0]);
+                title.appendChild(pl);
+            }
+            subText = textOf(meta);
         } else {
             av.innerHTML = n._channelGlyphSvg(false, 18);
             title.textContent = textOf(src.querySelector('.channel-title-line')) || ('#' + (n.currentChannel || ''));
             subText = textOf(meta);
         }
         var nodes = subNodes(subText);
-        if (split) nodes = [subBox('uh-sub-lead', nodes.slice(0, 1)), subBox('uh-sub-rest', nodes.slice(1))];
-        sub.classList.toggle('uh-sub-split', split);
         if (dot) {
             var d = document.createElement('span');
             d.className = 'uh-dot';
@@ -1642,16 +1649,39 @@
         overflowTimer = setTimeout(function () { overflowTimer = 0; try { applyActionOverflow(); } catch (_) { } }, 0);
     }
 
-    function channelOptions(n, kind) {
-        if ((kind !== 'channel' && kind !== 'geohash') || typeof n._buildSidebarMenuItems !== 'function') return [];
-        if (n.settings && n.settings.groupChatPMOnlyMode) return [];
-        var ch = n.currentChannel || '';
-        var gh = n.currentGeohash || '';
-        if (!ch && !gh) return [];
+    function optionsRow(n, kind) {
         var row = document.createElement('div');
-        row.className = 'channel-item list-item';
-        row.dataset.channel = ch;
-        row.dataset.geohash = gh;
+        if (kind === 'channel' || kind === 'geohash') {
+            if (n.settings && n.settings.groupChatPMOnlyMode) return null;
+            var ch = n.currentChannel || '';
+            var gh = n.currentGeohash || '';
+            if (!ch && !gh) return null;
+            row.className = 'channel-item list-item';
+            row.dataset.channel = ch;
+            row.dataset.geohash = gh;
+            return row;
+        }
+        if (kind === 'group') {
+            var gid = n.currentGroup;
+            if (!gid || !n.groupConversations || !n.groupConversations.has(gid)) return null;
+            row.className = 'pm-item group-item list-item';
+            row.dataset.groupId = gid;
+            return row;
+        }
+        if (kind === 'pm' || kind === 'bot') {
+            var pk = n.currentPM;
+            if (!pk || !n.pmConversations || !n.pmConversations.has(pk)) return null;
+            row.className = 'pm-item list-item';
+            row.dataset.pubkey = pk;
+            return row;
+        }
+        return null;
+    }
+
+    function channelOptions(n, kind) {
+        if (typeof n._buildSidebarMenuItems !== 'function') return [];
+        var row = optionsRow(n, kind);
+        if (!row) return [];
         var list = [];
         try { list = n._buildSidebarMenuItems(row) || []; } catch (_) { list = []; }
         return list.filter(function (it) { return it && typeof it.action === 'function'; });

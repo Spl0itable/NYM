@@ -115,8 +115,8 @@ Object.assign(NYM.prototype, {
         return out.map((bare) => ({ bare, storageKey: byKey.get(bare) || '#' + bare }));
     },
 
-    _psVisible(m, list, threadsOn, gates) {
-        return !!m && this._channelMsgVisible(m, list, threadsOn, gates);
+    _psVisible(m, list, gates) {
+        return !!m && this._channelMsgVisible(m, list, false, gates);
     },
 
     _psCompute(nowSec) {
@@ -132,7 +132,6 @@ Object.assign(NYM.prototype, {
             stores.set(k.storageKey, list);
             lists.push({ key: k.storageKey, msgs: list });
         }
-        const threadsOn = typeof this.threadsEnabled === 'function' && this.threadsEnabled();
         const gates = typeof this._clientGatesActive === 'function' && this._clientGatesActive();
         const hold = this._psHold || null;
         const out = P.page(lists, {
@@ -143,7 +142,7 @@ Object.assign(NYM.prototype, {
             at: (m) => this._orderAt(m),
             ms: (m) => { const v = this._orderMs(m); return Number.isFinite(v) ? v : 0; },
             id: (m) => String(m.id || ''),
-            visible: (m, key) => this._psVisible(m, stores.get(key) || [], threadsOn, gates),
+            visible: (m, key) => this._psVisible(m, stores.get(key) || [], gates),
         });
         out.tags = tags;
         return out;

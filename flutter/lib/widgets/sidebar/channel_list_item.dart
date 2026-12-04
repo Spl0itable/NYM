@@ -18,6 +18,7 @@ import 'sidebar_chrome.dart';
 import 'sidebar_row_gestures.dart';
 import 'sidebar_row_menu_button.dart';
 import 'unread_pill.dart';
+import '../common/lead_line.dart';
 import '../common/nym_tooltip.dart';
 
 /// Gray tint for a favorited channel row that is not active.
@@ -95,11 +96,21 @@ class ChannelListItem extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        nameText,
+        if (entry.isGeohash)
+          LeadLine(
+            lead: nameText,
+            tail: _ChannelLocationLine(
+              geohash: entry.geohashKey,
+              textSize: textSize,
+              inline: true,
+            ),
+          )
+        else
+          nameText,
         if (preview.text.isNotEmpty)
           rowPreviewLine(context, preview.text, 'channel', preview.dim,
               preview.sender, preview.bodyAt)
-        else
+        else if (!entry.isGeohash)
           _ChannelLocationLine(
             geohash: entry.geohashKey,
             textSize: textSize,
@@ -247,11 +258,13 @@ class SidebarChannelTile extends StatelessWidget {
 
 /// Location line under a channel name: decoded coordinates at once, upgraded in place when the lookup lands.
 class _ChannelLocationLine extends ConsumerStatefulWidget {
-  const _ChannelLocationLine({required this.geohash, required this.textSize});
+  const _ChannelLocationLine(
+      {required this.geohash, required this.textSize, this.inline = false});
 
   /// Empty for a named (non-geohash) channel.
   final String geohash;
   final double textSize;
+  final bool inline;
 
   @override
   ConsumerState<_ChannelLocationLine> createState() =>
@@ -397,6 +410,16 @@ class _ChannelLocationLineState extends ConsumerState<_ChannelLocationLine>
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: style,
+      );
+    }
+    if (widget.inline) {
+      return LeadLine(
+        lead: Text(' · ',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.clip,
+            style: style),
+        tail: line,
       );
     }
     return Padding(padding: const EdgeInsets.only(top: 1), child: line);

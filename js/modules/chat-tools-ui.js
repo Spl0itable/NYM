@@ -595,6 +595,8 @@
         meshPmPeerId(pubkey) {
             const mesh = this._mesh;
             if (!mesh || !mesh.running || !pubkey) return null;
+            const only = /^mesh:([0-9a-f]{16})$/.exec(String(pubkey));
+            if (only) return only[1];
             const list = Array.isArray(mesh.peerList) ? mesh.peerList : [];
             const peer = list.find((p) => p && p.nostrPubkey === pubkey);
             return peer ? peer.peerID : null;
@@ -759,10 +761,7 @@
                 surface: this._ctSurfaceForKey(found.key), pubkey: m.pubkey, self: this.pubkey, system: !m.pubkey,
             });
             if (!ok) return false;
-            if (/^mesh:/.test(m.pubkey)) {
-                this._ctNotice(this._ct("This person is only on the Bluetooth mesh without a linked Nostr identity, and this app can't start a private chat with them. Use the Nymchat mobile app to reply privately over the mesh."));
-                return false;
-            }
+            if (/^mesh:/.test(m.pubkey) && !/^mesh:[0-9a-f]{16}$/.test(m.pubkey)) return false;
             const nym = this._ctDisplayNym(m.pubkey, m.author);
             if (typeof this.openUserPM === 'function') this.openUserPM(nym, m.pubkey);
             if (typeof this.setQuoteReply === 'function') this.setQuoteReply(nym, typeof this._shownContent === 'function' ? this._shownContent(m) : (m.content || ''), m.nymMessageId || m.id || '', m.pubkey || '');
@@ -813,6 +812,7 @@
             this.pmMessages.set(conversationKey, list);
             if (typeof this.persistPMMessages === 'function') this.persistPMMessages(conversationKey);
             if (typeof this.displayMessage === 'function') this.displayMessage(msg);
+            if (typeof this._meshMaybeSendRoute === 'function') this._meshMaybeSendRoute(peerID).catch(() => { });
             return true;
         },
 

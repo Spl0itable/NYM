@@ -156,6 +156,14 @@ Object.assign(NYM.prototype, {
         } catch (_) { return []; }
     },
 
+    _closedPMsForSync() {
+        const keep = (pk) => !/^mesh:/.test(String(pk || ''));
+        return {
+            closedPMs: Array.from(this.closedPMs || []).filter(keep),
+            closedPMTimes: this.closedPMTimes ? Object.fromEntries([...this.closedPMTimes].filter(([pk]) => keep(pk))) : {},
+        };
+    },
+
     _buildSettingsPayload() {
         return this._withSetStamps(this._withPrefStamps({
             v: 2,
@@ -233,9 +241,8 @@ Object.assign(NYM.prototype, {
             ...(typeof this.eventToastSettingsForSync === 'function' && this.eventToastSettingsForSync()
                 ? { eventToasts: this.eventToastSettingsForSync() }
                 : {}),
-            closedPMs: Array.from(this.closedPMs || []),
+            ...this._closedPMsForSync(),
             leftGroups: Array.from(this.leftGroups || []),
-            closedPMTimes: this.closedPMTimes ? Object.fromEntries(this.closedPMTimes) : {},
             leftGroupTimes: this.leftGroupTimes ? Object.fromEntries(this.leftGroupTimes) : {},
             leftGroupRoles: typeof this._giLeftRolesForSync === 'function' ? this._giLeftRolesForSync() : {},
             acceptPMs: this.settings.acceptPMs || 'enabled',
@@ -1091,22 +1098,25 @@ Object.assign(NYM.prototype, {
                     const base = this._groupSyncDTag('nymchat-groups', groupId);
                     const members = Array.isArray(g.members) ? g.members : [];
                     const at = g.memberAt || {};
+                    const claims = g.memberClaimAt || {};
                     const inv = g.invited || {};
-                    const head = { ...g, members: [], memberAt: {} };
+                    const head = { ...g, members: [], memberAt: {}, memberClaimAt: {} };
                     delete head.invited;
                     const perShard = Math.max(1,
-                        Math.floor((BUDGET - entryBytes(head)) / 150));
+                        Math.floor((BUDGET - entryBytes(head)) / (Object.keys(claims).length ? 230 : 150)));
                     let shard = 0;
                     for (let i = 0; i < members.length; i += perShard) {
                         const chunk = members.slice(i, i + perShard);
                         const chunkAt = {};
                         for (const pk of chunk) if (at[pk] !== undefined) chunkAt[pk] = at[pk];
+                        const chunkClaims = {};
+                        for (const pk of chunk) if (claims[pk] !== undefined) chunkClaims[pk] = claims[pk];
                         const chunkInv = {};
                         for (const pk of chunk) if (inv[pk] !== undefined) chunkInv[pk] = inv[pk];
                         const invPart = Object.keys(chunkInv).length ? { invited: chunkInv } : {};
                         const payload = shard === 0
-                            ? { ...head, members: chunk, memberAt: chunkAt, ...invPart }
-                            : { members: chunk, memberAt: chunkAt, ...invPart };
+                            ? { ...head, members: chunk, memberAt: chunkAt, memberClaimAt: chunkClaims, ...invPart }
+                            : { members: chunk, memberAt: chunkAt, memberClaimAt: chunkClaims, ...invPart };
                         await this._publishCategoryWrap(
                             { groupConversations: { [groupId]: payload } },
                             `${base}-${shard}`, now, [trimGroupModLogs]);

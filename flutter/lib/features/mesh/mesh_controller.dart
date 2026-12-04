@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/crypto/schnorr.dart' show signId;
+import '../../core/utils/nym_utils.dart' show stripPubkeySuffix;
 import '../../services/mesh/mesh_avatar_registry.dart';
 import '../../services/mesh/mesh_events.dart';
 import '../../services/mesh/mesh_peer.dart';
@@ -135,6 +136,7 @@ class MeshController extends StateNotifier<MeshUiState> {
     this._signSchnorr,
     this._avatarUrlOf,
     this._bannerUrlOf,
+    this._routeSigner,
   })  : super(const MeshUiState());
 
   final Ref _ref;
@@ -143,6 +145,7 @@ class MeshController extends StateNotifier<MeshUiState> {
   final String? Function(String messageHex)? _signSchnorr;
   final String? Function(String pubkey)? _avatarUrlOf;
   final String? Function(String pubkey)? _bannerUrlOf;
+  final RouteSigner? Function()? _routeSigner;
 
   Uint8List? _nostrLink;
 
@@ -223,6 +226,7 @@ class MeshController extends StateNotifier<MeshUiState> {
         ref: _ref,
         service: service,
         selfNym: _nickname,
+        routeSigner: _routeSigner,
       );
       _bridge = bridge;
 
@@ -492,6 +496,16 @@ class MeshController extends StateNotifier<MeshUiState> {
   Future<void> shutdown() async => _teardown();
 }
 
+String meshSelfNickname(String selfNym) {
+  final wire = stripPubkeySuffix(selfNym);
+  return wire.isNotEmpty ? wire : 'nym';
+}
+
+String meshAnnounceNickname(GhostState ghost, String selfNym) {
+  if (ghost.enabled && ghost.current != null) return ghost.current!.nickname;
+  return meshSelfNickname(selfNym);
+}
+
 /// Whether the mesh overlay is showing inside the home shell.
 final meshScreenOpenProvider = StateProvider<bool>((ref) => false);
 
@@ -499,12 +513,8 @@ final meshControllerProvider =
     StateNotifierProvider<MeshController, MeshUiState>((ref) {
   final controller = MeshController(
     ref: ref,
-    nickname: () {
-      final ghost = ref.read(ghostModeProvider);
-      if (ghost.enabled && ghost.current != null) return ghost.current!.nickname;
-      final nym = ref.read(appStateProvider).selfNym;
-      return nym.isNotEmpty ? nym : 'nym';
-    },
+    nickname: () => meshAnnounceNickname(
+        ref.read(ghostModeProvider), ref.read(appStateProvider).selfNym),
     // Ghost Mode advertises a real but ephemeral nostrLink, not the user's npub.
     nostrPubkey: () {
       final ghost = ref.read(ghostModeProvider);
@@ -517,6 +527,13 @@ final meshControllerProvider =
           ? ghost.current!.privkey
           : ref.read(nostrControllerProvider).identity?.privkey;
       return priv == null ? null : signId(messageHex, priv);
+    },
+    routeSigner: () {
+      if (ref.read(ghostModeProvider).enabled) return null;
+      final id = ref.read(nostrControllerProvider).identity;
+      final priv = id?.privkey;
+      if (id == null || id.loginMethod != 'nsec' || priv == null) return null;
+      return (pubkey: id.pubkey, sign: (String d) => signId(d, priv));
     },
     avatarUrlOf: (pubkey) =>
         ref.read(appStateProvider).users[pubkey]?.profile?.picture,

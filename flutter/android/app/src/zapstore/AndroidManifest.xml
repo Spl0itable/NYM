@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <service
+            android:name=".fcm.NymRingMessagingService"
+            tools:node="remove" />
+        <meta-data
+            android:name="com.nym.bar.PLAY_INTEGRITY_PROJECT_NUMBER"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.gms.metadata.ModuleDependencies"
+            tools:node="remove" />
+    </application>
+</manifest>

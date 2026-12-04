@@ -2359,6 +2359,7 @@ function scrollToBottom() {
 
     const container = document.getElementById('messagesContainer');
     if (nym.activeThread && typeof nym._threadViewOccupies === 'function' && nym._threadViewOccupies(container)) {
+        if (typeof nym._threadToLatest === 'function') nym._threadToLatest(container);
         scroller.scrollTop = 0;
         nym._scheduleScrollToBottom(true);
         return;
@@ -3110,8 +3111,46 @@ function submitPoll() {
     closeModal('pollModal');
 }
 
-function editNick() {
-    const baseNym = nym.parseNymFromDisplay(nym.nym);
+const NICK_EDIT_PARTS = ['nickEditPubkeyGroup', 'nickEditNickGroup', 'nickEditAvatarGroup', 'nickEditBannerGroup',
+    'nickEditBioGroup', 'nickEditLightningGroup', 'revealPrivkeyGroup', 'keyBackupGroup'];
+let nickEditHostWatch = false;
+
+function hostNickEditForm(where) {
+    const parts = NICK_EDIT_PARTS.map((id) => document.getElementById(id));
+    if (parts.some((p) => !p)) return false;
+    const [pub, nick, avatar, banner, bio, ln, keys, backup] = parts;
+    if (where === 'settings') {
+        const body = document.getElementById('profileKeysBody');
+        const actions = document.getElementById('profileKeysActions');
+        const transfer = document.getElementById('settingsTransferPubkeyInput');
+        const anchor = transfer && transfer.closest('.form-group');
+        if (!body || !actions || !anchor) return false;
+        [nick, avatar, banner, bio, ln].forEach((p) => body.insertBefore(p, actions));
+        body.appendChild(pub);
+        body.appendChild(keys);
+        anchor.parentNode.insertBefore(backup, anchor);
+        const modal = document.getElementById('nickEditModal');
+        if (!nickEditHostWatch && modal && typeof MutationObserver === 'function') {
+            nickEditHostWatch = true;
+            new MutationObserver(() => {
+                const settings = document.getElementById('settingsModal');
+                if (!modal.classList.contains('active') && settings && settings.classList.contains('active')
+                    && !document.getElementById('profileKeysBody').contains(nick)) {
+                    hostNickEditForm('settings');
+                    fillNickEditForm();
+                }
+            }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+        }
+        return true;
+    }
+    const modalBody = document.querySelector('#nickEditModal .modal-body');
+    if (!modalBody) return false;
+    parts.forEach((p) => { p.style.display = ''; modalBody.appendChild(p); });
+    return true;
+}
+
+function fillNickEditForm() {
+    const baseNym = window.NymSuffix.normalize(nym.nym, { pubkey: nym.pubkey });
     document.getElementById('newNickInput').value = baseNym;
     updateFieldCharCount(document.getElementById('newNickInput'));
     const suffix = nym.getPubkeySuffix(nym.pubkey);
@@ -3197,11 +3236,28 @@ function editNick() {
     const keySlideout = document.getElementById('privkeySlideout');
     if (keySlideout) keySlideout.classList.toggle('nm-signer-only', signerOnly);
     fillPrivkeySlideout();
+}
+
+function editNick() {
+    hostNickEditForm('modal');
+    fillNickEditForm();
 
     if (window.NymKeyBackup) window.NymKeyBackup.refresh();
     if (window.NymPasskeyBackup) window.NymPasskeyBackup.refresh();
 
     document.getElementById('nickEditModal').classList.add('active');
+}
+
+async function saveProfileKeys() {
+    const btn = document.getElementById('profileKeysSaveBtn');
+    if (btn) btn.disabled = true;
+    try {
+        await changeNick();
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+    const body = document.getElementById('profileKeysBody');
+    if (body && body.contains(document.getElementById('newNickInput'))) fillNickEditForm();
 }
 
 function updateBioCharCount() {
@@ -3223,8 +3279,9 @@ function updateFieldCharCount(input) {
     if (!input) return;
     const counter = document.getElementById(input.dataset.charCount);
     if (!counter) return;
-    const max = parseInt(input.getAttribute('maxlength') || '0', 10);
-    const len = input.value.length;
+    const nymField = typeof input.hasAttribute === 'function' && input.hasAttribute('data-nym-input') && window.NymSuffix;
+    const max = nymField ? window.NymSuffix.MAX : parseInt(input.getAttribute('maxlength') || '0', 10);
+    const len = nymField ? window.NymSuffix.count(input.value) : input.value.length;
     counter.textContent = max ? `${len}/${max}` : String(len);
     counter.classList.remove('warning', 'limit');
     if (max) {
@@ -3234,10 +3291,8 @@ function updateFieldCharCount(input) {
 }
 
 async function changeNick() {
-    const newNick = window.NymSuffix.capBase(document.getElementById('newNickInput').value).trim();
-    // The suffix is derived from the pubkey, so strip any typed one.
-    const baseNick = nym.parseNymFromDisplay(newNick);
-    const currentBase = nym.parseNymFromDisplay(nym.nym);
+    const baseNick = window.NymSuffix.normalize(document.getElementById('newNickInput').value, { pubkey: nym.pubkey });
+    const currentBase = window.NymSuffix.normalize(nym.nym, { pubkey: nym.pubkey });
 
     const nickAlsoChanging = baseNick && baseNick !== currentBase;
     let profileDirty = false;
@@ -3889,6 +3944,7 @@ function verifyDevNsec() {
 
 async function showSettings() {
     nym.updateRelayStatus();
+    if (nym.pubkey && hostNickEditForm('settings')) fillNickEditForm();
     if (window.NymKeyBackup) window.NymKeyBackup.refresh();
     if (window.NymPasskeyBackup) window.NymPasskeyBackup.refresh();
     const settingsSearchInput = document.getElementById('settingsSearchInput');
@@ -4740,7 +4796,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1091;
+const NYMCHAT_BUILD = 1122;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -5059,7 +5115,7 @@ async function checkSavedConnection() {
             nym.nym = 'nym'; // fallback until kind 0 profile is fetched
             try {
                 const cached = JSON.parse(localStorage.getItem('nym_nostr_login_profile') || '{}');
-                if (cached.name) nym.nym = cached.name;
+                if (cached.name) nym.nym = nym._kind0Nym(cached.name, pubkey);
                 if (cached.name && nym.nym && cached.name !== nym.nym) {
                     localStorage.setItem('nym_nostr_login_profile', JSON.stringify(Object.assign({}, cached, { name: nym.nym })));
                 }
@@ -5109,7 +5165,7 @@ async function checkSavedConnection() {
             const wasRotating = takeLegacyKeypairMode();
 
             const storedNick = localStorage.getItem('nym_auto_ephemeral_nick');
-            const savedNick = storedNick ? window.NymSuffix.cap(storedNick) : storedNick;
+            const savedNick = storedNick ? window.NymSuffix.normalizeLabel(storedNick) : storedNick;
             if (savedNick && nym.isReservedNick(savedNick)) {
                 const savedNsec = nymSecretGet('nym_dev_nsec');
                 if (savedNsec) {
@@ -5138,17 +5194,17 @@ async function checkSavedConnection() {
                         const pubkey = window.NostrTools.getPublicKey(secretKey);
                         nym.privkey = secretKey;
                         nym.pubkey = pubkey;
-                        nym.nym = keptNick || nym.generateRandomNym();
+                        nym.nym = (keptNick ? nym._kind0Nym(keptNick, nym.pubkey) : '') || nym.generateRandomNym();
                         nym.connectionMode = 'ephemeral';
                     } catch (e) {
                         nymSecretRemove('nym_session_nsec');
                         await nym.generateKeypair();
-                        nym.nym = keptNick || nym.generateRandomNym();
+                        nym.nym = (keptNick ? nym._kind0Nym(keptNick, nym.pubkey) : '') || nym.generateRandomNym();
                         nym.connectionMode = 'ephemeral';
                     }
                 } else {
                     await nym.generateKeypair();
-                    nym.nym = keptNick || nym.generateRandomNym();
+                    nym.nym = (keptNick ? nym._kind0Nym(keptNick, nym.pubkey) : '') || nym.generateRandomNym();
                     nym.connectionMode = 'ephemeral';
                     if (typeof nym.pqRootPresetNew === 'function') nym.pqRootPresetNew();
                     try {
@@ -5253,7 +5309,7 @@ async function initializeNym() {
     enterBtn.innerHTML = '<span class="loader"></span> Connecting...';
 
     try {
-        const nymInput = window.NymSuffix.capBase(document.getElementById('nymInput').value).trim();
+        const nymInput = window.NymSuffix.normalize(document.getElementById('nymInput').value);
         let isDeveloperLogin = false;
 
         const nostrLoginActive = isNostrLoggedIn();
@@ -5307,7 +5363,7 @@ async function initializeNym() {
         if (nymInput) {
             if (!nostrPubkey) {
                 localStorage.setItem('nym_auto_ephemeral_nick', nymInput);
-                try { localStorage.setItem('nym_custom_nick', nym.parseNymFromDisplay(nymInput)); } catch (e) { }
+                try { localStorage.setItem('nym_custom_nick', nymInput); } catch (e) { }
             }
             if (nym.isReservedNick(nymInput)) {
                 const nsecVal = document.getElementById('devNsecInput').value.trim();
@@ -6658,11 +6714,12 @@ async function applyNostrSettingsAdditive(s) {
             // A group the user has left must never come back from synced data.
             if (nym.leftGroups && nym.leftGroups.has(groupId)) continue;
             if (!nym.groupConversations.has(groupId)) {
-                nym.addGroupConversation(groupId, group.name, group.members || [], group.lastMessageTime || Date.now(), { createdBy: group.createdBy, banner: group.banner, avatar: group.avatar, description: group.description, banned: group.banned, memberAtMap: (group.memberAt && typeof group.memberAt === 'object') ? group.memberAt : {} });
+                nym.addGroupConversation(groupId, window.NymGroupTools.guardName(group.name) || '', group.members || [], group.lastMessageTime || Date.now(), { createdBy: group.createdBy, banner: group.banner, avatar: group.avatar, description: group.description, banned: group.banned, memberAtMap: (group.memberAt && typeof group.memberAt === 'object') ? group.memberAt : {} });
                 const g = nym.groupConversations.get(groupId);
                 if (g) {
                     if (group.createdBy) g.createdBy = group.createdBy;
                     if (group.memberRemovedAt && typeof group.memberRemovedAt === 'object') g.memberRemovedAt = { ...group.memberRemovedAt };
+                    nym._gcAdoptClaims(g, group.memberClaimAt);
                     g.mods = Array.isArray(group.mods) ? [...group.mods] : [];
                     g.banned = Array.isArray(group.banned) ? [...group.banned] : [];
                     if (group.banner) g.banner = group.banner;
@@ -6682,6 +6739,7 @@ async function applyNostrSettingsAdditive(s) {
                     if (syncedBy) g.metaBy = syncedBy;
                     if (typeof nym._mergeSyncedMetaAdmins === 'function') nym._mergeSyncedMetaAdmins(g, group);
                     g.modLog = Array.isArray(group.modLog) ? [...group.modLog] : [];
+                    nym._gcGuardFields(g);
                 }
             } else {
                 const g = nym.groupConversations.get(groupId);
@@ -6742,6 +6800,7 @@ async function applyNostrSettingsAdditive(s) {
                         merged.sort((a, b) => (a.ts || 0) - (b.ts || 0));
                         g.modLog = merged.slice(-50);
                     }
+                    nym._gcGuardFields(g);
                 }
             }
         }
@@ -7455,11 +7514,12 @@ async function applyNostrSettings(s, opts) {
             // Same left-group guard as the additive path, to avoid a sidebar flash.
             if (nym.leftGroups && nym.leftGroups.has(groupId)) continue;
             if (!nym.groupConversations.has(groupId)) {
-                nym.addGroupConversation(groupId, group.name, group.members || [], group.lastMessageTime || Date.now(), { banner: group.banner, avatar: group.avatar, description: group.description, banned: group.banned, memberAtMap: (group.memberAt && typeof group.memberAt === 'object') ? group.memberAt : {} });
+                nym.addGroupConversation(groupId, window.NymGroupTools.guardName(group.name) || '', group.members || [], group.lastMessageTime || Date.now(), { banner: group.banner, avatar: group.avatar, description: group.description, banned: group.banned, memberAtMap: (group.memberAt && typeof group.memberAt === 'object') ? group.memberAt : {} });
                 const g = nym.groupConversations.get(groupId);
                 if (g) {
                     if (group.createdBy) g.createdBy = group.createdBy;
                     if (group.memberRemovedAt && typeof group.memberRemovedAt === 'object') g.memberRemovedAt = { ...group.memberRemovedAt };
+                    nym._gcAdoptClaims(g, group.memberClaimAt);
                     if (group.banner) g.banner = group.banner;
                     if (group.avatar) g.avatar = group.avatar;
                     if (group.description) g.description = group.description;
@@ -7473,6 +7533,7 @@ async function applyNostrSettings(s, opts) {
                     if (syncedBy) g.metaBy = syncedBy;
                     if (typeof nym._mergeSyncedMetaAdmins === 'function') nym._mergeSyncedMetaAdmins(g, group);
                     if (typeof nym._gnAdopt === 'function') nym._gnAdopt(g, group);
+                    nym._gcGuardFields(g);
                 }
             } else {
                 const g = nym.groupConversations.get(groupId);
@@ -7512,6 +7573,7 @@ async function applyNostrSettings(s, opts) {
                     }
                     if (!g.genesisOwner && group.genesisOwner) g.genesisOwner = group.genesisOwner;
                     if (!g.genesisNonce && group.genesisNonce) g.genesisNonce = group.genesisNonce;
+                    nym._gcGuardFields(g);
                 }
             }
         }
@@ -7895,6 +7957,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const distanceFromBottom = Math.abs(messagesScroller.scrollTop);
             const distanceFromTop = (messagesScroller.scrollHeight - messagesScroller.clientHeight) - distanceFromBottom;
             const threadOpen = !!(nym.activeThread && typeof nym._threadViewOccupies === 'function' && nym._threadViewOccupies(messagesContainer));
+            if (threadOpen && typeof nym._threadOnScroll === 'function') nym._threadOnScroll(messagesContainer);
+            const threadAway = threadOpen && typeof nym._threadWinDetached === 'function' && nym._threadWinDetached(messagesContainer);
 
             if (distanceFromTop <= 5 && !threadOpen) {
                 if (nym.inPMMode) {
@@ -7942,7 +8006,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             const wasScrolledUp = nym.userScrolledUp;
-            nym.userScrolledUp = detached || distanceFromBottom > 150;
+            nym.userScrolledUp = detached || threadAway || distanceFromBottom > 150;
             if (wasScrolledUp && !nym.userScrolledUp) {
                 if (!nym.inPMMode && typeof nym.markVisibleChannelMessagesRead === 'function') {
                     nym.markVisibleChannelMessagesRead();
@@ -7973,7 +8037,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
-            scrollToBottomBtn.classList.toggle('visible', detached || window.NymChatNav.bottomShown(distanceFromBottom, scrollToBottomBtn.classList.contains('visible')));
+            scrollToBottomBtn.classList.toggle('visible', detached || threadAway || window.NymChatNav.bottomShown(distanceFromBottom, scrollToBottomBtn.classList.contains('visible')));
         };
         messagesScroller.addEventListener('scroll', () => {
             if (_scrollRafPending) return;

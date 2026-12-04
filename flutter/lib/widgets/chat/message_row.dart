@@ -21,6 +21,7 @@ import '../../features/toasts/toast_model.dart' show ToastKind;
 import 'event_details_sheet.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
+import '../../core/utils/bitchat_actions.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../features/notifications/self_reference.dart';
 import '../../features/chat_tools/chat_tools_service.dart'
@@ -795,6 +796,14 @@ class _MessageRowState extends ConsumerState<MessageRow>
     if (message.isGroup && ref.read(groupToolsProvider).mentionsAll(message)) {
       return true;
     }
+    final bitchat = message.bitchatAction;
+    if (bitchat != null) {
+      final pk = ref.read(nostrControllerProvider).identity?.pubkey;
+      return bitchatActionMentions(bitchat.target,
+          me: ref.read(appStateProvider).selfNym,
+          suffix: pk == null ? null : getPubkeySuffix(pk),
+          isPM: false);
+    }
     return contentMentionsSelf(
       content: message.content,
       nym: ref.read(appStateProvider).selfNym,
@@ -1468,9 +1477,10 @@ class _MessageRowState extends ConsumerState<MessageRow>
   Widget _buildActionPill(BuildContext context) {
     final c = context.nym;
     final fontSize = settings.textSize.toDouble() - 3;
-    final action = message.content.startsWith('/me ')
-        ? message.content.substring(4)
-        : message.content;
+    final action = message.bitchatAction?.text ??
+        (message.content.startsWith('/me ')
+            ? message.content.substring(4)
+            : message.content);
     final suffix = getPubkeySuffix(message.pubkey);
     // Cap both parts to the pill's content width so long nyms ellipsize and actions wrap.
     final maxW =
@@ -2693,12 +2703,11 @@ class _MessageRowState extends ConsumerState<MessageRow>
         return;
       case 'slap':
         if (message.isOwn || message.pubkey.isEmpty) return;
-        controller.sendCurrent(
-            '/me slaps @$fullNym around a bit with a large trout 🐟');
+        controller.sendCurrent('/slap @$fullNym');
         return;
       case 'hug':
         if (message.isOwn || message.pubkey.isEmpty) return;
-        controller.sendCurrent('/me gives @$fullNym a warm hug 🫂');
+        controller.sendCurrent('/hug @$fullNym');
         return;
       case 'none':
       default:

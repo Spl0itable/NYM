@@ -90,6 +90,10 @@ class BotCreditsModal extends ConsumerStatefulWidget {
     );
   }
 
+  @visibleForTesting
+  static Widget invoiceViewForTest(BotInvoice invoice, NymColors colors) =>
+      _InvoiceView(invoice: invoice, colors: colors, onBack: () {});
+
   @override
   ConsumerState<BotCreditsModal> createState() => _BotCreditsModalState();
 }
@@ -631,7 +635,7 @@ class _InvoiceViewState extends ConsumerState<_InvoiceView> {
     final paid = await ref
         .read(botChatControllerProvider.notifier)
         .checkInvoicePaid(widget.invoice);
-    if (!mounted) return;
+    if (!mounted || _paid) return;
     if (paid) {
       _poll?.cancel();
       setState(() {

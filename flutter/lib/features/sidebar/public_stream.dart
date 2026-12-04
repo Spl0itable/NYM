@@ -18,7 +18,6 @@ const List<String> kPsHideFlags = [
   'contentHidden',
   'blocked',
   'expired',
-  'threadReply',
   'botThreadForeign',
 ];
 

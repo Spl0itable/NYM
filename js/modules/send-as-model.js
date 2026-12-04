@@ -119,7 +119,7 @@
         }
         nym = nym.replace(/#[0-9a-f]{4}$/i, '').trim();
         if (!nym) nym = str(fallback).replace(/#[0-9a-f]{4}$/i, '').trim();
-        return G.NymSuffix.capBase(nym || 'nym');
+        return G.NymSuffix.normalize(nym) || 'nym';
     }
 
     function difficulty(raw, floor) {

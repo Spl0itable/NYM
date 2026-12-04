@@ -1,3 +1,4 @@
+import '../core/utils/bitchat_actions.dart';
 import '../core/utils/nym_utils.dart';
 
 enum DeliveryStatus { sending, sent, delivered, read, failed }
@@ -243,7 +244,17 @@ class Message {
       kind == MessageKind.system || kind == MessageKind.action;
 
   /// True for `/me` emotes, by kind or by the `/me ` content prefix as the PWA does.
-  bool get isMeAction => kind == MessageKind.me || content.startsWith('/me ');
+  bool get isMeAction =>
+      kind == MessageKind.me ||
+      content.startsWith('/me ') ||
+      bitchatAction != null;
+
+  BitchatAction? get bitchatAction {
+    if (kind != MessageKind.normal || !content.startsWith('* ')) return null;
+    final pm = isPM && !isGroup;
+    if (pm && !isOwn && isPlaceholderNym(author)) return null;
+    return parseBitchatAction(content, sender: author, isPM: pm);
+  }
 
   DateTime get dateTime => DateTime.fromMillisecondsSinceEpoch(timestamp);
 

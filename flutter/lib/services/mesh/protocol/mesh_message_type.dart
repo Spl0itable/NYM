@@ -120,6 +120,8 @@ class NoisePayloadType {
   /// bitchat's `authenticatedPeerState`, sent after every handshake; its privateMedia bit unlocks private media.
   static const int authenticatedPeerState = 0x21;
 
+  static const int nostrRouteExchange = 0x22;
+
   /// Nymchat 1:1 reaction, kept above bitchat's range (all ≤ 0x21) to avoid misparsing its frames.
   static const int reaction = 0x70;
 

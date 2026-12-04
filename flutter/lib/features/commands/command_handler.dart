@@ -2,6 +2,7 @@
 
 import 'dart:collection';
 
+import '../../core/utils/bitchat_actions.dart';
 import '../../core/utils/nick_parse.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../models/user.dart';
@@ -291,6 +292,8 @@ class CommandDispatcher {
   }) : rateLimiter = rateLimiter ?? ActionCommandRateLimiter();
 
   final CommandEngine engine;
+
+  String? Function()? emoteActor;
 
   /// Mutable so the controller can register hooks after the UI mounts.
   CommandHooks hooks;
@@ -589,7 +592,11 @@ class CommandDispatcher {
     final mention = t != null
         ? nickMentionText(t.nym, t.pubkey)
         : '@${args.trim().replaceFirst(RegExp(r'^@'), '')}';
-    engine.sendToCurrentTarget(build(mention));
+    final actor = emoteActor?.call();
+    final bitchat = actor == null || actor.isEmpty
+        ? null
+        : buildBitchatAction(verb, actor, mention.replaceFirst(RegExp(r'^@'), ''));
+    engine.sendToCurrentTarget(bitchat ?? build(mention));
   }
 
   void _modTarget(String args, void Function(String pubkey)? hook, String usage,

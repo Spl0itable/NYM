@@ -20,6 +20,7 @@ import '../../features/calls/call_history_ui.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
+import '../../core/utils/channel_name.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../features/globe/geohash_explorer.dart';
 import '../../features/mesh/mesh_controller.dart';
@@ -49,7 +50,6 @@ import '../../features/layout/layout_model.dart' show kPhoneMax;
 import '../../state/settings_provider.dart';
 import '../chat/bitchat_user_color.dart';
 import '../common/hit_slop.dart';
-import '../common/app_dialog.dart';
 import '../common/nym_avatar.dart';
 import '../common/nym_label.dart';
 import '../../features/chat_nav/chat_nav_providers.dart';
@@ -791,6 +791,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
         (row) => ValueKey('sidebar-channel-${row.item.key}'),
       );
       final showChannelSkel = !_skelTimedOut && !data.flag;
+      final joinName = sanitizeChannelName(_channelTerm.trim());
       final keys = r.keys;
       _trimMemo(_channelMemo, keys);
       return sectionRows(_SectionId.channels, _rowsSliver(
@@ -800,12 +801,12 @@ class _SidebarState extends ConsumerState<Sidebar> {
           if (showChannelSkel)
             for (final f in const [0.70, 0.42, 0.50, 0.58])
               SidebarSkeletonRow.channel(barWidthFactor: f),
-          if (term.trim().isNotEmpty &&
-              !all.any((row) => row.item.key == term.trim()))
+          if (joinName.isNotEmpty &&
+              !all.any((row) => row.item.key == joinName))
             _SearchCreatePrompt(
-              term: term.trim(),
+              term: joinName,
               onTap: () {
-                final t = term.trim();
+                final t = joinName;
                 final geo = isValidGeohash(t) ? t : '';
                 controller.switchChannel(t, geohash: geo);
                 setState(() {
@@ -2698,32 +2699,8 @@ class _GroupListItem extends ConsumerWidget {
   final bool reorder;
 
   void _leaveMenu(BuildContext context, WidgetRef ref, Offset at) {
-    final root = Navigator.of(context, rootNavigator: true).context;
-    final controller = ref.read(nostrControllerProvider);
-    showSidebarQuickMenu(context, at, groupId: group.id, [
-      ...chatNavSidebarItems(ref, 'group-${group.id}'),
-      ...folderSidebarItems(context, ref, 'group-${group.id}',
-          at: at, root: root),
-      ...chatLockSidebarItems(ref, 'group-${group.id}'),
-      ...chatToolSidebarItems(context, 'group-${group.id}'),
-      SidebarQuickMenuItem(
-        label: tr('Leave conversation'),
-        svg: NymIcons.logout,
-        danger: true,
-        // Danger confirm before leaving.
-        onSelected: () async {
-          if (!root.mounted) return;
-          final ok = await showAppConfirm(
-            root,
-            tr('Leave and delete this group conversation?'),
-            danger: true,
-            okLabel: tr('Leave'),
-          );
-          if (!ok || !root.mounted) return;
-          await controller.leaveGroup(group.id);
-        },
-      ),
-    ]);
+    showSidebarQuickMenu(context, at, groupId: group.id,
+        groupRowMenuItems(context, ref, group.id, at: at));
   }
 
   @override

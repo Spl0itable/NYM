@@ -3,7 +3,6 @@ import '../../features/layout/info_dock.dart';
 import '../../features/layout/layout_model.dart';
 import 'dart:math' as math;
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -238,16 +237,20 @@ class ContextMenuPanel extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _header(
-                context,
-                c,
-                target,
-                fullNym,
-                cosmetics,
-                user,
-                controller,
-                () => showToast(tr('Copied pubkey to clipboard')),
-                isMeshPeer,
+              _ProfileBanner(
+                url: proxiedAvatarUrl(user?.profile?.banner),
+                builder: (context, banner) => _header(
+                  context,
+                  c,
+                  target,
+                  fullNym,
+                  cosmetics,
+                  user,
+                  controller,
+                  () => showToast(tr('Copied pubkey to clipboard')),
+                  isMeshPeer,
+                  banner,
+                ),
               ),
               if (about.isNotEmpty)
                 Container(
@@ -418,9 +421,10 @@ class ContextMenuPanel extends ConsumerWidget {
     NostrController controller,
     VoidCallback onCopied,
     bool isMeshPeer,
+    Widget? banner,
   ) {
     final bannerUrl = proxiedAvatarUrl(user?.profile?.banner);
-    final hasBanner = bannerUrl != null && bannerUrl.isNotEmpty;
+    final hasBanner = banner != null;
     final avatarUrl = user?.profile?.picture;
     final status = user?.effectiveStatus() ?? UserStatus.offline;
     final isDeveloper = controller.isVerifiedDeveloper(target.pubkey);
@@ -613,23 +617,7 @@ class ContextMenuPanel extends ConsumerWidget {
               child: _ExpandableProfileImage(
                 imageUrl: bannerUrl,
                 onClose: onClose,
-                child: isAssetImageUrl(bannerUrl)
-                    ? Image.asset(
-                        bannerUrl,
-                        fit: BoxFit.cover,
-                        cacheWidth:
-                            (480 * MediaQuery.devicePixelRatioOf(context))
-                                .ceil(),
-                      )
-                    : CachedNetworkImage(
-                        imageUrl: bannerUrl,
-                        fit: BoxFit.cover,
-                        // Banners are often multi-MB; decode at strip width (fullscreen loads its own copy).
-                        memCacheWidth:
-                            (480 * MediaQuery.devicePixelRatioOf(context))
-                                .ceil(),
-                        errorWidget: (_, _, _) => const SizedBox.shrink(),
-                      ),
+                child: banner,
               ),
             ),
             bannerHeader,
@@ -1378,6 +1366,50 @@ class _BackButtonState extends State<_BackButton> {
   }
 }
 
+class _ProfileBanner extends StatefulWidget {
+  const _ProfileBanner({required this.url, required this.builder});
+
+  final String? url;
+  final Widget Function(BuildContext context, Widget? banner) builder;
+
+  @override
+  State<_ProfileBanner> createState() => _ProfileBannerState();
+}
+
+class _ProfileBannerState extends State<_ProfileBanner> {
+  String? _failed;
+
+  void _fail(String url) {
+    if (_failed == url) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.url == url) setState(() => _failed = url);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final url = widget.url;
+    if (url == null || url.isEmpty || url == _failed) {
+      return widget.builder(context, null);
+    }
+    return widget.builder(
+      context,
+      ClipRect(
+        child: InlineNetworkImage(
+          url: url,
+          width: 480,
+          fit: BoxFit.cover,
+          profileImage: true,
+          errorChild: Builder(builder: (_) {
+            _fail(url);
+            return const SizedBox.shrink();
+          }),
+        ),
+      ),
+    );
+  }
+}
+
 /// Tap opens the image fullscreen and closes the menu; inert when [imageUrl] is empty.
 class _ExpandableProfileImage extends StatelessWidget {
   const _ExpandableProfileImage({
@@ -1442,13 +1474,12 @@ class ProfileImageViewer extends StatelessWidget {
             child: InteractiveViewer(
               minScale: 1,
               maxScale: 4,
-              child: isAssetImageUrl(url)
-                  ? Image.asset(url, fit: BoxFit.contain)
-                  : CachedNetworkImage(
-                      imageUrl: url,
-                      fit: BoxFit.contain,
-                      errorWidget: (_, _, _) => const SizedBox.shrink(),
-                    ),
+              child: InlineNetworkImage(
+                url: url,
+                fit: BoxFit.contain,
+                profileImage: true,
+                errorChild: const SizedBox.shrink(),
+              ),
             ),
           ),
           Positioned(

@@ -17,7 +17,7 @@ class SendAsOk {
 abstract class SendAsTransport {
   Future<SendAsOk> publish(NostrEvent event, {List<String> geoRelays});
 
-  Future<void> publishPlain(NostrEvent event);
+  Future<void> publishPlain(NostrEvent event, {List<String> geoRelays});
 
   Future<void> close();
 }
@@ -134,10 +134,14 @@ class PoolSendAsTransport implements SendAsTransport {
   }
 
   @override
-  Future<void> publishPlain(NostrEvent event) async {
+  Future<void> publishPlain(NostrEvent event,
+      {List<String> geoRelays = const []}) async {
     if (_closed) return;
     try {
-      await _open().publish(event);
+      final pool = _open();
+      await (geoRelays.isEmpty
+          ? pool.publish(event)
+          : pool.publishGeo(event, geoRelays));
     } catch (_) {}
   }
 

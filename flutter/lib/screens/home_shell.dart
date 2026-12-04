@@ -157,11 +157,16 @@ class HomeShellState extends ConsumerState<HomeShell>
   }
 
   void _recordCurrentView() {
-    final view = ref.read(settingsProvider).useColumns
+    final columns = ref.read(settingsProvider).useColumns;
+    final view = columns
         ? ref.read(appStateProvider).view
         : ref.read(currentViewProvider);
-    ref.read(viewHistoryProvider).record(
-        chatViewEntry(view, ref.read(activeThreadProvider)));
+    final entry = chatViewEntry(view, ref.read(activeThreadProvider));
+    final history = ref.read(viewHistoryProvider);
+    if (columns && entry.threadRoot != null && history.current?.view != view) {
+      history.record(chatViewEntry(view, null));
+    }
+    history.record(entry);
   }
 
   bool _stepHistory(int delta) =>

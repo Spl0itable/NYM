@@ -5,6 +5,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import '../../core/constants/app_distribution.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../models/nostr_event.dart';
 import '../../services/storage/key_value_store.dart';
@@ -21,10 +22,12 @@ class AttestService {
     MethodChannel? channel,
     String? host,
     String? platform,
+    bool? platformAttest,
   })  : _client = client ?? http.Client(),
         _channel = channel ?? const MethodChannel(channelName),
         _host = host ?? ApiConfig.apiHost,
-        _platform = platform ?? Platform.operatingSystem;
+        _platform = platform ?? Platform.operatingSystem,
+        _platformAttest = platformAttest ?? !kZapstoreBuild;
 
   /// Unknown tier names fall back to the weakest tier, never `attested`.
   static AttestTier _tierFromName(String? name) {
@@ -62,6 +65,7 @@ class AttestService {
   final MethodChannel _channel;
   final String _host;
   final String _platform;
+  final bool _platformAttest;
 
   Future<void>? _inFlight;
   String? _inFlightFor;
@@ -311,6 +315,7 @@ class AttestService {
 
   /// Platform proof over [challenge], or null when the device cannot attest; never falls back to a weaker claim.
   Future<Map<String, dynamic>?> _platformProof(String challenge) async {
+    if (!_platformAttest) return null;
     try {
       final result = await _channel.invokeMapMethod<String, dynamic>(
         'attest',

@@ -1,7 +1,7 @@
 name: nym_bar
 description: "Experience the future of decentralized communication with Nymchat, a sleek and secure shell app that wraps around our powerful PWA, delivering instant notifications and seamless external browsing for an uncompromised user experience."
 publish_to: "none"
-version: 3.76.545+1091
+version: 3.76.545+1122
 
 environment:
   sdk: ^3.13.0
@@ -118,6 +118,7 @@ dev_dependencies:
   # against is whatever another package happens to pull in.
   path_provider_platform_interface: any
   plugin_platform_interface: any
+  yaml: any
 
 flutter:
   uses-material-design: true

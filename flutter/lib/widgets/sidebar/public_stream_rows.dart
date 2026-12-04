@@ -174,7 +174,6 @@ PsPage<Message> computePublicStream(
   if (hold && pager.hold == null) pager.hold = psHold(pager.last, null);
   if (!hold) pager.hold = null;
   final lists = <PsList<Message>>[];
-  final roots = <String, Set<String>?>{};
   final canFilter = channelFilterActive(s);
   for (final k in keys) {
     final sk = '#$k';
@@ -190,18 +189,9 @@ PsPage<Message> computePublicStream(
     at: _orderAt,
     ms: _orderMs,
     id: (m) => m.id,
-    visible: (m, key) {
-      final list = s.messages[key] ?? const <Message>[];
-      final r = m.threadRoot == null
-          ? null
-          : roots.putIfAbsent(
-              key,
-              () => appThreadsEnabled && list.any((x) => x.threadRoot != null)
-                  ? channelThreadRootIds(list)
-                  : null);
-      return channelMessageShown(s, m, list,
-          canFilter: canFilter, nowSec: now, rootIds: r);
-    },
+    visible: (m, key) => channelMessageShown(
+        s, m, s.messages[key] ?? const <Message>[],
+        canFilter: canFilter, nowSec: now),
   );
   final stamps = [for (final r in page.rows) r.stamp];
   if (pager.hold != null) pager.hold = psHold(stamps, pager.hold);

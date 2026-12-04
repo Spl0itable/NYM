@@ -157,7 +157,9 @@ class MessageContent extends ConsumerWidget {
     final nostrRefs = nostrRefCards ? _collectNostrRefs(blocks) : const <String>[];
 
     // Tapping a channel reference or link switches channel.
-    void onChannelRef(String name, bool isGeohash) {
+    void onChannelRef(String raw, bool isGeohash) {
+      final name = sanitizeChannelName(raw);
+      if (name.isEmpty) return;
       final controller = ref.read(nostrControllerProvider);
       if (isGeohash) {
         controller.switchChannel(name, geohash: name);

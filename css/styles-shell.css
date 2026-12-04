@@ -720,6 +720,35 @@ body.a11y-targets .sidebar-newfolder-btn {
     white-space: nowrap;
 }
 
+.channel-name.channel-name-geo {
+    display: flex;
+    align-items: baseline;
+}
+
+.channel-name-geo > .channel-name-text {
+    flex: 0 0 auto;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.channel-name-geo::after {
+    content: '\00b7';
+    order: 1;
+    flex: none;
+    padding: 0 0.35em;
+    font-size: 0.72rem;
+    line-height: var(--sb-sub-lh);
+    color: var(--text-dim);
+}
+
+.channel-name-geo > .channel-sub {
+    order: 2;
+    flex: 0 1 auto;
+    margin-top: 0;
+}
+
 .channel-badges {
     display: flex;
     gap: 5px;
@@ -1347,10 +1376,16 @@ body.a11y-targets .sidebar-newfolder-btn {
     left: 0;
     z-index: 10000;
     min-width: 168px;
+    max-height: calc(100vh - var(--hm-top, 8px) - 8px - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - var(--hm-top, 8px) - 8px - env(safe-area-inset-bottom, 0px));
     padding: var(--space-1);
     display: flex;
     flex-direction: column;
     gap: 2px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: var(--space-1);
     background: var(--bg-tertiary);
     border: 1px solid var(--glass-border);
     border-radius: var(--radius-sm);
@@ -1361,6 +1396,10 @@ body.a11y-targets .sidebar-newfolder-btn {
 
 .header-more-menu.nm-hidden {
     display: none;
+}
+
+.header-more-menu > * {
+    flex-shrink: 0;
 }
 
 .header-more-item {
@@ -1786,8 +1825,8 @@ html.nym-acct-frozen .acct-switch-overlay {
     text-align: left;
 }
 
-.channel-item.has-preview .channel-sub,
-.sb-frow.has-preview .channel-sub {
+.channel-item.has-preview .channel-name:not(.channel-name-geo) > .channel-sub,
+.sb-frow.has-preview .channel-name:not(.channel-name-geo) > .channel-sub {
     display: none;
 }
 
@@ -2246,6 +2285,12 @@ header.chat-header .uh-mid {
     display: inline;
 }
 
+.uh-title > .uh-place {
+    font-size: var(--fs-sm);
+    font-weight: 400;
+    color: var(--text-dim);
+}
+
 .uh-info {
     flex: 0 0 auto;
     margin-left: 2px;
@@ -2276,25 +2321,6 @@ header.chat-header .uh-mid {
     font-size: var(--fs-sm);
     line-height: 16px;
     color: var(--text-dim);
-}
-
-.uh-sub.uh-sub-split {
-    display: flex;
-}
-
-.uh-sub-lead {
-    flex: 0 0 auto;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.uh-sub-rest {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: pre;
 }
 
 .uh-sub .uh-dot {

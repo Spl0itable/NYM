@@ -30,9 +30,9 @@ Object.assign(NYM.prototype, {
         const tags = event && Array.isArray(event.tags) ? event.tags : [];
         const nymquoteTag = tags.find(t => Array.isArray(t) && t[0] === 'nymquote');
         if (!nymquoteTag || !nymquoteTag[1] || !nymquoteTag[2]) return content;
-        const qAuthor = nymquoteTag[1];
+        const qAuthor = window.NymSuffix.normalizeLabel(nymquoteTag[1]);
         const qText = String(nymquoteTag[2]);
-        const userMessage = content.replace(_getQuoteMentionPattern(qAuthor), '').trim();
+        const userMessage = content.replace(_getQuoteMentionPattern(nymquoteTag[1]), '').trim();
         const strippedQText = qText.split('\n').filter(line => !line.startsWith('>')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
         const textLines = strippedQText.split('\n');
         const quoteLine = `> @${window.NymNickParse.headerName(qAuthor)}: ${textLines[0]}` +
@@ -196,6 +196,7 @@ Object.assign(NYM.prototype, {
                 }
             }
             const holdName = !chosenName && this._ownNymPending();
+            const wireName = this._wireNym(this.pubkey, this.nym);
 
             if (ownsRealProfile) {
                 // Merge into the existing profile so fields the app doesn't manage (nip05, website, etc.) survive.
@@ -211,10 +212,9 @@ Object.assign(NYM.prototype, {
                 const avatarUrl = this.userAvatars.get(this.pubkey);
                 const bannerUrl = this.userBanners.get(this.pubkey);
 
-                // Overwrite fields the app manages, including clearing them.
-                if (this.nym && !holdName) {
-                    existing.name = this.nym;
-                    existing.display_name = this.nym;
+                if (wireName && !holdName) {
+                    existing.name = wireName;
+                    existing.display_name = wireName;
                 }
                 if (bio !== undefined) existing.about = bio;
                 if (this.lightningAddress) {
@@ -237,7 +237,7 @@ Object.assign(NYM.prototype, {
                 this._cachedKind0Profile = { ...profileToSave };
             } else {
                 const bio = this.userBios.get(this.pubkey) || '';
-                profileToSave = holdName ? {} : { name: this.nym, display_name: this.nym };
+                profileToSave = holdName || !wireName ? {} : { name: wireName, display_name: wireName };
                 profileToSave.lud16 = this.lightningAddress;
                 profileToSave.about = bio || ``;
 
@@ -301,7 +301,8 @@ Object.assign(NYM.prototype, {
         if (this.lightningAddress) return true;
         try {
             const customNick = localStorage.getItem('nym_custom_nick');
-            if (customNick && this.nym && this.parseNymFromDisplay(this.nym) === window.NymSuffix.capBase(customNick)) return true;
+            const S = window.NymSuffix;
+            if (customNick && this.nym && S.normalize(this.nym, { pubkey: pk }) === S.normalize(customNick, { pubkey: pk })) return true;
         } catch (_) { }
         return false;
     },
@@ -485,8 +486,8 @@ Object.assign(NYM.prototype, {
             const channelTagName = event.kind === 20000 ? 'g' : 'd';
             const channelTag = event.tags.find(t => t[0] === channelTagName);
 
-            // Strip any existing #suffix (bitchat includes it; Nymchat adds its own).
-            const rawNym = nymTag ? this.stripPubkeySuffix(nymTag[1]) : null;
+            const named = nymTag ? this._receivedName(nymTag[1], event.pubkey) : null;
+            const rawNym = named ? named.nym : null;
             const nym = rawNym || this.getNymFromPubkey(event.pubkey);
             const geohash = channelTag ? this.sanitizeChannelName(channelTag[1]) : '';
 
@@ -515,8 +516,7 @@ Object.assign(NYM.prototype, {
                 return;
             }
 
-            // Reserved nym "nymbot" is only allowed from the verified bot pubkey.
-            if (nym.toLowerCase() === 'nymbot' && !this.isVerifiedBot(event.pubkey)) {
+            if (named && named.drop) {
                 return;
             }
 
@@ -1517,6 +1517,7 @@ Object.assign(NYM.prototype, {
     // NIP-17 rumor of custom kind 69420 (not 14, so other clients show no blank DMs) with x and receipt tags.
     async sendNymReceipt(messageId, receiptType, recipientPubkey, context = 'pm', groupId = null) {
         if (!this._canSendGiftWraps()) return;
+        if (context !== 'group' && /^mesh:/.test(String(recipientPubkey || ''))) return;
         if (context !== 'group' && this.botAnonSuppressSendTo && this.botAnonSuppressSendTo(recipientPubkey)) return;
         if (context !== 'group' && typeof this._anonLaneMessageIds === 'function' && this._anonLaneMessageIds(recipientPubkey, messageId)) return;
 
@@ -1640,7 +1641,7 @@ Object.assign(NYM.prototype, {
 
     _typingPmDest() {
         if (this.currentGroup) return { key: `group:${this.currentGroup}`, group: this.currentGroup };
-        if (this.currentPM) return { key: `pm:${this.currentPM}`, pm: this.currentPM };
+        if (this.currentPM) return /^mesh:/.test(this.currentPM) ? null : { key: `pm:${this.currentPM}`, pm: this.currentPM };
         return null;
     },
 
@@ -2202,7 +2203,7 @@ Object.assign(NYM.prototype, {
         const UA = window.NymUploadActivity;
         const decoded = UA ? UA.decode(event.tags) : null;
         const activity = decoded ? decoded.activity : null;
-        const baseNym = this.stripPubkeySuffix(rawNym || this.getNymFromPubkey(event.pubkey));
+        const baseNym = (rawNym && (typeof this.receivedNym === 'function' ? this.receivedNym(rawNym, event.pubkey) : this.stripPubkeySuffix(rawNym))) || this.stripPubkeySuffix(this.getNymFromPubkey(event.pubkey));
         const displayNym = `${baseNym}#${this.getPubkeySuffix(event.pubkey)}`;
         if (this.blockedUsers.has(event.pubkey)) return;
 
@@ -2277,12 +2278,27 @@ Object.assign(NYM.prototype, {
         const messages = this.messages.get(`#${this.currentGeohash}`);
         if (!messages || !messages.length) return;
         const geohash = this.currentGeohash;
-        for (const m of messages.slice(-this.channelPageSize)) {
+        const channel = this.currentChannel;
+        const sent = this._sentChannelReadReceipts;
+        const queue = [];
+        for (const m of messages.slice(-100)) {
             if (!m || m.isOwn || m.isHistorical) continue;
             if (!m.id || !/^[0-9a-f]{64}$/i.test(m.id)) continue;
+            if (sent && sent.has(m.id)) continue;
             if (typeof this._channelReceiptOk === 'function' && !this._channelReceiptOk(m)) continue;
-            this.sendChannelReadReceipt(m.id, m.pubkey, m.geohash || geohash);
+            queue.push(m);
         }
+        const pass = (this._channelReceiptPass || 0) + 1;
+        this._channelReceiptPass = pass;
+        if (!queue.length) return;
+        const run = () => {
+            if (this._channelReceiptPass !== pass) return;
+            if (this.inPMMode || this.currentGeohash !== geohash || this.currentChannel !== channel) return;
+            if (!this.isReadReceiptAllowedFor('channel')) return;
+            for (const m of queue.splice(0, 20)) this.sendChannelReadReceipt(m.id, m.pubkey, m.geohash || geohash);
+            if (queue.length) setTimeout(run, 0);
+        };
+        setTimeout(run, 0);
     },
 
     handleChannelReadReceipt(event) {
@@ -2299,7 +2315,7 @@ Object.assign(NYM.prototype, {
             else if (tag[0] === 'n') rawNym = tag[1];
         }
         if (!messageId || !geohash) return;
-        const readerName = this.stripPubkeySuffix(rawNym || this.getNymFromPubkey(event.pubkey));
+        const readerName = (rawNym && (typeof this.receivedNym === 'function' ? this.receivedNym(rawNym, event.pubkey) : this.stripPubkeySuffix(rawNym))) || this.stripPubkeySuffix(this.getNymFromPubkey(event.pubkey));
         if (this.blockedUsers.has(event.pubkey)) return;
 
         this._markNymchatPubkey(event.pubkey);
@@ -2469,7 +2485,7 @@ Object.assign(NYM.prototype, {
 
     // Routes through the batched queue so concurrent callers share one REQ (per-relay concurrency limits).
     async fetchProfileDirect(pubkey, opts) {
-        if (!pubkey) return;
+        if (!pubkey || /^mesh:/.test(pubkey)) return;
 
         const lastFetch = (this.profileFetchedAt && this.profileFetchedAt.get(pubkey)) || 0;
         if (Date.now() - lastFetch < 5 * 60 * 1000) return;
@@ -2565,11 +2581,11 @@ Object.assign(NYM.prototype, {
     },
 
     _kind0Nym(profileName, pubkey) {
-        const m = /^([\s\S]*)#([0-9a-f]{4})$/i.exec(profileName);
-        const base = window.NymSuffix.capBase(m ? m[1] : profileName);
-        if (!m) return base;
         const own = pubkey === this.pubkey && /^[0-9a-f]{64}$/i.test(pubkey);
-        return base + '#' + (own ? pubkey.slice(-4).toLowerCase() : m[2]);
+        if (!own) return this.receivedNym(profileName, pubkey) || 'nym';
+        const raw = String(profileName);
+        const base = this.receivedNym(raw.replace(/#[0-9a-f]{4}$/i, ''), pubkey) || 'nym';
+        return /#[0-9a-f]{4}$/i.test(raw) ? base + '#' + pubkey.slice(-4).toLowerCase() : base;
     },
 
     _paintOwnNym() {
@@ -3452,8 +3468,45 @@ Object.assign(NYM.prototype, {
         return this._isPlaceholderNym(this.nym) && !this._kind0Named(this.pubkey);
     },
 
+    _capUtf8(text, maxBytes) {
+        const s = String(text == null ? '' : text);
+        const enc = new TextEncoder();
+        if (enc.encode(s).length <= maxBytes) return s;
+        let out = '';
+        let used = 0;
+        for (const ch of s) {
+            const n = enc.encode(ch).length;
+            if (used + n > maxBytes) break;
+            out += ch;
+            used += n;
+        }
+        return out + '\u2026';
+    },
+
+    _bitchatTagLimits(tags) {
+        let out = tags.map((t) => (Array.isArray(t) ? t.slice(0, 16) : []).map((v) => (typeof v === 'string' && v.length > 256 ? this._capUtf8(v, 1021) : v)));
+        if (out.length > 64) {
+            const extra = (t) => t[0] === 'emoji' || t[0] === 'imeta';
+            let drop = out.length - 64;
+            const kept = [];
+            for (let i = out.length - 1; i >= 0; i--) {
+                if (drop > 0 && extra(out[i])) { drop--; continue; }
+                kept.push(out[i]);
+            }
+            out = kept.reverse();
+            if (out.length > 64) out = out.slice(0, 64);
+        }
+        return out;
+    },
+
+    _wireNym(pubkey, nym) {
+        const base = String(nym || '').replace(/#[0-9a-f]{4}$/i, '');
+        const S = window.NymSuffix;
+        return S ? S.normalize(base, { pubkey }) : base;
+    },
+
     _tagNym(pubkey, nym) {
-        return pubkey === this.pubkey && this._ownNymPending() ? '' : (nym || '');
+        return pubkey === this.pubkey && this._ownNymPending() ? '' : this._wireNym(pubkey, nym);
     },
 
     _nTags(pubkey, nym) {
@@ -3505,7 +3558,7 @@ Object.assign(NYM.prototype, {
 
         let wireContent = content;
         if (quoteData) {
-            tags.push(['nymquote', quoteData.author, typeof quoteData.text === 'string' ? quoteData.text : (quoteData.fullText || '')]);
+            tags.push(['nymquote', quoteData.author, this._capUtf8(typeof quoteData.text === 'string' ? quoteData.text : (quoteData.fullText || ''), 1000)]);
             const lines = content.split('\n');
             const nonQuoteLines = [];
             let pastQuote = false;
@@ -3531,7 +3584,7 @@ Object.assign(NYM.prototype, {
         const event = {
             kind: wire.kind,
             created_at: now,
-            tags: tags,
+            tags: wire.kind === 20000 ? this._bitchatTagLimits(tags) : tags,
             content: wireContent,
             pubkey: sender.pubkey
         };
@@ -3703,7 +3756,7 @@ Object.assign(NYM.prototype, {
             // Quotes go out as an @mention so other Nostr clients see a normal mention.
             let wireContent = content;
             if (quoteData) {
-                tags.push(['nymquote', quoteData.author, typeof quoteData.text === 'string' ? quoteData.text : (quoteData.fullText || '')]);
+                tags.push(['nymquote', quoteData.author, this._capUtf8(typeof quoteData.text === 'string' ? quoteData.text : (quoteData.fullText || ''), 1000)]);
                 const lines = content.split('\n');
                 const nonQuoteLines = [];
                 let pastQuote = false;
@@ -3729,7 +3782,7 @@ Object.assign(NYM.prototype, {
             let event = {
                 kind: kind,
                 created_at: now,
-                tags: tags,
+                tags: kind === 20000 ? this._bitchatTagLimits(tags) : tags,
                 content: wireContent,
                 pubkey: ephPk
             };

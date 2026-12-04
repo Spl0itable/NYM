@@ -17,6 +17,17 @@
         liveUpdateSec: 60,
     });
 
+    const GUARD = Object.freeze({
+        nameMax: 40,
+        descriptionMax: 150,
+        urlMax: 500,
+        pictureDataMax: 2048,
+        pictureUrlMax: 500,
+        bannedMax: 200,
+        rolesMax: 100,
+        rosterReplyWindowMs: 120000,
+    });
+
     const SLOWMODE_SECONDS = Object.freeze([0, 10, 30, 60, 300, 900, 3600]);
     const SLOWMODE_GRACE_SEC = 2;
     const LIVE_DURATIONS_SEC = Object.freeze([900, 3600, 28800]);
@@ -747,6 +758,206 @@
         return { members: sorted.slice(0, max).map((e) => e[0]), dropped: sorted.slice(max).map((e) => e[0]) };
     }
 
+    function cutUnits(s, n) {
+        if (s.length <= n) return s;
+        const out = s.slice(0, n);
+        const last = out.charCodeAt(out.length - 1);
+        return last >= 0xD800 && last <= 0xDBFF ? out.slice(0, -1) : out;
+    }
+
+    function guardName(v) {
+        if (typeof v !== 'string') return null;
+        const s = cutUnits(v.replace(/[\x00-\x1F\x7F]/g, ' ').replace(/\s+/g, ' ').trim(), GUARD.nameMax);
+        return s || null;
+    }
+
+    function guardDescription(v) {
+        if (typeof v !== 'string') return null;
+        if (v === '') return '';
+        const s = cutUnits(v.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/\n{3,}/g, '\n\n').trim(), GUARD.descriptionMax);
+        return s || null;
+    }
+
+    function guardUrl(v) {
+        if (typeof v !== 'string') return null;
+        if (v === '') return '';
+        return (v.length <= GUARD.urlMax && httpsUrl(v)) || null;
+    }
+
+    function guardPk(v) {
+        return typeof v === 'string' && RX_HEX64.test(v) ? v : null;
+    }
+
+    function guardPicture(v) {
+        if (typeof v !== 'string' || !v) return null;
+        if (/^https?:\/\/\S+$/i.test(v)) return v.length <= GUARD.pictureUrlMax ? v : null;
+        if (/^data:image\//i.test(v)) return v.length <= GUARD.pictureDataMax ? v : null;
+        return null;
+    }
+
+    function pkTags(tags, key) {
+        const out = [];
+        const seen = new Set();
+        for (const t of Array.isArray(tags) ? tags : []) {
+            if (!Array.isArray(t) || t.length < 2 || t[0] !== key) continue;
+            const pk = guardPk(t[1]);
+            if (pk && !seen.has(pk)) { seen.add(pk); out.push(pk); }
+        }
+        return out;
+    }
+
+    function tagValues(tags, key) {
+        const out = [];
+        for (const t of Array.isArray(tags) ? tags : []) if (Array.isArray(t) && t.length > 1 && t[0] === key) out.push(t[1]);
+        return out;
+    }
+
+    function guardBanned(list) {
+        const out = [];
+        const seen = new Set();
+        for (const v of Array.isArray(list) ? list : []) {
+            const pk = guardPk(v);
+            if (pk && !seen.has(pk)) { seen.add(pk); out.push(pk); }
+        }
+        return out.length > GUARD.bannedMax ? out.slice(-GUARD.bannedMax) : out;
+    }
+
+    function appendBan(banned, target) {
+        const out = Array.isArray(banned) ? banned.slice() : [];
+        if (!guardPk(target) || out.indexOf(target) >= 0) return out;
+        out.push(target);
+        return out.length > GUARD.bannedMax ? out.slice(-GUARD.bannedMax) : out;
+    }
+
+    function guardRoles(owner, members, admins, mods) {
+        const mem = new Set(Array.isArray(members) ? members : []);
+        const a = [];
+        for (const v of Array.isArray(admins) ? admins : []) {
+            const pk = guardPk(v);
+            if (pk && mem.has(pk) && pk !== owner && a.indexOf(pk) < 0) a.push(pk);
+        }
+        const outA = a.slice(0, GUARD.rolesMax);
+        const m = [];
+        for (const v of Array.isArray(mods) ? mods : []) {
+            const pk = guardPk(v);
+            if (pk && mem.has(pk) && pk !== owner && outA.indexOf(pk) < 0 && m.indexOf(pk) < 0) m.push(pk);
+        }
+        return { admins: outA, mods: m.slice(0, GUARD.rolesMax) };
+    }
+
+    function groupAdmit(input) {
+        const o = input || {};
+        const members = Array.isArray(o.members) ? o.members.slice() : [];
+        const at = (o.memberAt && typeof o.memberAt === 'object') ? o.memberAt : {};
+        const removed = (o.removedAt && typeof o.removedAt === 'object') ? o.removedAt : {};
+        const banned = new Set(Array.isArray(o.banned) ? o.banned : []);
+        const claimAt = Number(o.claimAt) || 0;
+        const memberAt = {};
+        let newest = 0;
+        for (const pk of members) {
+            if (at[pk] === undefined) continue;
+            memberAt[pk] = at[pk];
+            if (Number(at[pk]) > newest) newest = Number(at[pk]);
+        }
+        const admitAt = Math.max(Number(o.now) || 0, newest);
+        const current = new Set(members);
+        const seen = new Set();
+        const added = [], refused = [], skipped = [];
+        const memberClaimAt = {};
+        let free = Math.max(0, Math.floor(Number(o.max) || 0)) - members.length;
+        for (const pk of Array.isArray(o.candidates) ? o.candidates : []) {
+            if (typeof pk !== 'string' || !pk || seen.has(pk)) continue;
+            seen.add(pk);
+            if (current.has(pk)) continue;
+            if (banned.has(pk) || (!o.force && removed[pk] !== undefined && removed[pk] > claimAt)) { skipped.push(pk); continue; }
+            if (free <= 0) { refused.push(pk); continue; }
+            members.push(pk);
+            current.add(pk);
+            memberAt[pk] = admitAt;
+            if (claimAt > 0) memberClaimAt[pk] = Math.min(claimAt, admitAt);
+            added.push(pk);
+            free--;
+        }
+        return { members, memberAt, memberClaimAt, added, refused, skipped };
+    }
+
+    function groupBootstrap(input) {
+        const o = input || {};
+        const ordered = [];
+        const seen = new Set();
+        for (const pk of Array.isArray(o.candidates) ? o.candidates : []) {
+            if (typeof pk !== 'string' || !pk || seen.has(pk)) continue;
+            seen.add(pk);
+            ordered.push(pk);
+        }
+        const max = Math.max(0, Math.floor(Number(o.max) || 0));
+        const chosen = new Set();
+        for (const pk of [o.self, o.owner, o.sender]) if (pk && seen.has(pk)) chosen.add(pk);
+        for (const pk of ordered) {
+            if (chosen.size >= max) break;
+            chosen.add(pk);
+        }
+        return { members: ordered.filter((pk) => chosen.has(pk)), refused: ordered.filter((pk) => !chosen.has(pk)) };
+    }
+
+    function rosterApply(input) {
+        const o = input || {};
+        const g = o.group || {};
+        const self = o.self;
+        const sender = o.sender;
+        const tags = Array.isArray(o.tags) ? o.tags : [];
+        const members = Array.isArray(g.members) ? g.members : [];
+        const at = (g.memberAt && typeof g.memberAt === 'object') ? g.memberAt : {};
+        const admins = Array.isArray(g.admins) ? g.admins : [];
+        const mods = Array.isArray(g.mods) ? g.mods : [];
+        const banned = Array.isArray(g.banned) ? g.banned : [];
+        const unchanged = {
+            applied: false, members: members.slice(), memberAt: {}, memberClaimAt: {}, banned: banned.slice(),
+            admins: admins.slice(), mods: mods.slice(), owner: g.owner || null,
+        };
+        for (const pk of members) if (at[pk] !== undefined) unchanged.memberAt[pk] = at[pk];
+        const bare = !g.owner && members.every((pk) => pk === self);
+        const role = g.owner && sender === g.owner ? 'owner' : admins.indexOf(sender) >= 0 ? 'admin' : mods.indexOf(sender) >= 0 ? 'mod' : 'other';
+        const listed = pkTags(tags, 'p');
+        if (!bare && role === 'other') return unchanged;
+        if (!bare && role === 'mod') {
+            if (listed.indexOf(self) < 0) return unchanged;
+            const res = groupAdmit({ members, memberAt: at, removedAt: g.removedAt, banned, candidates: listed, claimAt: o.claimAt, now: o.now, max: o.max, force: false });
+            return Object.assign({}, unchanged, { applied: true, members: res.members, memberAt: res.memberAt, memberClaimAt: res.memberClaimAt });
+        }
+        let owner = g.owner || null;
+        if (bare) {
+            const claimed = tagValues(tags, 'owner');
+            if (claimed.length && guardPk(claimed[0])) owner = claimed[0];
+        }
+        const bans = guardBanned(tagValues(tags, 'ban')).filter((pk) => pk !== owner && pk !== self);
+        const banSet = new Set(bans);
+        const next = listed.filter((pk) => !banSet.has(pk));
+        if (next.indexOf(self) < 0) return unchanged;
+        const nextSet = new Set(next);
+        const kept = members.filter((pk) => nextSet.has(pk) || (!!g.owner && pk === g.owner));
+        const res = groupAdmit({ members: kept, memberAt: at, removedAt: g.removedAt, banned: bans, candidates: next, claimAt: o.claimAt, now: o.now, max: o.max, force: true });
+        const roles = guardRoles(owner, res.members, tagValues(tags, 'admin'), tagValues(tags, 'mod'));
+        return { applied: true, members: res.members, memberAt: res.memberAt, memberClaimAt: res.memberClaimAt, banned: bans, admins: roles.admins, mods: roles.mods, owner };
+    }
+
+    function rosterSolicited(asked, sender, nowMs) {
+        if (!asked || typeof asked !== 'object') return false;
+        const el = Number(nowMs) - Number(asked.atMs);
+        return sender === asked.to && el >= 0 && el <= GUARD.rosterReplyWindowMs;
+    }
+
+    function joinDeclinedVerdict(pending, sender, reason) {
+        if (!pending) return 'ignore';
+        if (reason === 'full') return sender === pending.inviter ? 'full' : 'ignore';
+        return pendingJoinSkipsGate(pending, sender) ? 'declined' : 'ignore';
+    }
+
+    function pendingJoinSkipsGate(pending, sender) {
+        if (!pending || !sender) return false;
+        return sender === pending.inviter || (Array.isArray(pending.deciders) && pending.deciders.indexOf(sender) >= 0);
+    }
+
     G.NymGroupTools = {
         LIMITS, STRINGS, TYPES, CALL_SIGNALS, SLOWMODE_SECONDS, SLOWMODE_GRACE_SEC, LIVE_DURATIONS_SEC,
         REMINDER_OFFSETS_MIN, CALL_LINK_EXPIRY_SEC, RSVP_STATUSES, SUMMARY_KIND,
@@ -762,5 +973,7 @@
         coordDecimals, buildLocation, parseLocation, precisionText, geohashAccuracy, liveState, liveSupersedes,
         mapFrame, liveDurationLabel, availability, PICK_START_SPAN, pickAccuracy, pickZoomIn, pickZoomOut, pickTap,
         groupCapRoster,
+        GUARD, guardName, guardDescription, guardUrl, guardPk, guardPicture, pkTags, guardBanned, appendBan, guardRoles,
+        groupAdmit, groupBootstrap, rosterApply, rosterSolicited, joinDeclinedVerdict, pendingJoinSkipsGate,
     };
 })();

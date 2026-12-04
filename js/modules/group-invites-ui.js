@@ -240,7 +240,7 @@
             if (typeof this._gtPendingJoins === 'function') this._gtPendingJoins();
             const left = !!this.leftGroups && this.leftGroups.has(groupId);
             const joined = !!this.groupConversations && this.groupConversations.has(groupId) && !left;
-            const started = (!!this._pendingInviteJoins && this._pendingInviteJoins.has(groupId))
+            const started = (!isOwn && typeof this._gtPendingJoinFrom === 'function' && this._gtPendingJoinFrom(groupId, senderPubkey))
                 || (!!this._giAccepting && this._giAccepting.has(groupId));
             if (this._giAccepting && this._giAccepting.has(groupId)) return true;
             if (isOwn || joined || started) this._giReleaseMedia(senderPubkey);

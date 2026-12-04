@@ -129,25 +129,42 @@ const NYM_RICH_INLINE = [
 const NYM_RICH_MAX_DEPTH = 4;
 
 // Matches against the whole draft so lookbehinds still see the real preceding character.
-function nymRichFirstMatch(text, from, to, rx, accept) {
-    rx.lastIndex = from;
-    let m;
-    while ((m = rx.exec(text)) !== null) {
-        if (m.index >= to) break;
+function nymRichFirstMatch(scan, i, from, to, accept) {
+    let pos = from;
+    while (pos < to) {
+        const m = nymRichNextMatch(scan, i, pos);
+        if (m === null || m.index >= to) return null;
         if (m.index + m[0].length <= to && (!accept || accept(m))) return m;
-        rx.lastIndex = m.index + 1;
+        pos = m.index + 1;
     }
     return null;
 }
 
-function nymRichParseInline(text, from, to, depth) {
+function nymRichScan(text) {
+    return { text, from: NYM_RICH_INLINE.map(() => -1), found: NYM_RICH_INLINE.map(() => null) };
+}
+
+function nymRichNextMatch(scan, i, pos) {
+    const from = scan.from[i];
+    const found = scan.found[i];
+    if (from >= 0 && from <= pos && (found === null || found.index >= pos)) return found;
+    const rx = NYM_RICH_INLINE[i].rx;
+    rx.lastIndex = pos;
+    const m = rx.exec(scan.text);
+    scan.from[i] = pos;
+    scan.found[i] = m;
+    return m;
+}
+
+function nymRichParseInline(scan, from, to, depth) {
     const out = [];
     let pos = from;
     while (pos < to) {
         let best = null, spec = null;
         if (depth < NYM_RICH_MAX_DEPTH) {
-            for (const s of NYM_RICH_INLINE) {
-                const m = nymRichFirstMatch(text, pos, to, s.rx, s.atom ? (c) => nymRichTimestampLabel(c) != null : null);
+            for (let i = 0; i < NYM_RICH_INLINE.length; i++) {
+                const s = NYM_RICH_INLINE[i];
+                const m = nymRichFirstMatch(scan, i, pos, to, s.atom ? (c) => nymRichTimestampLabel(c) != null : null);
                 if (m && (!best || m.index < best.index)) { best = m; spec = s; }
             }
         }
@@ -176,7 +193,7 @@ function nymRichParseInline(text, from, to, depth) {
             reveal: [],
             children: spec.leaf
                 ? (innerEnd > innerStart ? [{ kind: 'text', start: innerStart, end: innerEnd }] : [])
-                : nymRichParseInline(text, innerStart, innerEnd, depth + 1)
+                : nymRichParseInline(scan, innerStart, innerEnd, depth + 1)
         });
         pos = end;
     }
@@ -184,7 +201,8 @@ function nymRichParseInline(text, from, to, depth) {
 }
 
 // Line prefixes first (they only count at a real line start), then inline constructs.
-function nymRichParseFlow(text, from, to, out) {
+function nymRichParseFlow(scan, from, to, out) {
+    const text = scan.text;
     let pos = from;
     while (pos < to) {
         let nl = text.indexOf('\n', pos);
@@ -199,13 +217,13 @@ function nymRichParseFlow(text, from, to, out) {
                     open: p.open, close: '',
                     // Block markers never reveal; Backspace at the start of the body removes the prefix (nymRichMarkerDelete).
                     reveal: [],
-                    children: nymRichParseInline(text, lineStart + p.open.length, lineEnd, 0)
+                    children: nymRichParseInline(scan, lineStart + p.open.length, lineEnd, 0)
                 });
                 handled = true;
             }
         }
         if (!handled && lineEnd > lineStart) {
-            const kids = nymRichParseInline(text, lineStart, lineEnd, 0);
+            const kids = nymRichParseInline(scan, lineStart, lineEnd, 0);
             for (let i = 0; i < kids.length; i++) out.push(kids[i]);
         }
         if (lineEnd < to) out.push({ kind: 'text', start: lineEnd, end: lineEnd + 1 });
@@ -258,10 +276,11 @@ function nymRichMarkerDelete(text, caret, forward) {
 function nymRichParseFormat(text) {
     const out = [];
     if (!text) return out;
+    const scan = nymRichScan(text);
     NYM_RICH_FENCE_RX.lastIndex = 0;
     let pos = 0, m;
     while ((m = NYM_RICH_FENCE_RX.exec(text)) !== null) {
-        if (m.index > pos) nymRichParseFlow(text, pos, m.index, out);
+        if (m.index > pos) nymRichParseFlow(scan, pos, m.index, out);
         const start = m.index, end = start + m[0].length;
         // The formatter also renders an unterminated trailing fence.
         const closed = m[0].length >= 6 && m[0].endsWith('```');
@@ -277,7 +296,7 @@ function nymRichParseFormat(text) {
         });
         pos = end;
     }
-    if (pos < text.length) nymRichParseFlow(text, pos, text.length, out);
+    if (pos < text.length) nymRichParseFlow(scan, pos, text.length, out);
     return out;
 }
 
@@ -285,7 +304,11 @@ Object.assign(NYM.prototype, {
 
     // Consumed by the input renderer in ui-context.js.
     _richParseFormat(text) {
-        return nymRichParseFormat(text);
+        if (typeof text === 'string' && text === this._richParseText && text.indexOf('<t:') === -1) return this._richParseTree;
+        const tree = nymRichParseFormat(text);
+        this._richParseText = text;
+        this._richParseTree = tree;
+        return tree;
     },
 
     _richMarkerDelete(text, caret, forward) {

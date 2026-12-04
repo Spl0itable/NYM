@@ -91,12 +91,14 @@ class Group {
     this.joinApproval = false,
     List<JoinRequest>? joinRequests,
     Map<String, int>? memberAt,
+    Map<String, int>? memberClaimAt,
     Map<String, int>? memberRemovedAt,
     Map<String, int>? invited,
     this.joinedVia,
   })  : joinRequests = joinRequests ?? <JoinRequest>[],
         invited = invited ?? <String, int>{},
         memberAt = memberAt ?? <String, int>{},
+        memberClaimAt = memberClaimAt ?? <String, int>{},
         memberRemovedAt = memberRemovedAt ?? <String, int>{},
         members = members ?? <String>[],
         mods = mods ?? <String>[],
@@ -156,6 +158,8 @@ class Group {
 
   final Map<String, int> memberAt;
 
+  final Map<String, int> memberClaimAt;
+
   final Map<String, int> memberRemovedAt;
 
   final Map<String, int> invited;
@@ -202,6 +206,7 @@ class Group {
         if (joinRequests.isNotEmpty)
           'joinRequests': joinRequests.map((r) => r.toJson()).toList(),
         if (memberAt.isNotEmpty) 'memberAt': memberAt,
+        if (memberClaimAt.isNotEmpty) 'memberClaimAt': memberClaimAt,
         if (memberRemovedAt.isNotEmpty) 'memberRemovedAt': memberRemovedAt,
         if (invited.isNotEmpty) GroupInvited.field: invited,
         if (joinedVia != null) 'joinedVia': joinedVia,
@@ -298,6 +303,7 @@ class Group {
             if (JoinRequest.fromJson(r) != null) JoinRequest.fromJson(r)!,
         ],
         memberAt: parseTimeMap(j['memberAt']),
+        memberClaimAt: parseTimeMap(j['memberClaimAt']),
         memberRemovedAt: parseTimeMap(j['memberRemovedAt']),
         invited: GroupInvited.normalize(j[GroupInvited.field]),
         joinedVia: j['joinedVia'] is String ? j['joinedVia'] as String : null,

@@ -320,15 +320,27 @@ Future<void> showPmContextMenu(
   Offset globalPosition,
 ) async {
   if (pubkey.isEmpty) return;
-  final root = Navigator.of(context, rootNavigator: true).context;
+  final items = pmRowMenuItems(context, ref, pubkey, at: globalPosition);
+  await showSidebarQuickMenu(context, globalPosition, items);
+}
+
+List<SidebarQuickMenuItem> pmRowMenuItems(
+  BuildContext context,
+  WidgetRef ref,
+  String pubkey, {
+  Offset? at,
+  BuildContext? root,
+}) {
+  if (pubkey.isEmpty) return const [];
+  final menu = root ?? Navigator.of(context, rootNavigator: true).context;
   final controller = ref.read(nostrControllerProvider);
   final notifier = ref.read(appStateProvider.notifier);
   final isBlocked = ref.read(appStateProvider).blockedUsers.contains(pubkey);
 
-  final items = <SidebarQuickMenuItem>[
+  return <SidebarQuickMenuItem>[
     ...chatNavSidebarItems(ref, 'pm-${pubkey.toLowerCase()}'),
     ...folderSidebarItems(context, ref, 'pm-${pubkey.toLowerCase()}',
-        at: globalPosition, root: root),
+        at: at, root: menu),
     ...chatLockSidebarItems(ref, 'pm-${pubkey.toLowerCase()}'),
     ...chatToolSidebarItems(context, PmLogic.pmStorageKey(pubkey)),
     SidebarQuickMenuItem(
@@ -342,15 +354,14 @@ Future<void> showPmContextMenu(
       svg: NymIcons.logout,
       danger: true,
       onSelected: () async {
-        if (!root.mounted) return;
+        if (!menu.mounted) return;
         final ok = await showAppConfirm(
-          root,
+          menu,
           tr('Delete this PM conversation?'),
           danger: true,
           okLabel: tr('Delete'),
         );
-        if (!ok || !root.mounted) return;
-        // Mark read and drop the unread count so no stale badge survives.
+        if (!ok || !menu.mounted) return;
         final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         notifier.markChannelRead(pubkey, nowSec);
         notifier.markChannelRead(PmLogic.pmStorageKey(pubkey), nowSec);
@@ -366,6 +377,37 @@ Future<void> showPmContextMenu(
       },
     ),
   ];
+}
 
-  await showSidebarQuickMenu(context, globalPosition, items);
+List<SidebarQuickMenuItem> groupRowMenuItems(
+  BuildContext context,
+  WidgetRef ref,
+  String groupId, {
+  Offset? at,
+  BuildContext? root,
+}) {
+  final menu = root ?? Navigator.of(context, rootNavigator: true).context;
+  final controller = ref.read(nostrControllerProvider);
+  return <SidebarQuickMenuItem>[
+    ...chatNavSidebarItems(ref, 'group-$groupId'),
+    ...folderSidebarItems(context, ref, 'group-$groupId', at: at, root: menu),
+    ...chatLockSidebarItems(ref, 'group-$groupId'),
+    ...chatToolSidebarItems(context, 'group-$groupId'),
+    SidebarQuickMenuItem(
+      label: tr('Leave conversation'),
+      svg: NymIcons.logout,
+      danger: true,
+      onSelected: () async {
+        if (!menu.mounted) return;
+        final ok = await showAppConfirm(
+          menu,
+          tr('Leave and delete this group conversation?'),
+          danger: true,
+          okLabel: tr('Leave'),
+        );
+        if (!ok || !menu.mounted) return;
+        await controller.leaveGroup(groupId);
+      },
+    ),
+  ];
 }

@@ -181,6 +181,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _landingFocus = FocusNode();
   String _search = '';
   String _pane = 'appearance';
+  int _profileFormRev = 0;
 
   /// Inline error under the transfer field.
   String? _transferError;
@@ -199,6 +200,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   // Section expanded state, all open by default; restored and persisted per toggle.
   final Map<String, bool> _open = {
+    'profile': true,
     'appearance': true,
     'privacy': true,
     'pms': true,
@@ -466,6 +468,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final privacy = _privacy(settings, ctrl);
     final sections = <_SectionSpec>[
+      _SectionSpec(
+        key: 'profile',
+        title: tr('Profile & Keys'),
+        groups: _profileKeys(),
+      ),
       _SectionSpec(
         key: 'appearance',
         title: tr('Appearance'),
@@ -1522,7 +1529,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 child: NymOutlineButton(
                   key: const Key('keyBackupOpenDetails'),
                   label: tr("View or Edit Nym's Details"),
-                  onPressed: () => NickEditModal.open(context),
+                  onPressed: _openNymDetails,
                 ),
               ),
             ),
@@ -2584,8 +2591,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     ];
   }
 
+  void _openNymDetails() {
+    NickEditModal.open(context).then((_) {
+      if (mounted) setState(() => _profileFormRev++);
+    });
+  }
+
+  List<_GroupSpec> _profileKeys() => [
+        _GroupSpec(
+          text: [
+            tr('Nickname'),
+            tr('Avatar'),
+            tr('Banner'),
+            tr('Bio'),
+            tr('Bitcoin Lightning Address'),
+            tr('Full Public Key (npub)'),
+            tr('nsec (Nostr Private Key)'),
+            tr('Post-quantum recovery code'),
+            tr('Randomize'),
+            tr('Save'),
+          ].join(' '),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 20),
+            child: NickEditModal(
+              key: ValueKey('profileKeysSettings-$_profileFormRev'),
+              embedded: true,
+            ),
+          ),
+        ),
+      ];
+
   List<_GroupSpec> _data(Settings s, SettingsController ctrl) {
     final transfers = ref.watch(visibleSettingsTransfersProvider);
+    final keyBackupText = '${tr('Cloud Key Backup')} '
+        '${keyBackupHint(passkeyOnly: ref.watch(keyBackupStoresProvider).isEmpty)}';
     return [
       // Keep-alive first, offered only where the platform can honor it.
       if (BackgroundConnectivityService.isSupported)
@@ -2628,6 +2667,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         onChanged:
             _cachePMsPending ? null : (v) => unawaited(_onCachePMsFlip(v)),
       ),
+      if (canShowKeyBackup(ref))
+        _GroupSpec(
+          text: keyBackupText,
+          child: const Padding(
+            padding: EdgeInsets.only(bottom: 20),
+            child: KeyBackupActions(key: ValueKey('dataKeyBackup')),
+          ),
+        ),
       _GroupSpec(
         text: tr('Transfer Settings to Another User Recipient npub or hex '
             'pubkey Send Transfers your nickname, avatar, and all '
@@ -3015,7 +3062,7 @@ extension _ChatLockSettings on _SettingsScreenState {
       if (!mounted) return;
       if (!ok) {
         ref.read(remotePanicRevisionProvider.notifier).state++;
-        NickEditModal.open(context);
+        _openNymDetails();
         return;
       }
     }

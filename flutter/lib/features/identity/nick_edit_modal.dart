@@ -43,7 +43,9 @@ import '../media_notes/profile_image.dart';
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
 
 class NickEditModal extends ConsumerStatefulWidget {
-  const NickEditModal({super.key});
+  const NickEditModal({super.key, this.embedded = false});
+
+  final bool embedded;
 
   static Future<void> open(BuildContext context) {
     return showNymSheet<void>(
@@ -155,6 +157,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
   @override
   Widget build(BuildContext context) {
     final c = context.nym;
+    if (widget.embedded) return _embeddedForm(c);
     final media = MediaQuery.of(context);
     final keyboardInset = media.viewInsets.bottom;
     final content = SingleChildScrollView(
@@ -703,7 +706,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
               _nsecRow(c),
               const SizedBox(height: 16),
               _pqRootRow(c),
-              if (canShowKeyBackup(ref)) ...[
+              if (!widget.embedded && canShowKeyBackup(ref)) ...[
                 const SizedBox(height: 16),
                 const KeyBackupActions(),
               ],
@@ -1084,6 +1087,46 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
         _privkeyGroup(c),
       ];
 
+  Widget _embeddedForm(NymColors c) => Column(
+        key: const ValueKey('profileKeysForm'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _nicknameGroup(c),
+          const SizedBox(height: 18),
+          _avatarGroup(c),
+          const SizedBox(height: 18),
+          _bannerGroup(c),
+          const SizedBox(height: 18),
+          _bioGroup(c),
+          const SizedBox(height: 18),
+          _lightningGroup(c),
+          const SizedBox(height: 12),
+          DialogActions(
+            children: [
+              ModalChrome.iconButton(
+                  c, tr('Randomize'), _saving ? null : _randomize),
+              ModalChrome.sendButton(
+                c,
+                tr('Save'),
+                _saving ? null : _save,
+                child: _saving
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: c.primary),
+                      )
+                    : null,
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          _pubkeySlideout(c),
+          const SizedBox(height: 18),
+          _privkeyGroup(c),
+        ],
+      );
+
   Widget _actions(NymColors c) {
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1340,7 +1383,22 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     }
     if (!mounted) return;
     setState(() => _saving = false);
-    Navigator.of(context).pop();
+    if (widget.embedded) {
+      if (ok) {
+        setState(() {
+          if (includeName) {
+            _originalNick = normalizeNym(_nick.text, pubkey: _owner);
+            _nick.text = _originalNick;
+          }
+          _originalBio = _bio.text;
+          _originalLightning = _lightning.text;
+          _origAvatarUrl = _currentAvatarUrl;
+          _origBannerUrl = _currentBannerUrl;
+        });
+      }
+    } else {
+      Navigator.of(context).pop();
+    }
     showToast(ok ? tr('Profile updated') : tr('Could not save profile'));
   }
 

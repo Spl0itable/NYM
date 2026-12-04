@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../../../core/constants/app_distribution.dart';
+
 const String kDefaultPasskeyRpId = 'web.nymchat.app';
 const String kGoogleIosClientId =
     '435441872913-8lb1h9498kapbl00am68t046it4dv0iu.apps.googleusercontent.com';
@@ -17,6 +19,7 @@ class KeyBackupConfig {
     this.appleCloudKitContainer = kAppleCloudKitContainer,
     this.passkeyBackup = false,
     this.passkeyRpId = kDefaultPasskeyRpId,
+    this.googleSignIn = true,
   });
 
   static const KeyBackupConfig environment = KeyBackupConfig(
@@ -34,6 +37,7 @@ class KeyBackupConfig {
         String.fromEnvironment('PASSKEY_BACKUP', defaultValue: 'true') == 'true',
     passkeyRpId: String.fromEnvironment('PASSKEY_RP_ID',
         defaultValue: kDefaultPasskeyRpId),
+    googleSignIn: !kZapstoreBuild,
   );
 
   final String googleIosClientId;
@@ -43,9 +47,10 @@ class KeyBackupConfig {
   final String appleCloudKitContainer;
   final bool passkeyBackup;
   final String passkeyRpId;
+  final bool googleSignIn;
 
   bool googleEnabledOn(TargetPlatform platform, {bool web = kIsWeb}) {
-    if (web) return false;
+    if (web || !googleSignIn) return false;
     switch (platform) {
       case TargetPlatform.android:
         return googleServerClientId.isNotEmpty;

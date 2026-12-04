@@ -14,6 +14,7 @@ import '../../../widgets/common/keyboard_inset_dialog.dart';
 import '../../i18n/i18n.dart';
 import '../modal_chrome.dart';
 import 'cloudkit_backup_store.dart';
+import 'key_backup_config.dart';
 import 'key_backup_crypto.dart';
 import 'key_backup_service.dart';
 import 'key_backup_store.dart';
@@ -762,13 +763,17 @@ class _LegacyBackups {
   }
 }
 
-String passkeyErrorMessage(PasskeyBackupError error) => switch (error) {
+String passkeyErrorMessage(PasskeyBackupError error, {bool? googleSignIn}) =>
+    switch (error) {
       PasskeyBackupError.notFound ||
       PasskeyBackupError.noCredential =>
         tr('No key backup is linked to this passkey.'),
-      PasskeyBackupError.unsupported => tr(
-          "This passkey provider can't hold a key backup. Try a different "
-          'passkey provider, or use Continue with Google.'),
+      PasskeyBackupError.unsupported =>
+        (googleSignIn ?? KeyBackupConfig.environment.googleSignIn)
+            ? tr("This passkey provider can't hold a key backup. Try a "
+                'different passkey provider, or use Continue with Google.')
+            : tr("This passkey provider can't hold a key backup. Try a "
+                'different passkey provider.'),
       PasskeyBackupError.blobFailed => tr(
           "The passkey didn't save the backup. Try again, or use a different "
           'passkey provider.'),

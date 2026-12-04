@@ -1958,6 +1958,30 @@ Object.assign(NYM.prototype, {
         l.foreground = true;
         l.graceUntil = now + this.PROXY_DOWN.resumeGraceMs;
         l.epoch++;
+        this._cutFramelessWaits();
+    },
+
+    _cutFramelessWaits() {
+        if (!this.useRelayProxy) return;
+        const waits = [];
+        if (this._poolBackoffWait) {
+            clearTimeout(this._poolBackoffWait.timer);
+            this._poolBackoffWait = null;
+            this._poolBackoffStep = 0;
+            this._poolReconnecting = false;
+            this._schedulePoolReconnect({ quick: true, closed: true });
+        }
+        if (this._shardBackoffWaits) {
+            for (const [id, w] of this._shardBackoffWaits) {
+                waits.push(w);
+                if (this._shardBackoffStep) this._shardBackoffStep.delete(id);
+            }
+            this._shardBackoffWaits.clear();
+        }
+        for (const w of waits) {
+            clearTimeout(w.timer);
+            w.fire();
+        }
     },
 
     _proxyLinkOffline() {
@@ -2034,6 +2058,14 @@ Object.assign(NYM.prototype, {
         if (this._poolRelayLastSeen) this._poolRelayLastSeen.clear();
         this._poolReconnecting = false;
         this._poolReconnectRetries = 0;
+        this._proxyDown = null;
+        if (this._poolBackoffWait) clearTimeout(this._poolBackoffWait.timer);
+        this._poolBackoffWait = null;
+        if (this._shardBackoffWaits) {
+            for (const w of this._shardBackoffWaits.values()) clearTimeout(w.timer);
+            this._shardBackoffWaits.clear();
+        }
+        if (this._shardReconnecting) this._shardReconnecting.clear();
 
         this.useRelayProxy = false;
         this._poolFallbackActive = true;
@@ -2093,7 +2125,7 @@ Object.assign(NYM.prototype, {
             this._poolReconnecting = false;
             this._bgPoolReconnectInFlight = true;
 
-            const attempt = this._connectToRelayPool()
+            const attempt = this._connectToRelayPool({ confirm: true })
                 .then(() => {
                     this._bgPoolReconnectInFlight = false;
                     if (this._userDirectMode) {
@@ -2555,10 +2587,14 @@ Object.assign(NYM.prototype, {
 
         const now = Date.now();
         const rateLimited = !!(opts && opts.rateLimited);
+        const frameless = !!(opts && opts.frameless);
+        const cuttable = frameless && !rateLimited;
         if (!rateLimited && !(opts && opts.closed) && this._lastPoolReconnectSchedule && now - this._lastPoolReconnectSchedule < 2000) return;
         this._lastPoolReconnectSchedule = now;
         const from = this._poolReconnectRetries || 0;
-        const stepUp = rateLimited ? Math.max(0, RATE_LIMIT_RECONNECT_STEP - from) : 0;
+        const floor = Math.max(rateLimited ? RATE_LIMIT_RECONNECT_STEP : 0, frameless ? (this._poolBackoffStep || 0) : 0);
+        const stepUp = Math.max(0, floor - from);
+        if (frameless && !(opts && opts.quick)) this._poolBackoffStep = from + stepUp + 1;
 
         const attempt = (retries, quick) => {
             if (this._isAnyWorkerPoolOpen()) {
@@ -2571,12 +2607,19 @@ Object.assign(NYM.prototype, {
                 return;
             }
 
-            const delay = this._poolReconnectDelay(quick ? -1 : retries + stepUp, Math.random());
+            const delay = frameless
+                ? this._shardReconnectDelay(quick ? -1 : retries + stepUp, Math.random())
+                : this._poolReconnectDelay(quick ? -1 : retries + stepUp, Math.random());
             this.updateConnectionStatus(retries > 0
                 ? `Reconnecting (attempt ${retries + 1})...`
                 : 'Reconnecting...');
 
-            setTimeout(() => {
+            const fire = () => {
+                if (this._poolBackoffWait && this._poolBackoffWait.fire === fire) this._poolBackoffWait = null;
+                if (!this.useRelayProxy) {
+                    this._poolReconnecting = false;
+                    return;
+                }
                 // Another path may have reconnected while we waited.
                 if (this._isAnyWorkerPoolOpen()) {
                     this._poolReconnecting = false;
@@ -2613,7 +2656,9 @@ Object.assign(NYM.prototype, {
                             this._fallbackToDirectConnections();
                         }
                     });
-            }, delay);
+            };
+            const timer = setTimeout(fire, delay);
+            if (cuttable && !quick) this._poolBackoffWait = { timer, fire };
         };
 
         this._poolReconnecting = true;
@@ -2650,6 +2695,8 @@ Object.assign(NYM.prototype, {
             const delay = this._shardReconnectDelay(quick ? -1 : retries, Math.random());
             const next = quick ? retries : retries + 1;
             const fire = () => {
+                const waiting = this._shardBackoffWaits && this._shardBackoffWaits.get(shardId);
+                if (waiting && waiting.fire === fire) this._shardBackoffWaits.delete(shardId);
                 const stillDown = this.poolSockets.find(p => p.id === shardId);
                 if (stillDown && stillDown.ws && stillDown.ws.readyState === WebSocket.OPEN) {
                     this._shardReconnecting.delete(shardId);
@@ -2680,14 +2727,19 @@ Object.assign(NYM.prototype, {
                         attempt(next, false);
                     });
             };
-            setTimeout(fire, delay);
+            const timer = setTimeout(fire, delay);
+            if (cuttable && !quick) {
+                if (!this._shardBackoffWaits) this._shardBackoffWaits = new Map();
+                this._shardBackoffWaits.set(shardId, { timer, fire });
+            }
         };
 
+        const cuttable = !!(opts && opts.frameless && !opts.rateLimited);
         let from = 0;
-        if (opts && opts.rateLimited) {
-            if (!this._shardRateStep) this._shardRateStep = new Map();
-            from = Math.max(RATE_LIMIT_RECONNECT_STEP, this._shardRateStep.get(shardId) || 0);
-            if (!opts.quick) this._shardRateStep.set(shardId, from + 1);
+        if (opts && (opts.rateLimited || opts.frameless)) {
+            if (!this._shardBackoffStep) this._shardBackoffStep = new Map();
+            from = Math.max(opts.rateLimited ? RATE_LIMIT_RECONNECT_STEP : 0, this._shardBackoffStep.get(shardId) || 0);
+            if (!opts.quick) this._shardBackoffStep.set(shardId, from + 1);
         }
         attempt(from, !!(opts && opts.quick));
     },
@@ -3095,7 +3147,7 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _connectToRelayPool() {
+    _connectToRelayPool(opts) {
         if (this._poolConnecting || this.poolSockets.some(p => p.ws && p.ws.readyState === WebSocket.CONNECTING)) {
             return Promise.reject(Object.assign(new Error('Connection already in progress'), { inProgress: true }));
         }
@@ -3135,7 +3187,7 @@ Object.assign(NYM.prototype, {
         const [firstShard, ...restShards] = shards;
 
         return new Promise((resolve, reject) => {
-            this._connectSinglePoolWorker(firstShard).then(() => {
+            this._connectSinglePoolWorker(firstShard, opts && opts.confirm ? { confirm: true } : undefined).then(() => {
                 this._poolConnecting = false;
                 this.poolReady = true;
                 this.connected = true;
@@ -3171,6 +3223,7 @@ Object.assign(NYM.prototype, {
 
     _connectSinglePoolWorker(shard, opts) {
         const host = opts && opts.alongside;
+        const confirm = !!(opts && opts.confirm);
         return new Promise((resolve, reject) => {
             const url = this._getRelayPoolUrl();
             if (!url) return reject(new Error('Relay proxy unavailable on this host'));
@@ -3211,14 +3264,14 @@ Object.assign(NYM.prototype, {
             }
 
             const timeout = setTimeout(() => {
-                if (ws.readyState !== WebSocket.OPEN) {
+                if (ws.readyState !== WebSocket.OPEN || (confirm && !poolEntry._framed)) {
                     try { ws.close(); } catch (_) { }
                     reject(new Error(`Pool worker ${shard.id} connection timeout`));
                 }
             }, POOL_CONNECT_TIMEOUT_MS);
 
             ws.onopen = () => {
-                clearTimeout(timeout);
+                if (!confirm) clearTimeout(timeout);
                 wasOpen = true;
 
                 ws.send(JSON.stringify(['RELAYS', {
@@ -3241,7 +3294,7 @@ Object.assign(NYM.prototype, {
                 this._flushHeldEvents();
                 this._resendPoolUnacked(poolEntry);
 
-                resolve(poolEntry);
+                if (!confirm) resolve(poolEntry);
             };
 
             ws.onmessage = (event) => {
@@ -3257,7 +3310,14 @@ Object.assign(NYM.prototype, {
                     if (!Array.isArray(msg)) return;
 
                     const msgType = msg[0];
-                    if (!poolEntry._framed && this._shardRateStep) this._shardRateStep.delete(poolEntry.id);
+                    if (!poolEntry._framed) {
+                        if (this._shardBackoffStep) this._shardBackoffStep.delete(poolEntry.id);
+                        this._poolBackoffStep = 0;
+                        if (confirm) {
+                            clearTimeout(timeout);
+                            resolve(poolEntry);
+                        }
+                    }
                     poolEntry._framed = true;
 
                     if (poolEntry._pendingFor) {
@@ -3370,7 +3430,10 @@ Object.assign(NYM.prototype, {
                 }
 
                 // Skip reconnect logic if this socket was intentionally closed.
-                if (poolEntry._closing) return;
+                if (poolEntry._closing) {
+                    if (confirm && !poolEntry._framed) reject(new Error(`Pool worker ${shard.id} closed before its first frame`));
+                    return;
+                }
 
                 // Never opened: the caller's retry loop handles initial failures.
                 if (!wasOpen) {
@@ -3378,9 +3441,16 @@ Object.assign(NYM.prototype, {
                     return;
                 }
 
+                if (confirm && !poolEntry._framed) {
+                    poolEntry.ws = null;
+                    reject(new Error(`Pool worker ${shard.id} closed before its first frame`));
+                    return;
+                }
+
                 const rateLimited = this._closeNamesRateLimit(event);
-                if (rateLimited && !poolEntry._framed) this._proxyDownFailure(Date.now(), shard.id, this.poolSockets.length, true);
-                const quick = (!rateLimited || !!poolEntry._framed) && this._reconnectQuick(poolEntry._openedAt ? Date.now() - poolEntry._openedAt : null);
+                const frameless = !poolEntry._framed;
+                const down = frameless && this._proxyDownFailure(Date.now(), shard.id, this.poolSockets.length, rateLimited);
+                const quick = !frameless && this._reconnectQuick(poolEntry._openedAt ? Date.now() - poolEntry._openedAt : null);
                 this._noteLiveGap(poolEntry._upstreamAt, true);
                 if (!this._reconnectingShards) this._reconnectingShards = new Set();
                 this._reconnectingShards.add(shard.id);
@@ -3396,14 +3466,22 @@ Object.assign(NYM.prototype, {
                 this._mergePoolStatus();
                 this._syncLegacyPoolSocket();
 
+                if (down && !this.poolSockets.some((p) => p._framed && p.ws && p.ws.readyState === WebSocket.OPEN)) {
+                    this.poolReady = false;
+                    this.connected = false;
+                    console.warn('[NYM] The proxy keeps closing connections before any frame, falling back to direct connections');
+                    this._fallbackToDirectConnections();
+                    return;
+                }
+
                 // If all workers are down, rebuild the pool; the direct app relay staying up must not suppress this.
                 if (!this._isAnyWorkerPoolOpen()) {
                     this.poolReady = false;
                     this.connected = false;
                     this.updateConnectionStatus('Disconnected');
-                    this._schedulePoolReconnect({ quick, rateLimited, closed: true });
+                    this._schedulePoolReconnect({ quick, rateLimited, closed: true, frameless });
                 } else {
-                    this._reconnectPoolShard(shard, { quick, rateLimited });
+                    this._reconnectPoolShard(shard, { quick, rateLimited, frameless });
                 }
             };
 
@@ -6817,6 +6895,7 @@ Object.assign(NYM.prototype, {
     },
 
     async fetchProfileFromRelay(pubkey) {
+        if (/^mesh:/.test(String(pubkey || ''))) return null;
         return new Promise((resolve) => {
             this.profileFetchQueue.push({ pubkey, resolve });
 

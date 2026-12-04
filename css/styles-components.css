@@ -432,6 +432,13 @@ html.nym-first-lang #setupModal {
     margin-bottom: 16px;
 }
 
+.profile-keys-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .mobile-only {
     display: none;
 }

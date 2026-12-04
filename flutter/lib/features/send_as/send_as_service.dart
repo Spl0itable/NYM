@@ -312,9 +312,11 @@ class SendAsService {
     }).whenComplete(() => inFlight--);
   }
 
-  Future<void> publishPlain(SendAsSender s, NostrEvent event) {
+  Future<void> publishPlain(SendAsSender s, NostrEvent event,
+      {List<String> geoRelays = const []}) {
     if (_closed) return Future.value();
-    return _serial<void>(s, (lane) => lane.transport.publishPlain(event));
+    return _serial<void>(s,
+        (lane) => lane.transport.publishPlain(event, geoRelays: geoRelays));
   }
 
   Stream<Map<String, dynamic>> botChannelLines(

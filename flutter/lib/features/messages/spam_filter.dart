@@ -1,6 +1,8 @@
 /// Heuristic content spam filter; unicode patterns use `\u` escapes to match the JS exactly.
 library;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 /// Pure static detector; gate booleans default to `true` like the PWA.
 class SpamFilter {
   SpamFilter._();
@@ -113,11 +115,46 @@ class SpamFilter {
         .trim();
   }
 
+  @visibleForTesting
+  static int debugChecks = 0;
+
+  static const int _verdictCap = 5000;
+  static final Map<String, (String, bool, bool, bool)> _verdicts =
+      <String, (String, bool, bool, bool)>{};
+
+  static void clearVerdicts() => _verdicts.clear();
+
+  static bool isSpamMessageFor(
+    String id,
+    Object? content, {
+    bool enabled = true,
+    bool aggressive = true,
+  }) {
+    if (id.isEmpty || content is! String) {
+      return isSpamMessage(content, enabled: enabled, aggressive: aggressive);
+    }
+    final hit = _verdicts[id];
+    if (hit != null &&
+        hit.$2 == enabled &&
+        hit.$3 == aggressive &&
+        hit.$1 == content) {
+      return hit.$4;
+    }
+    final verdict =
+        isSpamMessage(content, enabled: enabled, aggressive: aggressive);
+    if (hit == null && _verdicts.length >= _verdictCap) {
+      _verdicts.remove(_verdicts.keys.first);
+    }
+    _verdicts[id] = (content, enabled, aggressive, verdict);
+    return verdict;
+  }
+
   static bool isSpamMessage(
     Object? content, {
     bool enabled = true,
     bool aggressive = true,
   }) {
+    debugChecks++;
     if (enabled == false) return false;
     if (content is! String) return false;
 

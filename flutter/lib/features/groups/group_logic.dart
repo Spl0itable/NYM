@@ -38,6 +38,22 @@ const int kGroupRosterRepairCooldownMs = 300000;
 
 const int kGroupReactionBatchMs = 1500;
 
+const int kGroupNameMax = 40;
+
+const int kGroupDescriptionMax = 150;
+
+const int kGroupUrlMax = 500;
+
+const int kGroupPictureDataMax = 2048;
+
+const int kGroupPictureUrlMax = 500;
+
+const int kGroupBannedMax = 200;
+
+const int kGroupRolesMax = 100;
+
+const int kGroupRosterReplyWindowMs = 120000;
+
 /// After this long offline, members' stored ephemeral keys may have expired off relays, so re-exchange them.
 const int kGroupResyncOfflineGapSec = 3 * 24 * 60 * 60;
 
@@ -80,10 +96,12 @@ GroupCapResult groupCapRoster({
 }
 
 class GroupAdmitResult {
-  const GroupAdmitResult(this.added, this.evicted, this.refused);
+  const GroupAdmitResult(this.added, this.evicted, this.refused,
+      [this.skipped = const []]);
   final List<String> added;
   final List<String> evicted;
   final List<String> refused;
+  final List<String> skipped;
 
   bool get changed => added.isNotEmpty || evicted.isNotEmpty;
 }
@@ -704,8 +722,7 @@ class GroupLogic {
     final owner = g.createdBy;
     if (owner != null && owner.isNotEmpty) return owner == sender;
     if (claimedOwner != sender) return false;
-    if (genesis == true) return genesisOwner == sender;
-    return isMember(g, sender);
+    return genesis == true && genesisOwner == sender;
   }
 
   static bool canAdminister(Group g, String pubkey) =>
@@ -750,75 +767,241 @@ class GroupLogic {
     ];
   }
 
+  static int claimOf(Group g, String pk) =>
+      g.memberClaimAt[pk] ?? g.memberAt[pk] ?? 0;
+
   static GroupAdmitResult admitMembers(
     Group g,
     Map<String, int> candidates, {
     bool respectRemovals = true,
     int max = kMaxGroupMembers,
+    int? now,
+    bool keepClaimAt = false,
+    Map<String, int>? claims,
   }) {
     final known = g.members.toSet();
-    final fresh = <String, int>{};
+    final nowSec = now ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    var newest = 0;
+    for (final pk in g.members) {
+      final at = g.memberAt[pk] ?? 0;
+      if (at > newest) newest = at;
+    }
+    final admitAt = nowSec > newest ? nowSec : newest;
+    var free = max - g.members.length;
+    final added = <String>[];
+    final refused = <String>[];
+    final skipped = <String>[];
     candidates.forEach((pk, rawAt) {
       if (pk.isEmpty) return;
       final at = rawAt < 0 ? 0 : rawAt;
+      final givenClaim = claims?[pk];
+      final claim = givenClaim == null ? at : (givenClaim < 0 ? 0 : givenClaim);
       if (known.contains(pk)) {
-        final cur = g.memberAt[pk];
-        if (cur != null && at < cur) g.memberAt[pk] = at;
+        if (keepClaimAt) {
+          final cur = g.memberAt[pk];
+          if (cur != null && at < cur) g.memberAt[pk] = at;
+        }
         return;
       }
-      if (g.banned.contains(pk)) return;
-      if (respectRemovals && (g.memberRemovedAt[pk] ?? -1) > at) return;
-      final prev = fresh[pk];
-      if (prev == null || at < prev) fresh[pk] = at;
+      if (g.banned.contains(pk) ||
+          (respectRemovals && (g.memberRemovedAt[pk] ?? -1) > claim)) {
+        skipped.add(pk);
+        return;
+      }
+      if (free <= 0) {
+        refused.add(pk);
+        return;
+      }
+      g.members.add(pk);
+      known.add(pk);
+      g.memberAt[pk] = keepClaimAt ? at : admitAt;
+      if (!keepClaimAt || givenClaim != null) {
+        g.memberClaimAt[pk] = claim;
+      } else {
+        g.memberClaimAt.remove(pk);
+      }
+      added.add(pk);
+      free--;
     });
-    final r = groupCapRoster(
-      max: max,
-      entries: [
-        for (final pk in g.members) GroupCapEntry(pk, g.memberAt[pk] ?? 0),
-        for (final e in fresh.entries) GroupCapEntry(e.key, e.value),
-      ],
-      banned: g.banned,
-    );
-    final keep = r.members.toSet();
-    final added = [
-      for (final pk in r.members)
-        if (!known.contains(pk)) pk,
-    ];
-    final evicted = [
-      for (final pk in g.members)
-        if (!keep.contains(pk)) pk,
-    ];
-    final refused = [
-      for (final pk in r.dropped)
-        if (!known.contains(pk)) pk,
-    ];
-    if (added.isEmpty && evicted.isEmpty) {
-      return GroupAdmitResult(const [], const [], refused);
-    }
-    final next = [
-      for (final pk in g.members)
-        if (keep.contains(pk)) pk,
-      ...added,
-    ];
-    g.members
-      ..clear()
-      ..addAll(next);
-    for (final pk in added) {
-      g.memberAt[pk] = fresh[pk]!;
-    }
-    for (final pk in evicted) {
-      g.memberAt.remove(pk);
-      g.mods.remove(pk);
-      g.admins.remove(pk);
-    }
-    return GroupAdmitResult(added, evicted, refused);
+    return GroupAdmitResult(added, const [], refused, skipped);
   }
+
+  static ({List<String> members, List<String> refused}) groupBootstrap({
+    required List<String> candidates,
+    String? self,
+    String? owner,
+    String? sender,
+    int max = kMaxGroupMembers,
+  }) {
+    final ordered = <String>[];
+    final seen = <String>{};
+    for (final pk in candidates) {
+      if (pk.isNotEmpty && seen.add(pk)) ordered.add(pk);
+    }
+    final chosen = <String>{};
+    for (final pk in [self, owner, sender]) {
+      if (pk != null && seen.contains(pk)) chosen.add(pk);
+    }
+    for (final pk in ordered) {
+      if (chosen.length >= max) break;
+      chosen.add(pk);
+    }
+    return (
+      members: [for (final pk in ordered) if (chosen.contains(pk)) pk],
+      refused: [for (final pk in ordered) if (!chosen.contains(pk)) pk],
+    );
+  }
+
+  static final RegExp _pkRe = RegExp(r'^[0-9a-f]{64}$');
+
+  static String _cutUnits(String s, int max) {
+    if (s.length <= max) return s;
+    var out = s.substring(0, max);
+    final last = out.codeUnitAt(out.length - 1);
+    if (last >= 0xD800 && last <= 0xDBFF) {
+      out = out.substring(0, out.length - 1);
+    }
+    return out;
+  }
+
+  static String? guardName(Object? v) {
+    if (v is! String) return null;
+    final s = _cutUnits(
+        v
+            .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim(),
+        kGroupNameMax);
+    return s.isEmpty ? null : s;
+  }
+
+  static String? guardDescription(Object? v) {
+    if (v is! String) return null;
+    if (v.isEmpty) return '';
+    final s = _cutUnits(
+        v
+            .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '')
+            .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+            .trim(),
+        kGroupDescriptionMax);
+    return s.isEmpty ? null : s;
+  }
+
+  static String? guardUrl(Object? v) {
+    if (v is! String) return null;
+    if (v.isEmpty) return '';
+    return RegExp(r'''^https://[^\s"'<>]+$''').hasMatch(v) &&
+            v.length <= kGroupUrlMax
+        ? v
+        : null;
+  }
+
+  static String? guardPk(Object? v) =>
+      v is String && _pkRe.hasMatch(v) ? v : null;
+
+  static String? guardPicture(Object? v) {
+    if (v is! String || v.isEmpty) return null;
+    if (RegExp(r'^https?://\S+$', caseSensitive: false).hasMatch(v)) {
+      return v.length <= kGroupPictureUrlMax ? v : null;
+    }
+    if (RegExp(r'^data:image/', caseSensitive: false).hasMatch(v)) {
+      return v.length <= kGroupPictureDataMax ? v : null;
+    }
+    return null;
+  }
+
+  static List<String> pkTags(Iterable<Object?> tags, String key) {
+    final out = <String>[];
+    for (final t in tags) {
+      if (t is! List || t.length < 2 || t[0] != key) continue;
+      final pk = guardPk(t[1]);
+      if (pk != null && !out.contains(pk)) out.add(pk);
+    }
+    return out;
+  }
+
+  static List<String> _tagValues(Iterable<Object?> tags, String key) => [
+        for (final t in tags)
+          if (t is List && t.length > 1 && t[0] == key) t[1],
+      ].whereType<String>().toList();
+
+  static List<String> guardBanned(Iterable<Object?> list) {
+    final out = <String>[];
+    for (final v in list) {
+      final pk = guardPk(v);
+      if (pk != null && !out.contains(pk)) out.add(pk);
+    }
+    return out.length > kGroupBannedMax
+        ? out.sublist(out.length - kGroupBannedMax)
+        : out;
+  }
+
+  static List<String> appendBan(List<String> banned, Object? target) {
+    final pk = guardPk(target);
+    final out = List<String>.of(banned);
+    if (pk == null || out.contains(pk)) return out;
+    out.add(pk);
+    return out.length > kGroupBannedMax
+        ? out.sublist(out.length - kGroupBannedMax)
+        : out;
+  }
+
+  static ({List<String> admins, List<String> mods}) guardRoles(String? owner,
+      Iterable<String> members, Iterable<Object?> admins, Iterable<Object?> mods) {
+    final mem = members.toSet();
+    final a = <String>[];
+    for (final v in admins) {
+      final pk = guardPk(v);
+      if (pk != null && mem.contains(pk) && pk != owner && !a.contains(pk)) {
+        a.add(pk);
+      }
+    }
+    final keptAdmins = a.length > kGroupRolesMax ? a.sublist(0, kGroupRolesMax) : a;
+    final m = <String>[];
+    for (final v in mods) {
+      final pk = guardPk(v);
+      if (pk != null &&
+          mem.contains(pk) &&
+          pk != owner &&
+          !keptAdmins.contains(pk) &&
+          !m.contains(pk)) {
+        m.add(pk);
+      }
+    }
+    return (
+      admins: keptAdmins,
+      mods: m.length > kGroupRolesMax ? m.sublist(0, kGroupRolesMax) : m,
+    );
+  }
+
+  static bool rosterSolicited(
+      ({String to, int atMs})? asked, String sender, int nowMs) {
+    if (asked == null || sender != asked.to) return false;
+    final elapsed = nowMs - asked.atMs;
+    return elapsed >= 0 && elapsed <= kGroupRosterReplyWindowMs;
+  }
+
+  static String joinDeclinedVerdict(
+      ({String inviter, List<String> deciders})? pending,
+      String sender,
+      String? reason) {
+    if (pending == null) return 'ignore';
+    if (reason == 'full') return sender == pending.inviter ? 'full' : 'ignore';
+    return pendingJoinSkipsGate(pending, sender) ? 'declined' : 'ignore';
+  }
+
+  static bool pendingJoinSkipsGate(
+          ({String inviter, List<String> deciders})? pending, String sender) =>
+      pending != null &&
+      sender.isNotEmpty &&
+      (sender == pending.inviter || pending.deciders.contains(sender));
 
   static void recordRemoval(Group g, String pubkey, int ts) {
     if (pubkey.isEmpty) return;
     final at = ts < 0 ? 0 : ts;
     if (at >= (g.memberRemovedAt[pubkey] ?? 0)) g.memberRemovedAt[pubkey] = at;
     g.memberAt.remove(pubkey);
+    g.memberClaimAt.remove(pubkey);
     if (g.memberRemovedAt.length > 200) {
       final keys = g.memberRemovedAt.keys.toList()
         ..sort((a, b) =>
@@ -852,62 +1035,58 @@ class GroupLogic {
 
   static bool applyRoster(
       Group g, List<List<String>> tags, String senderPubkey, String selfPubkey,
-      {int ts = 0}) {
+      {int ts = 0, int? now, int max = kMaxGroupMembers}) {
     final bootstrap = isBareShell(g, selfPubkey);
     if (!bootstrap && !canModerate(g, senderPubkey)) return false;
-    List<String> tagged(String k) => [
-          for (final t in tags)
-            if (t.length > 1 && t[0] == k) t[1]
-        ];
-    final members = tagged('p');
-    if (members.isEmpty) return false;
-    final banned = tagged('ban').toSet();
-    final known = g.members.toSet();
-    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final at = ts < 0 ? 0 : (ts < nowSec ? ts : nowSec);
-    for (final pk in members) {
-      final cur = g.memberAt[pk];
-      if (known.contains(pk) && cur != null && at < cur) g.memberAt[pk] = at;
+    final nowSec = now ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final claimAt = ts < 0 ? 0 : (ts < nowSec ? ts : nowSec);
+    final rosterMembers = pkTags(tags, 'p');
+    if (!bootstrap && !canAdminister(g, senderPubkey)) {
+      if (!rosterMembers.contains(selfPubkey)) return false;
+      admitMembers(g, {for (final pk in rosterMembers) pk: claimAt},
+          max: max, now: nowSec);
+      return true;
     }
-    final capped = groupCapRoster(
-      max: kMaxGroupMembers,
-      entries: [
-        for (final pk in members)
-          GroupCapEntry(pk, known.contains(pk) ? (g.memberAt[pk] ?? 0) : at),
-      ],
-      banned: banned,
-    ).members.toSet();
-    final next = members
-        .where((pk) => !banned.contains(pk) && capped.contains(pk))
-        .toSet()
-        .toList();
-    if (!next.contains(selfPubkey)) return false;
-    for (final pk in next) {
-      if (!known.contains(pk)) g.memberAt[pk] = at;
-    }
-    g.memberAt.removeWhere((pk, _) => !next.contains(pk));
-    final admins =
-        tagged('admin').where((pk) => next.contains(pk)).toSet().toList();
-    final mods = tagged('mod')
-        .where((pk) => next.contains(pk) && !admins.contains(pk))
-        .toSet()
-        .toList();
+    var owner = g.createdBy;
     if (bootstrap) {
-      final owner = tagValue(tags, 'owner');
-      if (owner != null && owner.isNotEmpty) g.createdBy = owner;
+      final claimed = guardPk(tagValue(tags, 'owner'));
+      if (claimed != null) owner = claimed;
     }
+    final banned = [
+      for (final pk in guardBanned(_tagValues(tags, 'ban')))
+        if (pk != owner && pk != selfPubkey) pk,
+    ];
+    final next = [
+      for (final pk in rosterMembers)
+        if (!banned.contains(pk)) pk,
+    ];
+    if (!next.contains(selfPubkey)) return false;
+    final keepOwner = g.createdBy;
+    final kept = [
+      for (final pk in g.members)
+        if (next.contains(pk) ||
+            (keepOwner != null && keepOwner.isNotEmpty && pk == keepOwner))
+          pk,
+    ];
+    g.memberAt.removeWhere((pk, _) => !kept.contains(pk));
+    g.memberClaimAt.removeWhere((pk, _) => !kept.contains(pk));
     g.members
       ..clear()
-      ..addAll(next);
+      ..addAll(kept);
     g.banned
       ..clear()
       ..addAll(banned);
+    admitMembers(g, {for (final pk in next) pk: claimAt},
+        respectRemovals: false, max: max, now: nowSec);
+    final roles = guardRoles(
+        owner, g.members, _tagValues(tags, 'admin'), _tagValues(tags, 'mod'));
+    g.createdBy = owner;
     g.admins
       ..clear()
-      ..addAll(admins);
+      ..addAll(roles.admins);
     g.mods
       ..clear()
-      ..addAll(mods);
+      ..addAll(roles.mods);
     return true;
   }
 
@@ -939,8 +1118,7 @@ class GroupLogic {
 
   static bool? verifyGenesis(String groupId, String? owner, String? nonce) {
     if (owner == null || nonce == null) return null;
-    final hexRe = RegExp(r'^[0-9a-f]{64}$', caseSensitive: false);
-    if (!hexRe.hasMatch(owner) || !hexRe.hasMatch(nonce)) return null;
+    if (guardPk(owner) == null || guardPk(nonce) == null) return null;
     return genesisId(owner, nonce) == groupId;
   }
 
@@ -1040,7 +1218,7 @@ class GroupLogic {
     final modKey = modEventKey(tags, eventId);
     switch (type) {
       case GroupControlType.removeMember:
-        final target = tagValue(tags, 'kick');
+        final target = guardPk(tagValue(tags, 'kick'));
         if (target == null) return GroupControlResult.invalid;
         if (isStaleModEvent(group, ts, modKey, targetPubkey: target)) {
           return GroupControlResult.stale;
@@ -1068,15 +1246,18 @@ class GroupLogic {
         group.mods.remove(target);
         group.admins.remove(target);
         final banned = _hasTag(tags, 'ban', '1');
-        if (banned && !group.banned.contains(target)) {
-          group.banned.add(target);
+        if (banned) {
+          final next = appendBan(group.banned, target);
+          group.banned
+            ..clear()
+            ..addAll(next);
         }
         _modLog(group,
             type: banned ? 'ban' : 'kick', actor: senderPubkey, target: target);
         return GroupControlResult.applied;
 
       case GroupControlType.unban:
-        final target = tagValue(tags, 'unban');
+        final target = guardPk(tagValue(tags, 'unban'));
         if (target == null) return GroupControlResult.invalid;
         if (isStaleModEvent(group, ts, modKey, targetPubkey: target)) {
           return GroupControlResult.stale;
@@ -1094,13 +1275,16 @@ class GroupLogic {
       case GroupControlType.promoteAdmin:
       case GroupControlType.revokeAdmin:
         final spec = groupRoleEvents[type]!;
-        final target = tagValue(tags, spec.tag);
+        final target = guardPk(tagValue(tags, spec.tag));
         if (target == null) return GroupControlResult.invalid;
         if (isStaleModEvent(group, ts, modKey, targetPubkey: target)) {
           return GroupControlResult.stale;
         }
         if (!roleEventAuthorized(group, spec, senderPubkey, target)) {
           return GroupControlResult.unauthorized;
+        }
+        if (spec.grant && !group.members.contains(target)) {
+          return GroupControlResult.invalid;
         }
         recordModEvent(group, ts, modKey, targetPubkey: target);
         final list = spec.list == 'admins' ? group.admins : group.mods;
@@ -1114,7 +1298,7 @@ class GroupLogic {
         return GroupControlResult.applied;
 
       case GroupControlType.transferOwner:
-        final newOwner = tagValue(tags, 'owner');
+        final newOwner = guardPk(tagValue(tags, 'owner'));
         if (newOwner == null) return GroupControlResult.invalid;
         // Ownership transfers keep global ordering.
         if (isStaleModEvent(group, ts, modKey)) {
@@ -1147,18 +1331,15 @@ class GroupLogic {
         final senderMods = canModerate(group, senderPubkey);
         final candidates = <String, int>{};
         final unbanned = <String>[];
-        for (final t in tags) {
-          if (t.isNotEmpty && t[0] == 'p' && t.length > 1) {
-            final pk = t[1];
-            if (group.banned.contains(pk)) {
-              if (!senderMods) continue;
-              group.banned.remove(pk);
-              unbanned.add(pk);
-            }
-            candidates[pk] = joinAt;
+        for (final pk in pkTags(tags, 'p')) {
+          if (group.banned.contains(pk)) {
+            if (!senderMods) continue;
+            group.banned.remove(pk);
+            unbanned.add(pk);
           }
+          candidates[pk] = joinAt;
         }
-        final admit = admitMembers(group, candidates);
+        final admit = admitMembers(group, candidates, now: nowSec);
         for (final pk in unbanned) {
           if (!group.members.contains(pk)) group.banned.add(pk);
         }
@@ -1171,7 +1352,7 @@ class GroupLogic {
 
       case GroupControlType.metadata:
         return _applyMetadata(group, tags, senderPubkey, ts,
-                deliberate: !piggyback)
+                deliberate: !piggyback, selfPubkey: selfPubkey)
             ? GroupControlResult.applied
             : GroupControlResult.noop;
 
@@ -1183,6 +1364,7 @@ class GroupLogic {
         recordRemoval(group, senderPubkey, ts);
         group.members.remove(senderPubkey);
         group.mods.remove(senderPubkey);
+        group.admins.remove(senderPubkey);
         _modLog(group,
             type: 'leave', actor: senderPubkey, target: senderPubkey);
         return GroupControlResult.applied;
@@ -1191,7 +1373,11 @@ class GroupLogic {
         // Idempotent per message, so no stale guard or lastModTs bump; the caller removes the message.
         final targetMessageId = tagValue(tags, 'e');
         if (targetMessageId == null) return GroupControlResult.invalid;
-        final targetAuthor = tagValue(tags, 'target_pubkey');
+        final rawAuthor = tagValue(tags, 'target_pubkey');
+        final targetAuthor = guardPk(rawAuthor);
+        if (rawAuthor != null && targetAuthor == null) {
+          return GroupControlResult.invalid;
+        }
         if (!canModerate(group, senderPubkey)) {
           return GroupControlResult.unauthorized;
         }
@@ -1214,14 +1400,21 @@ class GroupLogic {
     }
   }
 
+  static Map<String, String?> guardedMeta(List<List<String>> tags) => {
+        'name': guardName(tagValue(tags, 'subject')),
+        'avatar': guardUrl(tagValue(tags, 'avatar')),
+        'banner': guardUrl(tagValue(tags, 'banner')),
+        'description': guardDescription(tagValue(tags, 'description')),
+      };
+
   static bool _applyMetadata(
       Group g, List<List<String>> tags, String senderPubkey, int ts,
-      {bool deliberate = true}) {
+      {bool deliberate = true, String selfPubkey = ''}) {
     // A zero metadata timestamp is rejected.
     if (ts <= 0) return false;
     var changed = false;
     // Ownerless shell from a backfilled message: adopt the owner-only metadata sender as owner (deliberately looser than the PWA).
-    if (g.createdBy == null || g.createdBy!.isEmpty) {
+    if (isBareShell(g, selfPubkey)) {
       g.createdBy = senderPubkey;
       changed = true;
     } else if (!canAdminister(g, senderPubkey)) {
@@ -1233,22 +1426,23 @@ class GroupLogic {
       return changed;
     }
     final before = metaSnapshot(g);
-    final subject = tagValue(tags, 'subject');
+    final guarded = guardedMeta(tags);
+    final subject = guarded['name'];
     if (subject != null && subject.isNotEmpty && subject != g.name) {
       g.name = subject;
       changed = true;
     }
-    final avatar = tagValue(tags, 'avatar');
+    final avatar = guarded['avatar'];
     if (avatar != null && avatar != (g.avatar ?? '')) {
       g.avatar = avatar.isEmpty ? null : avatar;
       changed = true;
     }
-    final banner = tagValue(tags, 'banner');
+    final banner = guarded['banner'];
     if (banner != null && banner != (g.banner ?? '')) {
       g.banner = banner.isEmpty ? null : banner;
       changed = true;
     }
-    final desc = tagValue(tags, 'description');
+    final desc = guarded['description'];
     if (desc != null && desc != (g.description ?? '')) {
       g.description = desc.isEmpty ? null : desc;
       changed = true;
@@ -1288,7 +1482,7 @@ class GroupLogic {
     if (applyGroupToolsMeta(g, tags, ts)) changed = true;
     var confirmed = false;
     for (final f in Group.metaFields) {
-      final v = tagValue(tags, f == 'name' ? 'subject' : f);
+      final v = guarded[f];
       if (deliberate &&
           v != null &&
           v.isNotEmpty &&

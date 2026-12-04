@@ -36,7 +36,7 @@
 
     function groupOpen() {
         var g = groupMenu();
-        return !!(g && g.classList.contains('active') && !g.classList.contains('docked'));
+        return !!(g && g.classList.contains('active') && !g.classList.contains('docked') && !g.classList.contains('in-sheet'));
     }
 
     function pageState() {
@@ -794,6 +794,7 @@
     function wrapNav() {
         if (typeof NYM === 'undefined' || !NYM.prototype || typeof NYM.prototype._pushNavigation !== 'function' || NYM.prototype._pushNavigation._phone) return;
         var orig = NYM.prototype._pushNavigation;
+        var burst = false;
         var wrapped = function (entry) {
             remember(entry);
             if (!phone() || this._navigating) return orig.apply(this, arguments);
@@ -804,11 +805,15 @@
                     var merged = Object.assign({}, state || {});
                     if (base._nym_phone === 'chat' && !listOpen()) {
                         merged._nym_phone = 'chat';
-                        if (!gesture) {
+                        if (!gesture && !burst) {
                             merged._nym_depth = depth() || 1;
                             return history.replaceState(merged, title);
                         }
-                        gesture = false;
+                        if (gesture) {
+                            gesture = false;
+                            burst = true;
+                            Promise.resolve().then(function () { burst = false; });
+                        }
                         merged._nym_depth = depth() + 1;
                         return push.call(history, merged, title);
                     }

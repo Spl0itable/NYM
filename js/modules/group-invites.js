@@ -3,6 +3,7 @@
 
     const LIMITS = Object.freeze({
         pendingMax: 20,
+        perInviterMax: 3,
         inviteMaxAge: 30 * DAY,
         holdPerGroup: 50,
         holdTotal: 200,
@@ -214,10 +215,26 @@
         return list.sort((a, b) => (b.it - a.it) || cmpStr(a.gid, b.gid));
     }
 
-    function capPending(list, friends) {
+    function capPerInviter(list, evicted) {
         const out = list.slice();
+        for (;;) {
+            const count = new Map();
+            for (const i of out) count.set(i.by, (count.get(i.by) || 0) + 1);
+            let v = null;
+            for (const i of out) {
+                if (count.get(i.by) <= LIMITS.perInviterMax) continue;
+                if (!v || i.it < v.it || (i.it === v.it && cmpStr(i.gid, v.gid) < 0)) v = i;
+            }
+            if (!v) return out;
+            out.splice(out.indexOf(v), 1);
+            if (evicted) evicted.push(v.gid);
+        }
+    }
+
+    function capPending(list, friends) {
         const fr = Array.isArray(friends) ? friends : [];
         const evicted = [];
+        const out = capPerInviter(list, evicted);
         while (out.length > LIMITS.pendingMax || (out.length > 1 && storeBytes(out) > LIMITS.storeMaxBytes)) {
             const pool = out.filter((i) => fr.indexOf(i.by) < 0);
             const from = pool.length ? pool : out;
@@ -469,7 +486,7 @@
         }
         const kept = [];
         let total = 0;
-        for (const i of sortItems(out)) {
+        for (const i of sortItems(capPerInviter(out, null))) {
             if (kept.length >= LIMITS.pendingMax) break;
             if (kept.length && total + i.b > LIMITS.storeMaxBytes) continue;
             total += i.b;

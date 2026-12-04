@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import '../../core/utils/nym_utils.dart' show nymTags;
+
 typedef ActivityTyper = ({String? activity, bool bot});
 
 class UploadActivitySignal {
@@ -70,7 +72,7 @@ class UploadActivity {
         ['typing', status],
         if (status == 'start' && isKind(activity)) ['activity', activity!],
         [wireTag, channel],
-        if (nym.isNotEmpty) ['n', nym],
+        ...nymTags(nym),
       ];
 
   static UploadActivitySignal? decode(Object? tags) {

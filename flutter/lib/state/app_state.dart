@@ -519,7 +519,7 @@ class AppState {
         spam: (r) =>
             r is Message &&
             (r.isPM || r.isGroup || clientGatesActive) &&
-            SpamFilter.isSpamMessage(r.content,
+            SpamFilter.isSpamMessageFor(r.id, r.content,
                 enabled: appSpamFilterEnabled,
                 aggressive: appSpamFilterAggressive),
         gated: (r) =>
@@ -1489,12 +1489,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
   /// Fired on any group store mutation to drive the debounced cross-device group sync.
   void Function()? onGroupStoreChanged;
 
-  void Function(String groupId, List<String> evicted)? onGroupMembersEvicted;
-
-  void _reportEvicted(String groupId, List<String> evicted) {
-    if (evicted.isNotEmpty) onGroupMembersEvicted?.call(groupId, evicted);
-  }
-
   /// Storage key → last-read created_at (sec); only newer messages bump the unread badge.
   final Map<String, int> _channelLastRead = <String, int>{};
 
@@ -1974,6 +1968,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _dirtyReactionIds.clear();
     _droppedReactionIds.clear();
     _reactionLastAction.clear();
+    _liveReactionPairs.clear();
     _heldReactionIds.clear();
     _heldScopedReactions.clear();
     _channelMessageReaders.clear();
@@ -1986,6 +1981,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _msgByAnyId.clear();
     _convKeyByAnyId.clear();
     _channelPeople.clear();
+    SpamFilter.clearVerdicts();
     state = AppState.live(pubkey, nym);
     state.nymchatPubkeys.addAll(kTrustRootPubkeys);
     // Seeds Nymbot with its brand avatar and an always-online status so every surface renders it consistently.
@@ -2018,6 +2014,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _dirtyReactionIds.clear();
     _droppedReactionIds.clear();
     _reactionLastAction.clear();
+    _liveReactionPairs.clear();
     _heldReactionIds.clear();
     _heldScopedReactions.clear();
     _channelMessageReaders.clear();
@@ -2032,6 +2029,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _msgByAnyId.clear();
     _convKeyByAnyId.clear();
     _channelPeople.clear();
+    SpamFilter.clearVerdicts();
     state = AppState.empty();
   }
 
@@ -2169,6 +2167,15 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   /// `messageId:emoji:pubkey` → last action ts (sec); latest action wins on out-of-order delivery.
   final Map<String, int> _reactionLastAction = {};
+
+  final Set<String> _liveReactionPairs = <String>{};
+
+  void _noteLiveReaction(String messageId, String emoji, String reactor) {
+    _liveReactionPairs.add('$messageId\n$emoji\n$reactor');
+    if (_liveReactionPairs.length > 4000) {
+      _liveReactionPairs.remove(_liveReactionPairs.first);
+    }
+  }
   final Set<String> _heldReactionIds = {};
   final Map<String, Set<String>> _heldScopedReactions = {};
 
@@ -3261,7 +3268,11 @@ class AppStateNotifier extends StateNotifier<AppState> {
     for (final id in _dirtyReactionIds) {
       if (id.startsWith('_optim_')) continue;
       final e = _reactionEntriesOf(id);
-      if (e != null) entries[id] = e;
+      if (e != null) {
+        entries[id] = e;
+      } else {
+        _droppedReactionIds.add(id);
+      }
     }
     _dirtyReactionIds.clear();
     final dropped = {
@@ -3276,7 +3287,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (!_reactionDeltaOn) return;
     _dirtyReactionIds.addAll(delta.entries.keys);
     for (final id in delta.dropped) {
-      if (!_reactors.containsKey(id)) _droppedReactionIds.add(id);
+      if (_reactionEntriesOf(id) == null) _droppedReactionIds.add(id);
     }
   }
 
@@ -3345,6 +3356,16 @@ class AppStateNotifier extends StateNotifier<AppState> {
         : null;
   }
 
+  bool isChannelReactionKey(String id) {
+    final m = _msgByAnyId[id];
+    return m != null && !m.isPM && !m.isGroup;
+  }
+
+  List<String> reactionKeysOutsideChannels() => [
+        for (final id in _reactors.keys)
+          if (!isChannelReactionKey(id)) id,
+      ];
+
   /// True when [messageId] matches any stored message by event id or nymMessageId.
   bool isKnownMessageId(String messageId) {
     if (messageId.isEmpty) return false;
@@ -3361,6 +3382,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   }) {
     final byEmoji = _reactors.putIfAbsent(messageId, () => {});
     _droppedReactionIds.remove(messageId);
+    _noteLiveReaction(messageId, emoji, reactor);
     if (removed) {
       final reactors = byEmoji[emoji];
       if (reactors != null) {
@@ -4048,6 +4070,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     String? banner,
     String? description,
     List<String>? members,
+    List<String>? admins,
     List<String>? mods,
     int membersAt = 0,
     String? by,
@@ -4078,26 +4101,31 @@ class AppStateNotifier extends StateNotifier<AppState> {
       changed = true;
     }
     if (by != null) GroupLogic.noteMetaSetters(g, metaBefore, by);
-    var evicted = const <String>[];
     if (members != null) {
       final admit = GroupLogic.admitMembers(
           g, {for (final pk in members) pk: membersAt});
       if (admit.changed) changed = true;
-      evicted = admit.evicted;
+    }
+    final roles = GroupLogic.guardRoles(
+        g.createdBy, g.members, admins ?? g.admins, mods ?? const []);
+    if (admins != null && g.admins.isEmpty && roles.admins.isNotEmpty) {
+      g.admins.addAll(roles.admins);
+      changed = true;
     }
     if (mods != null && g.mods.isEmpty) {
-      for (final pk in mods) {
-        if (pk.isNotEmpty && !g.mods.contains(pk)) {
-          g.mods.add(pk);
-          changed = true;
-        }
+      final seeded = [
+        for (final pk in roles.mods)
+          if (!g.admins.contains(pk)) pk,
+      ];
+      if (seeded.isNotEmpty) {
+        g.mods.addAll(seeded);
+        changed = true;
       }
     }
     if (changed) {
       _scheduleEmit();
       _groupStoreChanged();
     }
-    _reportEvicted(groupId, evicted);
     return changed;
   }
 
@@ -4109,26 +4137,23 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   void mergeGroupFromMessage({
     required String groupId,
-    required String name,
-    required List<String> memberPubkeys,
+    String? name,
     required int timestampMs,
     String senderPubkey = '',
     bool hidden = false,
   }) {
     final existing = groupById(groupId);
-    final seenAt = timestampMs ~/ 1000;
+    final guardedName = GroupLogic.guardName(name);
     if (existing == null) {
       if (_leftGroups.contains(groupId) || hidden) return;
       final created = Group(
         id: groupId,
-        name: name,
+        name: guardedName ?? '',
         lastMessageTime: timestampMs,
       );
       if (senderPubkey.isNotEmpty) {
         GroupLogic.adoptMetaSetter(created, 'name', senderPubkey);
       }
-      GroupLogic.admitMembers(
-          created, {for (final pk in memberPubkeys) pk: seenAt});
       state.groups.add(created);
       _scheduleEmit();
       // A group learned from a message (missed invite) is synced immediately.
@@ -4136,13 +4161,12 @@ class AppStateNotifier extends StateNotifier<AppState> {
       return;
     }
     var changed = false;
-    final admit = GroupLogic.admitMembers(
-        existing, {for (final pk in memberPubkeys) pk: seenAt});
-    if (admit.changed) changed = true;
     final nameAuthoritative =
         senderPubkey.isNotEmpty && existing.createdBy == senderPubkey;
-    if (nameAuthoritative && name.isNotEmpty && name != existing.name) {
-      existing.name = name;
+    if (nameAuthoritative &&
+        guardedName != null &&
+        guardedName != existing.name) {
+      existing.name = guardedName;
       GroupLogic.adoptMetaSetter(existing, 'name', senderPubkey);
       changed = true;
     }
@@ -4154,7 +4178,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
       _scheduleEmit();
       _groupStoreChanged();
     }
-    _reportEvicted(groupId, admit.evicted);
   }
 
   Map<String, int> Function(String groupId)? groupMemberKeyTs;
@@ -4252,42 +4275,54 @@ class AppStateNotifier extends StateNotifier<AppState> {
         if (prof is! Map || state.users.containsKey(pk)) return;
         final name = prof['name'];
         if (name is! String || name.isEmpty) return;
-        final pic = prof['picture'];
+        final pic = GroupLogic.guardPicture(prof['picture']);
         state.users[pk] = User(
           pubkey: pk,
           nym: name,
-          profile: (pic is String && pic.isNotEmpty)
-              ? UserProfile(picture: pic)
-              : null,
+          profile: pic != null ? UserProfile(picture: pic) : null,
         );
         nymIndex.put(state.users, pk);
       });
     }
 
     final syncedAt = Group.parseTimeMap(data['memberAt']) ?? <String, int>{};
+    final syncedClaimAt =
+        Group.parseTimeMap(data['memberClaimAt']) ?? <String, int>{};
     final syncedRemovedAt =
         Group.parseTimeMap(data['memberRemovedAt']) ?? <String, int>{};
+    int syncedClaimOf(String pk) => syncedClaimAt[pk] ?? syncedAt[pk] ?? 0;
     Map<String, int> syncedMembers(int unknownAt, Map<String, int> removed) => {
           for (final pk in strList(data['members']))
-            if ((removed[pk] ?? -1) <= (syncedAt[pk] ?? 0))
+            if ((removed[pk] ?? -1) <= syncedClaimOf(pk))
               pk: syncedAt[pk] ?? unknownAt,
         };
+    final syncedClaims = <String, int>{
+      for (final pk in strList(data['members']))
+        if (syncedClaimAt.containsKey(pk)) pk: syncedClaimAt[pk]!,
+    };
+    String? syncedUrl(Object? v) {
+      final u = GroupLogic.guardUrl(v);
+      return (u == null || u.isEmpty) ? null : u;
+    }
+    String? syncedDescription(Object? v) {
+      final d = GroupLogic.guardDescription(v);
+      return (d == null || d.isEmpty) ? null : d;
+    }
+
     final existing = groupById(groupId);
     if (existing == null) {
       final created = Group(
         id: groupId,
-        name: (data['name'] ?? '') as String,
+        name: GroupLogic.guardName(data['name']) ?? '',
         memberRemovedAt: syncedRemovedAt,
         joinedVia: nz(data['joinedVia']),
         lastMessageTime: (data['lastMessageTime'] as num?)?.toInt() ??
             DateTime.now().millisecondsSinceEpoch,
         createdBy: nz(data['createdBy']),
-        admins: strList(data['admins']),
-        mods: strList(data['mods']),
-        banned: strList(data['banned']),
-        avatar: nz(data['avatar']),
-        banner: nz(data['banner']),
-        description: nz(data['description']),
+        banned: GroupLogic.guardBanned(strList(data['banned'])),
+        avatar: syncedUrl(data['avatar']),
+        banner: syncedUrl(data['banner']),
+        description: syncedDescription(data['description']),
         allowMemberInvites: data['allowMemberInvites'] != false,
         inviteEnabled: data['inviteEnabled'] == true,
         inviteEpoch: (data['inviteEpoch'] as num?)?.toInt() ?? 0,
@@ -4308,7 +4343,18 @@ class AppStateNotifier extends StateNotifier<AppState> {
             : null,
         modLog: parseLog(data['modLog']),
       );
-      GroupLogic.admitMembers(created, syncedMembers(0, syncedRemovedAt));
+      final synced = syncedMembers(0, syncedRemovedAt);
+      final order = GroupLogic.groupBootstrap(
+        candidates: synced.keys.toList(),
+        self: state.selfPubkey,
+        owner: created.createdBy,
+      ).members;
+      GroupLogic.admitMembers(created, {for (final pk in order) pk: synced[pk]!},
+          keepClaimAt: true, claims: syncedClaims);
+      final roles = GroupLogic.guardRoles(created.createdBy, created.members,
+          strList(data['admins']), strList(data['mods']));
+      created.admins.addAll(roles.admins);
+      created.mods.addAll(roles.mods);
       adoptGroupInvited(created, data);
       state.groups.add(created);
       _scheduleEmit();
@@ -4324,18 +4370,21 @@ class AppStateNotifier extends StateNotifier<AppState> {
       }
       if (pk != state.selfPubkey &&
           g.members.contains(pk) &&
-          at > (g.memberAt[pk] ?? 0)) {
+          at > GroupLogic.claimOf(g, pk)) {
         g.members.remove(pk);
         g.mods.remove(pk);
         g.admins.remove(pk);
         g.memberAt.remove(pk);
+        g.memberClaimAt.remove(pk);
         changed = true;
       }
     });
     final syncAdmit = GroupLogic.admitMembers(
         g,
         syncedMembers(DateTime.now().millisecondsSinceEpoch ~/ 1000,
-            g.memberRemovedAt));
+            g.memberRemovedAt),
+        keepClaimAt: true,
+        claims: syncedClaims);
     if (syncAdmit.changed) changed = true;
     if (adoptGroupInvited(g, data)) {
       _pruneInvited(g);
@@ -4350,11 +4399,11 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
     final incomingMetaTs = (data['metaUpdatedAt'] as num?)?.toInt() ?? 0;
     if (incomingMetaTs > g.metaUpdatedAt) {
-      final name = data['name'];
-      if (name is String && name.isNotEmpty) g.name = name;
-      g.banner = nz(data['banner']);
-      g.avatar = nz(data['avatar']);
-      g.description = nz(data['description']);
+      final name = GroupLogic.guardName(data['name']);
+      if (name != null) g.name = name;
+      g.banner = syncedUrl(data['banner']);
+      g.avatar = syncedUrl(data['avatar']);
+      g.description = syncedDescription(data['description']);
       // Absence-safe: synced blobs may lack this key, and absence must not flip a disabled policy.
       if (data.containsKey('allowMemberInvites')) {
         g.allowMemberInvites = data['allowMemberInvites'] != false;
@@ -4375,18 +4424,18 @@ class AppStateNotifier extends StateNotifier<AppState> {
       String setterOf(String field) => syncedSetters != null
           ? (syncedSetters[field] ?? '')
           : (nz(data['metaUpdatedBy']) ?? '');
-      if (g.banner == null && nz(data['banner']) != null) {
-        g.banner = nz(data['banner']);
+      if (g.banner == null && syncedUrl(data['banner']) != null) {
+        g.banner = syncedUrl(data['banner']);
         GroupLogic.adoptMetaSetter(g, 'banner', setterOf('banner'));
         changed = true;
       }
-      if (g.avatar == null && nz(data['avatar']) != null) {
-        g.avatar = nz(data['avatar']);
+      if (g.avatar == null && syncedUrl(data['avatar']) != null) {
+        g.avatar = syncedUrl(data['avatar']);
         GroupLogic.adoptMetaSetter(g, 'avatar', setterOf('avatar'));
         changed = true;
       }
-      if (g.description == null && nz(data['description']) != null) {
-        g.description = nz(data['description']);
+      if (g.description == null && syncedDescription(data['description']) != null) {
+        g.description = syncedDescription(data['description']);
         GroupLogic.adoptMetaSetter(g, 'description', setterOf('description'));
         changed = true;
       }
@@ -4411,6 +4460,25 @@ class AppStateNotifier extends StateNotifier<AppState> {
         g.banned.add(pk);
         changed = true;
       }
+    }
+    final bannedKept = GroupLogic.guardBanned(g.banned);
+    if (bannedKept.length != g.banned.length) {
+      g.banned
+        ..clear()
+        ..addAll(bannedKept);
+      changed = true;
+    }
+    final rolesKept =
+        GroupLogic.guardRoles(g.createdBy, g.members, g.admins, g.mods);
+    if (rolesKept.admins.length != g.admins.length ||
+        rolesKept.mods.length != g.mods.length) {
+      g.admins
+        ..clear()
+        ..addAll(rolesKept.admins);
+      g.mods
+        ..clear()
+        ..addAll(rolesKept.mods);
+      changed = true;
     }
     final incomingLog = parseLog(data['modLog']);
     if (incomingLog.isNotEmpty) {
@@ -4464,7 +4532,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
       changed = true;
     }
     if (changed) _scheduleEmit();
-    _reportEvicted(groupId, syncAdmit.evicted);
     return changed;
   }
 
@@ -4565,7 +4632,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
         ];
       }
     }
-    final before = List<String>.of(g.members);
     final result = GroupLogic.applyControlEvent(
       group: g,
       type: type,
@@ -4598,10 +4664,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
       }
       _scheduleEmit();
       _groupStoreChanged();
-      if (type == GroupControlType.addMember) {
-        _reportEvicted(groupId,
-            [for (final pk in before) if (!g.members.contains(pk)) pk]);
-      }
     }
     return result;
   }
@@ -4733,7 +4795,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (m == null || !m.isOwn) return false;
     // Channel receipts reference the event id, group receipts the nymMessageId.
     if (m.id != messageId && m.nymMessageId != messageId) return false;
-    final conv = _conversationIdOf(m);
+    final conv = _readerScopeOf(m);
     final display = <String, String>{};
     stored.forEach((pk, nym) {
       if (_waterfallTargetId(pk, conv) == messageId) display[pk] = nym;
@@ -4753,13 +4815,24 @@ class AppStateNotifier extends StateNotifier<AppState> {
       final m = _msgByAnyId[id];
       if (m == null || !m.isOwn) continue;
       if (m.id != id && m.nymMessageId != id) continue;
-      if (_conversationIdOf(m) != conv) continue;
+      if (_readerScopeOf(m) != conv) continue;
       if (best == null || compareMessages(m, best) > 0) {
         best = m;
         bestId = id;
       }
     }
     return bestId;
+  }
+
+  String? _readerScopeOf(Message m) {
+    final conv = _conversationIdOf(m);
+    final root = m.threadRoot;
+    if (conv == null || root == null || root.isEmpty || root == m.id) return conv;
+    if (!appThreadsEnabled || m.isPM || m.groupId != null) return conv;
+    final rootMsg = _msgByAnyId[root];
+    if (rootMsg == null || rootMsg.threadRoot != null) return conv;
+    if (_conversationIdOf(rootMsg) != conv) return conv;
+    return '$conv|$root';
   }
 
   /// Per-conversation identity so avatars never move between conversations.
@@ -5045,6 +5118,40 @@ class AppStateNotifier extends StateNotifier<AppState> {
     state.unreadCounts.remove(peerPubkey);
     state.unreadCounts.remove(PmLogic.pmStorageKey(peerPubkey));
     onClosedPmsChanged?.call();
+    _scheduleEmit();
+  }
+
+  void movePmThread(String fromPubkey, String toPubkey) {
+    if (fromPubkey == toPubkey) return;
+    final fromKey = PmLogic.pmStorageKey(fromPubkey);
+    final toKey = PmLogic.pmStorageKey(toPubkey);
+    final moving = state.messages.remove(fromKey);
+    if (moving != null && moving.isNotEmpty) {
+      final list = state.messages.putIfAbsent(toKey, () => <Message>[]);
+      final have = {for (final m in list) m.id};
+      for (final m in moving) {
+        if (!have.add(m.id)) continue;
+        if (!m.isOwn) m.pubkey = toPubkey;
+        m.conversationPubkey = toPubkey;
+        if (m.conversationKey != null) m.conversationKey = toKey;
+        list.add(m);
+      }
+      list.sort(compareMessages);
+    }
+    for (final k in [fromPubkey, fromKey]) {
+      final n = state.unreadCounts.remove(k);
+      if (n != null && n > 0) {
+        final to = k == fromKey ? toKey : toPubkey;
+        state.unreadCounts[to] = (state.unreadCounts[to] ?? 0) + n;
+      }
+    }
+    final from = state.pmConversations.where((c) => c.pubkey == fromPubkey);
+    final nym = from.isEmpty ? null : from.first.nym;
+    state.pmConversations.removeWhere((c) => c.pubkey == fromPubkey);
+    ensurePMConversation(toPubkey, nym: nym);
+    if (state.view.kind == ViewKind.pm && state.view.id == fromPubkey) {
+      switchView(ChatView.pm(toPubkey));
+    }
     _scheduleEmit();
   }
 
@@ -6472,20 +6579,27 @@ class AppStateNotifier extends StateNotifier<AppState> {
     entriesByMessage.forEach((messageId, entries) {
       // Placeholder ids are session-local; restoring one would graft a reaction onto an unrelated message.
       if (messageId.startsWith('_optim_')) return;
-      if (_reactors.containsKey(messageId)) _markReactionDirty(messageId);
+      var dirty = _reactors.containsKey(messageId);
       final byEmoji = _reactors.putIfAbsent(messageId, () => {});
       for (final e in entries) {
         if (e is! List || e.length < 2) continue;
         final emoji = e[0].toString();
         final reactors = e[1];
         if (reactors is! List) continue;
-        final map = byEmoji.putIfAbsent(emoji, () => {});
         for (final r in reactors) {
           if (r is List && r.isNotEmpty) {
-            map[r[0].toString()] = r.length > 1 ? r[1].toString() : '';
+            final reactor = r[0].toString();
+            if (_liveReactionPairs.contains('$messageId\n$emoji\n$reactor')) {
+              dirty = true;
+              continue;
+            }
+            byEmoji.putIfAbsent(emoji, () => {})[reactor] =
+                r.length > 1 ? r[1].toString() : '';
           }
         }
       }
+      if (byEmoji.isEmpty) _reactors.remove(messageId);
+      if (dirty) _markReactionDirty(messageId);
       _recomputeReactionTally(messageId);
     });
     _scheduleEmit();
@@ -7184,8 +7298,12 @@ final nymsListUsersProvider = Provider<Map<String, User>>((ref) {
   };
 });
 
+@visibleForTesting
+int debugVisibleMessagesRuns = 0;
+
 /// Filtered, ordered messages for [storageKey], shared by the single view and every column.
 List<Message> visibleMessagesFor(AppState s, String storageKey) {
+  debugVisibleMessagesRuns++;
   if (storageKey.startsWith('#') && s.isChannelBlockedKey(storageKey)) {
     return <Message>[];
   }
@@ -7203,6 +7321,34 @@ List<Message> visibleMessagesFor(AppState s, String storageKey) {
   ];
   visible.sort(compareMessages);
   return visible;
+}
+
+class VisibleMessagesMemo {
+  Object? _key;
+  List<Message> _shown = const <Message>[];
+
+  List<Message> of(AppState s, String storageKey) {
+    final source = s.messages[storageKey];
+    final key = (
+      s,
+      storageKey,
+      source,
+      source?.length ?? -1,
+      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      appThreadsEnabled,
+      appSpamFilterEnabled,
+      appSpamFilterAggressive,
+      nymVouchSpamGateEnabled,
+      ServerQuiet.keys,
+      FilterPacks.revision,
+      AppState._visibilityRev,
+    );
+    if (key == _key) return _shown;
+    final shown = visibleMessagesFor(s, storageKey);
+    _key = key;
+    _shown = shown;
+    return shown;
+  }
 }
 
 Set<String> channelThreadRootIds(List<Message> list) => <String>{

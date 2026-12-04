@@ -22,6 +22,7 @@ import '../core/constants/event_kinds.dart';
 import '../core/constants/relays.dart';
 import '../core/constants/storage_keys.dart';
 import '../core/theme/nym_colors.dart';
+import '../core/utils/channel_name.dart';
 import '../core/utils/nick_parse.dart';
 import '../core/utils/nym_utils.dart';
 import '../features/ai_consent/ai_consent.dart';
@@ -249,8 +250,6 @@ class NostrController {
     _rememberSyncedBaseline();
     _ref.read(settingsProvider.notifier).onGroupChatPMOnlyModeChanged =
         _onGroupChatPMOnlyModeChanged;
-    _ref.read(appStateProvider.notifier).onGroupMembersEvicted =
-        _onGroupMembersEvicted;
     _ref.read(appStateProvider.notifier).onNymIdAdopted = (id, nymId) {
       _ref.read(notificationHistoryProvider.notifier).rekey(id, nymId);
       scheduleMicrotask(() => _releasePmPiece(id));
@@ -489,6 +488,7 @@ class NostrController {
   GroupManager? _groups;
   EventSigner? _signer;
   bool _started = false;
+  int _sessionGen = 0;
 
   /// Cross-device storage sync; null before boot or without a signer; every call is best-effort.
   StorageSync? _storageSync;
@@ -912,7 +912,22 @@ class NostrController {
     engine: _CommandEngineAdapter(this),
     hooks: const CommandHooks(),
     rateLimiter: ActionCommandRateLimiter(),
-  );
+  )..emoteActor = _bitchatEmoteActor;
+
+  String? _bitchatEmoteActor() {
+    final state = _ref.read(appStateProvider);
+    final view = state.view;
+    if (view.kind != ViewKind.channel) return null;
+    final meshBridge = _ref.read(meshControllerProvider.notifier).bridge;
+    if (meshBridge != null && meshBridge.shouldSendOverMesh(view)) {
+      return meshAnnounceNickname(_ref.read(ghostModeProvider), state.selfNym);
+    }
+    final isGeo = state.channels
+        .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
+    if (!isGeo) return null;
+    final wire = stripPubkeySuffix(state.selfNym);
+    return wire.isEmpty ? null : wire;
+  }
 
   /// Registers the system-message sink and command modal hooks.
   void setCommandHooks({
@@ -947,6 +962,8 @@ class NostrController {
   Future<void> init({Map<String, String>? unlockedSecrets}) async {
     if (_started) return;
     _started = true;
+    final gen = _sessionGen;
+    bool gone() => gen != _sessionGen;
     _botChannelRunsRecover();
     // Re-arm the hydration gate synchronously, before any await, so the shell can defer the tutorial on it.
     if (_settingsHydratedC.isCompleted) {
@@ -974,6 +991,7 @@ class NostrController {
       EventSigner? signer;
       if (kv.getString(StorageKeys.nostrLoginMethod) == 'nip46') {
         final restored = await _restoreNip46Signer(kv);
+        if (gone()) return;
         if (restored != null) {
           identity = restored.$1;
           signer = restored.$2;
@@ -989,6 +1007,7 @@ class NostrController {
         signer =
             identity.privkey != null ? LocalSigner(identity.privkey!) : null;
       }
+      if (gone()) return;
       _identity = identity;
       _signer = signer;
       if (signer != null) {
@@ -999,8 +1018,10 @@ class NostrController {
 
       // Load the PQ root (PQ-ROOT-SPEC §5.3) before anything derives a key; it arrives via [unlockedSecrets].
       await _loadPqRoot(unlockedSecrets: unlockedSecrets);
+      if (gone()) return;
       await _seedNewKeyPqRoot(identity,
           freshKey: identityService.generatedFreshKey);
+      if (gone()) return;
       if (identityService.generatedFreshKey) _forgetLastKeyNotifications();
 
       // Durable logins seed the nym from the cached login profile, never the boot chain's ephemeral nick.
@@ -1011,10 +1032,13 @@ class NostrController {
             identity.pubkey);
         await _dropReplacedSessionNym(kv,
             keep: identity.pubkey, unlockedSecrets: unlockedSecrets);
+        if (gone()) return;
         await _repairCachedLoginName(kv, identity.pubkey);
+        if (gone()) return;
       }
 
       await _loadLeftGroupStore();
+      if (gone()) return;
       final appState = _ref.read(appStateProvider.notifier);
       bootView.beforeGoLive();
       appState.goLive(identity.pubkey, identity.nym);
@@ -1068,6 +1092,7 @@ class NostrController {
         const Duration(seconds: 10),
         onTimeout: () {},
       );
+      if (gone()) return;
 
       // Mirror a cached own name onto the identity before the first presence broadcast.
       _syncSelfNymFromProfile();
@@ -1109,6 +1134,7 @@ class NostrController {
         ..onWrap = _archiveSentWrap;
       // Restore groups and ephemeral keys before network I/O so an offline launch can still decrypt group wraps.
       await _hydrateGroupStore();
+      if (gone()) return;
       final restoredView = bootView.apply();
       notificationTaps.markReady();
       if (restoredView?.kind == ViewKind.channel) _persistJoinedChannels();
@@ -1136,6 +1162,10 @@ class NostrController {
         ],
         pqAuthors: _pqAuthorList(),
       );
+      if (gone()) {
+        unawaited(service.stop().catchError((_) {}));
+        return;
+      }
 
       // Live gift-wrap REQ over restored ephemeral keys, since the main `#p` filter only carries the self pubkey.
       _refreshEphemeralSubscriptions();
@@ -1205,6 +1235,7 @@ class NostrController {
       unawaited(flushMeshOutbox());
       unawaited(_replaySwitchOutbox());
     } catch (e, st) {
+      if (gone()) return;
       // Never strand the user on seed data: force the empty shell if we never went live.
       debugPrint('NostrController.init failed: $e\n$st');
       if (_identity == null) {
@@ -1872,6 +1903,7 @@ class NostrController {
 
   /// Tears down the live session without touching persisted state, [AppState] or `_started`; panic passes `flush: false`.
   Future<void> _teardownLiveSession({bool flush = true}) async {
+    _sessionGen++;
     notificationTaps.reset();
     if (flush) {
       try {
@@ -2091,13 +2123,17 @@ class NostrController {
     _ref.read(bootEpochProvider.notifier).state++;
   }
 
+  @visibleForTesting
+  Future<void> publishGeneratedNymForTest() => _publishGeneratedNym();
+
   Future<void> _publishGeneratedNym() async {
     final service = _service;
     final identity = _identity;
     if (service == null || identity == null) return;
+    final wire = stripPubkeySuffix(identity.nym);
     final profile = Map<String, dynamic>.of(_cachedKind0Profile ?? const {})
-      ..['name'] = identity.nym
-      ..['display_name'] = identity.nym;
+      ..['name'] = wire
+      ..['display_name'] = wire;
     _cachedKind0Profile = Map<String, dynamic>.of(profile);
     final signed = await service.publishProfile(jsonEncode(profile));
     if (signed == null) return;
@@ -2752,6 +2788,8 @@ class NostrController {
     if (!_appInForeground) return;
     final t = _notifyView().thread;
     if (t == null || _anonLaneRef(t.root)) return;
+    final open = _ref.read(activeThreadProvider);
+    if (open != null && open.rootId == t.root) _markOpenThreadRead(open);
     if (t.key.startsWith('pm-') && isVerifiedBot(t.key.substring(3)) && _botQuietRef(t.root)) return;
     try {
       _ref.read(notificationHistoryProvider.notifier).markThreadSeen(t.key, t.root);
@@ -4700,7 +4738,7 @@ class NostrController {
         senderPubkey != self &&
         appState.groupById(groupId) == null &&
         !_ref.read(appStateProvider).blockedUsers.contains(senderPubkey) &&
-        !_ref.read(groupToolsProvider).isPendingJoin(groupId)) {
+        !_ref.read(groupToolsProvider).isPendingJoinFrom(groupId, senderPubkey)) {
       final st = _ref.read(appStateProvider);
       if (st.nymFiltersActive &&
           isPlaceholderNym(st.users[senderPubkey]?.nym)) {
@@ -4735,7 +4773,7 @@ class NostrController {
     if (blockedSender &&
         groupId != null &&
         knownGroup == null &&
-        !_ref.read(groupToolsProvider).isPendingJoin(groupId)) {
+        !_ref.read(groupToolsProvider).isPendingJoinFrom(groupId, senderPubkey)) {
       return;
     }
     if (senderPubkey != self) {
@@ -4748,7 +4786,7 @@ class NostrController {
       }
       if (groupId != null &&
           knownGroup == null &&
-          !_ref.read(groupToolsProvider).isPendingJoin(groupId)) {
+          !_ref.read(groupToolsProvider).isPendingJoinFrom(groupId, senderPubkey)) {
         final scope = _ref.read(settingsProvider).acceptPMs;
         if (scope == 'disabled') return;
         if (scope == 'friends' && !st.isFriend(senderPubkey)) return;
@@ -4773,7 +4811,15 @@ class NostrController {
 
     if (groupId != null && type != null && type != GroupControlType.message) {
       if (!u.senderVerified) return;
-      if (nonMember && !GroupLogic.acceptsFromNonMember(type)) return;
+      if (nonMember &&
+          !GroupLogic.acceptsFromNonMember(type) &&
+          !(type == GroupControlType.addMember &&
+              GroupLogic.isBareShell(knownGroup, self) &&
+              _ref
+                  .read(groupToolsProvider)
+                  .isPendingJoinFrom(groupId, senderPubkey))) {
+        return;
+      }
       _onGroupControl(groupId, type, tags, senderPubkey, rumor, u, appState);
       return;
     }
@@ -4820,11 +4866,7 @@ class NostrController {
         // Every group message re-asserts name and roster so renames reach members who missed the control event.
         appState.mergeGroupFromMessage(
           groupId: groupId,
-          name: _tagValue(tags, 'subject') ?? 'Group',
-          memberPubkeys: [
-            for (final t in tags)
-              if (t.length > 1 && t[0] == 'p') t[1],
-          ],
+          name: _tagValue(tags, 'subject'),
           timestampMs: m.createdAt * 1000,
           senderPubkey: senderPubkey,
           hidden: groupHidden,
@@ -5076,12 +5118,6 @@ class NostrController {
         if (t.length > 1 && t[0] == 'p') _maybeBackfillProfiles(t[1]);
       }
     }
-    if (type == GroupToolsTypes.joinDeclined &&
-        _tagValue(tags, 'reason') == 'full' &&
-        _lostJoinRace(groupId, tags, senderPubkey, appState)) {
-      _leaveFullGroupLocally(groupId);
-      return;
-    }
     if (GroupToolsTypes.all.contains(type)) {
       unawaited(_ref.read(groupToolsProvider).handleControl(type, tags,
           groupId, senderPubkey, (rumor['created_at'] as num?)?.toInt() ?? 0));
@@ -5112,7 +5148,7 @@ class NostrController {
 
     final inviteTs = (rumor['created_at'] as num?)?.toInt() ?? 0;
     final joiningViaInvite =
-        _ref.read(groupToolsProvider).isPendingJoin(groupId);
+        _ref.read(groupToolsProvider).isPendingJoinFrom(groupId, senderPubkey);
     if (type == GroupControlType.invite ||
         type == GroupControlType.addMember) {
       final controlSelf = _service?.selfPubkey ?? _identity?.pubkey ?? '';
@@ -5133,24 +5169,16 @@ class NostrController {
     if (type == GroupControlType.invite) {
       // Clear the left mark first, only if this invite is newer than our leave.
       if (!appState.clearLeftGroup(groupId, createdAtSec: inviteTs)) return;
-      final members = tags
-          .where((t) => t.length > 1 && t[0] == 'p')
-          .map((t) => t[1])
-          .toList();
-      final owner = _tagValue(tags, 'owner') ?? senderPubkey;
-      final name = _tagValue(tags, 'subject') ?? '';
+      final members = GroupLogic.pkTags(tags, 'p');
+      final owner = senderPubkey;
+      final name = GroupLogic.guardName(_tagValue(tags, 'subject')) ?? '';
       // Restore the invite's bootstrap metadata so a re-created group isn't a bare shell.
-      final avatar = _tagValue(tags, 'avatar');
-      final banner = _tagValue(tags, 'banner');
-      final description = _tagValue(tags, 'description');
-      final mods = tags
-          .where((t) => t.length > 1 && t[0] == 'mod')
-          .map((t) => t[1])
-          .toList();
-      final admins = tags
-          .where((t) => t.length > 1 && t[0] == 'admin')
-          .map((t) => t[1])
-          .toList();
+      final avatar = GroupLogic.guardUrl(_tagValue(tags, 'avatar'));
+      final banner = GroupLogic.guardUrl(_tagValue(tags, 'banner'));
+      final description =
+          GroupLogic.guardDescription(_tagValue(tags, 'description'));
+      final mods = GroupLogic.pkTags(tags, 'mod');
+      final admins = GroupLogic.pkTags(tags, 'admin');
       final genesisOwner = _tagValue(tags, 'gowner');
       final genesisNonce = _tagValue(tags, 'gnonce');
       final genesis =
@@ -5160,15 +5188,20 @@ class NostrController {
       // Backfill an existing bare shell from the invite instead of dropping it; creating stays gated below.
       final existingGroup = appState.groupById(groupId);
       if (existingGroup != null) {
-        final trusted = GroupLogic.mayRewriteInviteIdentity(
-            existingGroup, senderPubkey,
-            claimedOwner: owner,
-            genesis: genesis,
-            genesisOwner: genesisOwner);
         final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
+        final trusted = GroupLogic.mayRewriteInviteIdentity(
+                existingGroup, senderPubkey,
+                claimedOwner: owner,
+                genesis: genesis,
+                genesisOwner: genesisOwner) ||
+            (genesis == null &&
+                GroupLogic.isBareShell(existingGroup, self) &&
+                (senderPubkey == self ||
+                    joiningViaInvite ||
+                    !_ref.read(groupToolsProvider).isPendingJoin(groupId)));
         final metaFresh = inviteTs >= existingGroup.metaUpdatedAt;
-        _ref.read(groupToolsProvider).clearPendingJoin(groupId);
         if (trusted) {
+          _ref.read(groupToolsProvider).clearPendingJoin(groupId);
           appState.enrichGroupIdentity(groupId,
               createdBy: owner,
               name: metaFresh ? name : null,
@@ -5176,11 +5209,13 @@ class NostrController {
               banner: metaFresh ? banner : null,
               description: metaFresh ? description : null,
               members: members,
+              admins: admins,
               mods: mods,
               membersAt: _joinAt(inviteTs),
               by: senderPubkey);
         } else if (senderPubkey == self ||
             GroupLogic.canAddMembers(existingGroup, senderPubkey)) {
+          _ref.read(groupToolsProvider).clearPendingJoin(groupId);
           appState.enrichGroupIdentity(groupId,
               members: members, membersAt: _joinAt(inviteTs));
         }
@@ -5197,8 +5232,6 @@ class NostrController {
       final invited = Group(
         id: groupId,
         name: name,
-        mods: mods,
-        admins: admins,
         createdBy: owner,
         genesisOwner: genesis == true ? genesisOwner : null,
         genesisNonce: genesis == true ? genesisNonce : null,
@@ -5215,9 +5248,14 @@ class NostrController {
       );
       invited.joinedVia = senderPubkey;
       if (!_admitBootstrapRoster(
-          invited, {for (final pk in members) pk: _joinAt(inviteTs)})) {
+          invited, {for (final pk in members) pk: _joinAt(inviteTs)},
+          sender: senderPubkey)) {
         return;
       }
+      final invitedRoles =
+          GroupLogic.guardRoles(owner, invited.members, admins, mods);
+      invited.admins.addAll(invitedRoles.admins);
+      invited.mods.addAll(invitedRoles.mods);
       GroupLogic.noteMetaSetters(
           invited, GroupLogic.metaSnapshot(null), senderPubkey);
       appState.upsertGroup(invited);
@@ -5306,8 +5344,17 @@ class NostrController {
       final identity = _identity;
       if (group == null || identity == null) return;
       if (senderPubkey == identity.pubkey) return;
+      if (!GroupLogic.rosterSolicited(_rosterAsked[groupId], senderPubkey,
+          DateTime.now().millisecondsSinceEpoch)) {
+        return;
+      }
+      _rosterAsked.remove(groupId);
+      final wasBare = GroupLogic.isBareShell(group, identity.pubkey);
       if (GroupLogic.applyRoster(group, tags, senderPubkey, identity.pubkey,
           ts: (rumor['created_at'] as num?)?.toInt() ?? 0)) {
+        if (wasBare && group.members.contains(identity.pubkey)) {
+          _ref.read(groupToolsProvider).clearPendingJoin(groupId);
+        }
         appState.notifyGroupsChanged();
       }
       return;
@@ -5351,31 +5398,24 @@ class NostrController {
     }
 
     // An add-member that re-adds us clears the left mark before `applyGroupControl`.
+    var addAdmitted = false;
+    List<String>? addSeedMods;
     if (type == GroupControlType.addMember) {
       final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
-      final addsSelf = self.isNotEmpty &&
-          tags.any((t) => t.length > 1 && t[0] == 'p' && t[1] == self);
+      final members = GroupLogic.pkTags(tags, 'p');
+      final addsSelf = self.isNotEmpty && members.contains(self);
       if (addsSelf) {
         // Only if newer than our leave.
         if (!appState.clearLeftGroup(groupId, createdAtSec: inviteTs)) return;
         // Re-create a fully removed group from the add-member bootstrap, but only when the sender is the claimed owner.
-        final claimedOwner = _tagValue(tags, 'owner');
-        final members = tags
-            .where((t) => t.length > 1 && t[0] == 'p')
-            .map((t) => t[1])
-            .toList();
-        final name = _tagValue(tags, 'subject') ?? '';
-        final avatar = _tagValue(tags, 'avatar');
-        final banner = _tagValue(tags, 'banner');
-        final description = _tagValue(tags, 'description');
-        final mods = tags
-            .where((t) => t.length > 1 && t[0] == 'mod')
-            .map((t) => t[1])
-            .toList();
-        final admins = tags
-            .where((t) => t.length > 1 && t[0] == 'admin')
-            .map((t) => t[1])
-            .toList();
+        final claimedOwner = GroupLogic.guardPk(_tagValue(tags, 'owner'));
+        final name = GroupLogic.guardName(_tagValue(tags, 'subject'));
+        final avatar = GroupLogic.guardUrl(_tagValue(tags, 'avatar'));
+        final banner = GroupLogic.guardUrl(_tagValue(tags, 'banner'));
+        final description =
+            GroupLogic.guardDescription(_tagValue(tags, 'description'));
+        final mods = GroupLogic.pkTags(tags, 'mod');
+        final admins = GroupLogic.pkTags(tags, 'admin');
         final genesisOwner = _tagValue(tags, 'gowner');
         final genesisNonce = _tagValue(tags, 'gnonce');
         final genesis =
@@ -5387,18 +5427,18 @@ class NostrController {
             genesisOwner != existing!.genesisOwner) {
           return;
         }
+        final genesisOk = genesis != true || claimedOwner == genesisOwner;
+        final ownerVouched = claimedOwner != null &&
+            genesisOk &&
+            (claimedOwner == senderPubkey || joiningViaInvite);
         if (existing == null) {
-          if (claimedOwner != null &&
-              (claimedOwner == senderPubkey || joiningViaInvite) &&
-              (genesis != true || claimedOwner == genesisOwner)) {
+          if (ownerVouched) {
             final allowInv = _tagValue(tags, 'allow_invites');
             final inviteEnabledTag = _tagValue(tags, 'invite_enabled');
             final inviteEpochTag = _tagValue(tags, 'invite_epoch');
             final joined = Group(
               id: groupId,
-              name: name,
-              mods: mods,
-              admins: admins,
+              name: name ?? '',
               createdBy: claimedOwner,
               genesisOwner: genesis == true ? genesisOwner : null,
               genesisNonce: genesis == true ? genesisNonce : null,
@@ -5418,12 +5458,21 @@ class NostrController {
             joined.joinedVia = senderPubkey;
             GroupLogic.noteMetaSetters(
                 joined, GroupLogic.metaSnapshot(null), senderPubkey);
-            if (!_admitBootstrapRoster(joined, {
-              for (final pk in members) pk: pk == self ? _joinAt(inviteTs) : 0,
-            })) {
+            if (!_admitBootstrapRoster(
+                joined,
+                {
+                  for (final pk in members)
+                    pk: pk == self ? _joinAt(inviteTs) : 0,
+                },
+                sender: senderPubkey)) {
               return;
             }
+            final joinedRoles =
+                GroupLogic.guardRoles(claimedOwner, joined.members, admins, mods);
+            joined.admins.addAll(joinedRoles.admins);
+            joined.mods.addAll(joinedRoles.mods);
             appState.upsertGroup(joined);
+            addAdmitted = true;
             _ref.read(groupToolsProvider).clearPendingJoin(groupId);
             final created = appState.groupById(groupId);
             if (created != null &&
@@ -5432,19 +5481,35 @@ class NostrController {
             }
           }
         } else {
+          final bare = GroupLogic.isBareShell(existing, self);
+          final pendingAny =
+              _ref.read(groupToolsProvider).isPendingJoin(groupId);
+          final allowed = bare
+              ? joiningViaInvite ||
+                  (ownerVouched && (!pendingAny || genesis == true))
+              : GroupLogic.canAddMembers(existing, senderPubkey);
+          if (!allowed) return;
           _ref.read(groupToolsProvider).clearPendingJoin(groupId);
-          // Backfill a known shell group's owner and appearance; safe since we're already in it.
-          final metaFresh = inviteTs >= existing.metaUpdatedAt;
-          appState.enrichGroupIdentity(groupId,
-              createdBy: claimedOwner,
-              name: metaFresh ? name : null,
-              avatar: metaFresh ? avatar : null,
-              banner: metaFresh ? banner : null,
-              description: metaFresh ? description : null,
-              members: members,
-              mods: mods,
-              membersAt: _joinAt(inviteTs),
-              by: senderPubkey);
+          final knownOwner = existing.createdBy;
+          final trustBootstrap = (knownOwner != null && knownOwner.isNotEmpty)
+              ? senderPubkey == knownOwner
+              : bare && ownerVouched;
+          if (trustBootstrap) {
+            final metaFresh = inviteTs >= existing.metaUpdatedAt;
+            appState.enrichGroupIdentity(groupId,
+                createdBy: claimedOwner,
+                name: metaFresh ? name : null,
+                avatar: metaFresh ? avatar : null,
+                banner: metaFresh ? banner : null,
+                description: metaFresh ? description : null,
+                by: senderPubkey);
+            addSeedMods = mods;
+          }
+          if (bare &&
+              appState.enrichGroupIdentity(groupId,
+                  members: members, membersAt: _joinAt(inviteTs))) {
+            addAdmitted = true;
+          }
         }
       }
     }
@@ -5463,6 +5528,9 @@ class NostrController {
       ts: ts,
       eventId: u.wrapId,
     );
+    if (addSeedMods != null) {
+      appState.enrichGroupIdentity(groupId, mods: addSeedMods);
+    }
     if (result == GroupControlResult.applied) {
       if (groupBefore != null &&
           type == 'group-remove-member' &&
@@ -5490,6 +5558,7 @@ class NostrController {
       _processPendingGroupHistory(groupId);
       final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
       if (!blockedControl &&
+          (addAdmitted || result == GroupControlResult.applied) &&
           !(senderPubkey == self &&
           (_groups?.isOwnEphemeralPk(
                   groupId, _tagValue(tags, 'ephemeral_pk')) ??
@@ -6538,13 +6607,15 @@ class NostrController {
     final request = job.request;
     if (request == null) return;
     final storageKey = job.view.storageKey;
+    final geo = _sendAsGeoRelays(job.event!);
     final run = _botChannelRunBegin(storageKey);
     final outcome = await _botChannelExchange(
       {...request, 'senderNym': sender.label, 'askerPubkey': sender.pubkey},
       storageKey,
       run,
       open: svc.botChannelLines,
-      publish: (e) => svc.publishPlain(sender, e),
+      publish: (e) => svc.publishPlain(sender, e,
+          geoRelays: e.kind == EventKind.geoChannel ? geo : const []),
     );
     _botChannelRunEnd(run);
     if (!outcome.answered) _botChannelFailureNotice(outcome);
@@ -9331,10 +9402,9 @@ class NostrController {
 
   /// `/join`: sanitize, block-check, add and switch; geohash channels register their geohash.
   void cmdJoin(String rawChannel) {
-    var channel = rawChannel.trim().toLowerCase();
+    var channel = rawChannel.trim();
     if (channel.startsWith('#')) channel = channel.substring(1);
-    // Only letters (incl. international) and digits.
-    channel = channel.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
+    channel = sanitizeChannelName(channel);
     if (channel.isEmpty) {
       _emitSystemMessage(
           tr('Invalid channel name. Only letters and numbers are allowed.'));
@@ -9806,6 +9876,10 @@ class NostrController {
     _dirtyPmKeys.clear();
     _storageSync?.resetD1Cursors();
     _pendingCursorRecs.clear();
+    final privateReactions =
+        _ref.read(appStateProvider.notifier).reactionKeysOutsideChannels();
+    privateReactions.forEach(_lastPersistedReactionJson.remove);
+    await cache.deleteReactionsFor(privateReactions);
     await cache.clearPms();
   }
 
@@ -9923,6 +9997,11 @@ class NostrController {
 
   final Map<String, int> _rosterReplyTs = {};
   final Map<String, int> _rosterRepairTs = {};
+  final Map<String, ({String to, int atMs})> _rosterAsked = {};
+
+  @visibleForTesting
+  void noteRosterAskForTest(String groupId, String to, int atMs) =>
+      _rosterAsked[groupId] = (to: to, atMs: atMs);
 
   Future<void> _maybeRepairRoster(
       String groupId, String advertised, String senderPubkey) async {
@@ -9932,8 +10011,12 @@ class NostrController {
     final groups = _groups;
     if (group == null || identity == null || groups == null) return;
     if (GroupLogic.rosterHash(groupId, group.members) == advertised) return;
-    if (!GroupLogic.isBareShell(group, identity.pubkey) &&
-        !group.members.contains(senderPubkey)) {
+    final bare = GroupLogic.isBareShell(group, identity.pubkey);
+    if (!bare && !group.members.contains(senderPubkey)) return;
+    final tools = _ref.read(groupToolsProvider);
+    if (bare &&
+        tools.isPendingJoin(groupId) &&
+        !tools.isPendingJoinFrom(groupId, senderPubkey)) {
       return;
     }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -9942,6 +10025,7 @@ class NostrController {
       return;
     }
     _rosterRepairTs[groupId] = nowMs;
+    _rosterAsked[groupId] = (to: senderPubkey, atMs: nowMs);
     await groups.sendControl(
       group: group,
       selfPubkey: identity.pubkey,
@@ -10905,7 +10989,6 @@ class NostrController {
     final added = admit.added;
     if (added.isEmpty) return false;
     appState.markGroupInvited(group, added, nowSec);
-    (_ownGroupAdds[groupId] ??= <String>{}).addAll(added);
     appState.upsertGroup(group);
 
     final inviter = '${stripPubkeySuffix(identity.nym)}#'
@@ -10940,21 +11023,23 @@ class NostrController {
     return true;
   }
 
-  final Map<String, Set<String>> _ownGroupAdds = {};
-
   int _joinAt(int createdAt) {
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return createdAt < nowSec ? createdAt : nowSec;
   }
 
-  bool _admitBootstrapRoster(Group group, Map<String, int> members) {
+  bool _admitBootstrapRoster(Group group, Map<String, int> members,
+      {String? sender}) {
     final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
-    GroupLogic.admitMembers(group, members, respectRemovals: false);
-    if (self.isEmpty || group.members.contains(self)) return true;
-    final name = _ref.read(appStateProvider).groupLabel(group);
-    _emitSystemMessage(
-        tr('{group} is full, so you couldn\'t join.', {'group': name}));
-    return false;
+    final order = GroupLogic.groupBootstrap(
+      candidates: members.keys.toList(),
+      self: self,
+      owner: group.createdBy,
+      sender: sender,
+    ).members;
+    GroupLogic.admitMembers(group, {for (final pk in order) pk: members[pk]!},
+        respectRemovals: false, keepClaimAt: true);
+    return self.isEmpty || group.members.contains(self);
   }
 
   Future<bool> _sendJoinDeclinedFull(Group group, String joiner) {
@@ -10968,67 +11053,13 @@ class NostrController {
         joiner, tags.sublist(1), GroupLogic.joinDeclinedFullContent);
   }
 
-  void _onGroupMembersEvicted(String groupId, List<String> evicted) {
-    final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
-    final group = _ref.read(appStateProvider.notifier).groupById(groupId);
-    final own = _ownGroupAdds[groupId];
-    if (group != null && own != null) {
-      final name = _ref.read(appStateProvider).groupLabel(group);
-      for (final pk in evicted) {
-        if (pk == self || !own.remove(pk)) continue;
-        _emitSystemMessage(tr('{group} is full, so {nym} wasn\'t added.',
-            {'group': name, 'nym': isolateNymLabel(_nymDisplayFor(pk))}));
-        unawaited(_sendJoinDeclinedFull(group, pk));
-      }
-    }
-    if (self.isNotEmpty && evicted.contains(self)) {
-      scheduleMicrotask(() => _leaveFullGroupLocally(groupId));
-    }
-  }
-
-  bool _lostJoinRace(String groupId, List<List<String>> tags,
-      String senderPubkey, AppStateNotifier appState) {
-    final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
-    final group = appState.groupById(groupId);
-    if (group == null || self.isEmpty || senderPubkey == self) return false;
-    if (_tagValue(tags, 'p') != self) return false;
-    if (!group.members.contains(self)) return false;
-    if (_ref.read(groupToolsProvider).isPendingJoin(groupId)) return false;
-    return senderPubkey == group.joinedVia ||
-        GroupLogic.isOwner(group, senderPubkey) ||
-        GroupLogic.isAdmin(group, senderPubkey);
-  }
-
-  void _leaveFullGroupLocally(String groupId) {
-    final group = _ref.read(appStateProvider.notifier).groupById(groupId);
-    if (group == null || _leavingFull.contains(groupId)) return;
-    _leavingFull.add(groupId);
-    final name = _ref.read(appStateProvider).groupLabel(group);
-    _emitSystemMessage(
-        tr('{group} is full, so you couldn\'t join.', {'group': name}));
-    unawaited(leaveGroup(groupId, quiet: true)
-        .whenComplete(() => _leavingFull.remove(groupId)));
-  }
-
-  final Set<String> _leavingFull = <String>{};
-
   /// Strips control chars, collapses whitespace, caps at 40.
-  static String _sanitizeGroupName(String name) {
-    final collapsed = name
-        .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    return collapsed.length > 40 ? collapsed.substring(0, 40) : collapsed;
-  }
+  static String _sanitizeGroupName(String name) =>
+      GroupLogic.guardName(name) ?? '';
 
   /// Keeps newlines, strips other control chars, collapses 3+ newlines, caps at 150.
-  static String _sanitizeGroupDescription(String description) {
-    final cleaned = description
-        .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '')
-        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
-        .trim();
-    return cleaned.length > 150 ? cleaned.substring(0, 150) : cleaned;
-  }
+  static String _sanitizeGroupDescription(String description) =>
+      GroupLogic.guardDescription(description) ?? '';
 
   // Social / moderation.
 
@@ -12189,38 +12220,96 @@ class NostrController {
   bool _channelReceiptVisible(String key, String id) {
     final st = _ref.read(appStateProvider);
     final stored = _storedMessage(st, key, id);
-    return stored != null && !stored.spamGated && !st.isMessageFiltered(stored);
+    return stored != null &&
+        !stored.spamGated &&
+        !st.isMessageFiltered(stored) &&
+        !_receiptThreadHidden(st, key, stored);
   }
 
+  bool _receiptThreadHidden(AppState st, String key, Message m) =>
+      threadReplyHidden(
+        state: st,
+        openThread: _ref.read(activeThreadProvider),
+        storageKey: key,
+        threadRoot: m.threadRoot,
+      );
+
   /// Catch-up read receipts for visible, fresh, non-own messages in the open channel.
+  int _channelReceiptPass = 0;
+
   void markVisibleChannelMessagesRead() {
-    if (!_channelReceiptAllowed()) return;
-    final identity = _identity;
-    if (identity == null) return;
     final state = _ref.read(appStateProvider);
     final view = state.view;
-    if (view.kind != ViewKind.channel) return;
+    final pass = ++_channelReceiptPass;
+    final queue = _channelReceiptTargets(view, (messages) {
+      final tail = messages.length > 100
+          ? messages.sublist(messages.length - 100)
+          : messages;
+      return tail
+          .where((m) => !_receiptThreadHidden(state, view.storageKey, m));
+    });
+    if (queue.isEmpty) return;
+    void run() {
+      if (_answersClosed || pass != _channelReceiptPass) return;
+      if (_ref.read(appStateProvider).view != view) return;
+      if (!_channelReceiptAllowed()) return;
+      final batch = queue.take(20).toList();
+      queue.removeRange(0, batch.length);
+      _sendReceiptTargets(batch);
+      if (queue.isNotEmpty) Timer.run(run);
+    }
+
+    Timer.run(run);
+  }
+
+  void _markOpenThreadRead(ActiveThread at) {
+    _sendReceiptTargets(_channelReceiptTargets(at.view, (messages) {
+      final replies = [
+        for (final m in messages)
+          if (m.threadRoot == at.rootId && !m.isOwn && !m.isHistorical) m
+      ];
+      return replies.length > 100
+          ? replies.sublist(replies.length - 100)
+          : replies;
+    }));
+  }
+
+  void _sendReceiptTargets(
+      Iterable<({String id, String pubkey, String key, bool isGeohash})>
+          targets) {
+    for (final t in targets) {
+      unawaited(sendChannelReadReceipt(t.id, t.pubkey, t.key,
+          isGeohash: t.isGeohash));
+    }
+  }
+
+  List<({String id, String pubkey, String key, bool isGeohash})>
+      _channelReceiptTargets(
+          ChatView view, Iterable<Message> Function(List<Message>) pick) {
+    final out = <({String id, String pubkey, String key, bool isGeohash})>[];
+    if (!_channelReceiptAllowed()) return out;
+    final identity = _identity;
+    if (identity == null) return out;
+    final state = _ref.read(appStateProvider);
+    if (view.kind != ViewKind.channel) return out;
     final entry = state.channels.where((c) => c.key == view.id.toLowerCase());
-    if (entry.isEmpty) return;
+    if (entry.isEmpty) return out;
     final channelKey = entry.first.key;
     final isGeohash = entry.first.isGeohash;
     final messages = state.messages[view.storageKey];
-    if (messages == null || messages.isEmpty) return;
-    // Match the PWA's tail window of one channel page (100).
-    final tail = messages.length > 100
-        ? messages.sublist(messages.length - 100)
-        : messages;
-    for (final m in tail) {
+    if (messages == null || messages.isEmpty) return out;
+    for (final m in pick(messages)) {
       if (m.isOwn || m.isHistorical) continue;
       if (!_isChannelMessageId(m.id)) continue;
+      if (_sentChannelReadReceipts.contains(m.id)) continue;
       if (m.spamGated || state.isMessageFiltered(m)) continue;
       // Named channels always use the channel key as the `d` value.
       final key = isGeohash
           ? ((m.geohash ?? '').isNotEmpty ? m.geohash! : channelKey)
           : channelKey;
-      unawaited(
-          sendChannelReadReceipt(m.id, m.pubkey, key, isGeohash: isGeohash));
+      out.add((id: m.id, pubkey: m.pubkey, key: key, isGeohash: isGeohash));
     }
+    return out;
   }
 
   /// 64-hex channel-message id.
@@ -12843,6 +12932,14 @@ class NostrController {
       if (chosen != null && chosen.isNotEmpty) {
         profile['name'] = chosen;
         profile['display_name'] = chosen;
+      } else {
+        final tail = '#${identity.pubkey.substring(60).toLowerCase()}';
+        for (final key in const ['name', 'display_name', 'username']) {
+          final value = profile[key];
+          if (value is String && value.toLowerCase().endsWith(tail)) {
+            profile[key] = value.substring(0, value.length - tail.length);
+          }
+        }
       }
       if (about != null) profile['about'] = about;
       if (picture != null) {
@@ -13618,6 +13715,12 @@ class NostrController {
   Future<void> hydrateFromCacheForTest() =>
       _hydrateFromCache(_ref.read(appStateProvider.notifier));
 
+  @visibleForTesting
+  void markDirtyForTest(String storageKey) => _markDirty(storageKey);
+
+  @visibleForTesting
+  Future<void> flushCacheForTest() => _flush();
+
   /// Debounced local persist of the group store; the cross-device publish is debounced separately.
   void _scheduleGroupStorePersist() {
     _groupStorePersistTimer?.cancel();
@@ -13832,10 +13935,13 @@ class NostrController {
   // Persistence hydration / flush.
 
   Future<void> _hydrateFromCache(AppStateNotifier appState) async {
+    final gen = _sessionGen;
+    bool gone() => gen != _sessionGen;
     appState.setReactionDeltaTracking(false);
     try {
       final cache = debugCacheFactory?.call() ?? CacheStore();
       await cache.open();
+      if (gone()) return;
       _cache = cache;
       appState.setReactionDeltaTracking(true);
       _eventTimeCeilings.onChanged = _schedulePersistEventTimeCeilings;
@@ -13850,6 +13956,7 @@ class NostrController {
             ? cache.loadAllPmMessages()
             : Future.value(<String, List<Message>>{}),
       ]);
+      if (gone()) return;
       final profiles = results[0] as Map<String, UserProfile>;
       final reactions = results[1] as Map<String, List<dynamic>>;
       final channelMsgs = results[2] as Map<String, List<Message>>;
@@ -13882,9 +13989,11 @@ class NostrController {
 
       final verifiedIds =
           await cache.loadMetaSet(CacheStore.metaVerifiedEventIds);
+      if (gone()) return;
       if (verifiedIds.isNotEmpty) NostrService.seedVerifiedIds(verifiedIds);
       final verifiedDeltas =
           await cache.loadMetaSetDeltas(CacheStore.metaVerifiedEventIds);
+      if (gone()) return;
       if (verifiedDeltas.isNotEmpty) {
         NostrService.seedVerifiedIds(verifiedDeltas);
         _verifiedDeltaCount = verifiedDeltas.length;
@@ -13917,12 +14026,14 @@ class NostrController {
         cache.loadMetaSet(CacheStore.metaTrustedPubkeys),
         cache.loadMetaSet(CacheStore.metaDeletedEventIds),
       ]);
+      if (gone()) return;
       appState.hydrateTrustSets(trust[0], trust[1], trust[2]);
       // NIP-09 deleted ids survive relaunch so replays can't resurrect deleted messages.
       appState.hydrateDeletedIds(trust[3]);
       appState.onDeletedIdsChanged = _schedulePersistDeletedIds;
       // Restore peers' ML-KEM keys so the first message after relaunch is PQ; bounded by announcement expiry.
       final pqKeys = await cache.loadMetaMap(CacheStore.metaPqKeys);
+      if (gone()) return;
       if (pqKeys.isNotEmpty) {
         _pqRegistry.hydrate(pqKeys,
             nowSec: DateTime.now().millisecondsSinceEpoch ~/ 1000);
@@ -13930,11 +14041,12 @@ class NostrController {
       // Restore before the relay layer starts so the replay reuses last session's correction.
       final ceilings =
           await cache.loadMetaMap(CacheStore.metaEventTimeCeilings);
+      if (gone()) return;
       if (ceilings.isNotEmpty) _eventTimeCeilings.hydrate(ceilings);
     } catch (e) {
-      debugPrint('hydrateFromCache failed: $e');
+      if (!gone()) debugPrint('hydrateFromCache failed: $e');
     } finally {
-      _noteConvRestore('cache');
+      if (!gone()) _noteConvRestore('cache');
     }
   }
 
@@ -14025,10 +14137,15 @@ class NostrController {
     _dirtyChannelKeys.clear();
     _dirtyPmKeys.clear();
     _pendingCursorRecs.clear();
-    final reactionDelta =
-        _ref.read(appStateProvider.notifier).takeReactionDelta();
+    final appState = _ref.read(appStateProvider.notifier);
+    final reactionDelta = appState.takeReactionDelta();
     try {
-      final reactionEntries = reactionDelta.entries;
+      final reactionEntries = cachePms
+          ? reactionDelta.entries
+          : {
+              for (final e in reactionDelta.entries.entries)
+                if (appState.isChannelReactionKey(e.key)) e.key: e.value,
+            };
 
       // Assemble here, encode in a worker isolate, then write, keeping serialization off the main thread.
       final channelPayload = <String, List<Message>>{};
@@ -14082,36 +14199,45 @@ class NostrController {
       });
 
       // One transaction per flush; dirty sets are cleared only after it succeeds.
+      var pmOk = cachePms;
       await cache.runInTransaction((txn) async {
+        pmOk = cachePms && _ref.read(settingsProvider).cachePMs;
         for (final e in encoded.channels.entries) {
           await cache.saveChannelMessagesJson(e.key, e.value, txn);
         }
-        for (final e in encoded.pms.entries) {
-          await cache.savePmMessagesJson(e.key, e.value, txn,
-              CacheStore.pmLastActivityMs(pmPayload[e.key] ?? const []));
+        if (pmOk) {
+          for (final e in encoded.pms.entries) {
+            await cache.savePmMessagesJson(e.key, e.value, txn,
+                CacheStore.pmLastActivityMs(pmPayload[e.key] ?? const []));
+          }
         }
         for (final e in encoded.profiles.entries) {
           await cache.saveProfileJson(
               e.key, e.value, encoded.profileKind0Ts[e.key] ?? 0, txn);
         }
         for (final e in changedReactions.entries) {
+          if (!pmOk && !appState.isChannelReactionKey(e.key)) continue;
           await cache.saveReactionsJson(e.key, e.value, txn);
         }
         for (final id in reactionDelta.dropped) {
           await cache.saveReactionsJson(id, '', txn);
         }
         for (final e in cursorRecs.entries) {
-          if (!cachePms && e.key != StorageSync.channelCoveredKey) continue;
+          if (!pmOk && e.key != StorageSync.channelCoveredKey) continue;
           await cache.saveCursorMeta(e.key, e.value, executor: txn);
         }
       });
       profilePayload.forEach((pk, p) => _lastPersistedProfile[pk] = p);
-      changedReactions.forEach((id, j) => _lastPersistedReactionJson[id] = j);
+      changedReactions.forEach((id, j) {
+        if (pmOk || appState.isChannelReactionKey(id)) {
+          _lastPersistedReactionJson[id] = j;
+        }
+      });
       reactionDelta.dropped.forEach(_lastPersistedReactionJson.remove);
       final evictedPm = await cache.enforceLruLimits();
       if (evictedPm > 0) _storageSync?.notePmEvicted(evictedPm);
     } catch (e) {
-      _ref.read(appStateProvider.notifier).restoreReactionDelta(reactionDelta);
+      appState.restoreReactionDelta(reactionDelta);
       _dirtyChannelKeys.addAll(channelKeys);
       _dirtyPmKeys.addAll(pmKeys);
       cursorRecs.forEach((k, v) => _pendingCursorRecs.putIfAbsent(k, () => v));
@@ -14647,14 +14773,17 @@ class NostrController {
 
     final kv = _ref.read(keyValueStoreProvider);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final storedSec =
-        kv.getInt(StorageKeys.backgroundCatchUpTs, defaultValue: 0);
-    _catchUpAlertCutoffMs = catchUpCutoffMs(
-      storedWatermarkMs: storedSec > 0 ? storedSec * 1000 : 0,
-      nowMs: nowMs,
-    );
-    // A catch-up is by definition off screen; a cold background launch hasn't set this yet.
-    _appInForeground = false;
+    final background = !_lifecycleActive();
+    if (background) {
+      final storedSec =
+          kv.getInt(StorageKeys.backgroundCatchUpTs, defaultValue: 0);
+      _catchUpAlertCutoffMs = catchUpCutoffMs(
+        storedWatermarkMs: storedSec > 0 ? storedSec * 1000 : 0,
+        nowMs: nowMs,
+      );
+      _appInForeground = false;
+    }
+    var finished = true;
 
     /// Runs a stage only if [needs] remains; [cap] bounds its share so a slow stage can't starve later ones.
     Future<void> stage(
@@ -14663,21 +14792,29 @@ class NostrController {
       Duration? cap,
     }) async {
       final left = deadline.difference(DateTime.now());
-      if (left < needs) return;
+      if (left < needs) {
+        finished = false;
+        return;
+      }
       final slice = (cap != null && cap < left) ? cap : left;
       try {
         await work().timeout(slice);
       } catch (_) {
-        // Out of budget or failed; what landed is already ingested; the rest waits.
+        finished = false;
       }
     }
 
     try {
       await stage(
-        () => Future.wait([
-          _restorePmArchive(sync),
-          _backfillGroupArchive(),
-        ]),
+        () async {
+          await Future.wait([
+            _restorePmArchive(sync),
+            _backfillGroupArchive(),
+          ]);
+          if (sync.durableIdentity && !sync.pmRestoreReached) {
+            throw StateError('pm restore incomplete');
+          }
+        },
         needs: const Duration(seconds: 2),
         cap: budget * 0.6,
       );
@@ -14691,11 +14828,23 @@ class NostrController {
         needs: const Duration(seconds: 2),
       );
     } finally {
-      _catchUpAlertCutoffMs = null;
-      // Stamp the run's start so mid-run events are covered next time; replay guards prevent re-alerts.
-      await kv.setInt(StorageKeys.backgroundCatchUpTs, nowMs ~/ 1000);
+      if (background) {
+        _catchUpAlertCutoffMs = null;
+        if (finished) {
+          await kv.setInt(StorageKeys.backgroundCatchUpTs, nowMs ~/ 1000);
+        }
+      }
     }
     return true;
+  }
+
+  bool _lifecycleActive() {
+    try {
+      return WidgetsBinding.instance.lifecycleState ==
+          AppLifecycleState.resumed;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Restores joined channels and routes each restored event to [_maybeNotifyChannel] via [onRestored].
@@ -14708,11 +14857,13 @@ class NostrController {
     final lastSec = _ref
         .read(keyValueStoreProvider)
         .getInt(StorageKeys.backgroundCatchUpTs, defaultValue: 0);
+    final started = DateTime.now().millisecondsSinceEpoch;
+    final nowSec = started ~/ 1000;
     await _backfillChannelArchivesFor(
       joined,
       // Forced, or the 60s freshness window could skip the fetch entirely.
       force: true,
-      sinceSec: lastSec > 600 ? lastSec - 600 : 0,
+      sinceSec: lastSec > 600 ? max(lastSec - 600, nowSec - 2 * 3600) : 0,
       onRestored: (ev) {
         if (ev.kind != EventKind.geoChannel &&
             ev.kind != EventKind.namedChannel) {
@@ -14721,6 +14872,10 @@ class NostrController {
         _maybeNotifyChannel(ev);
       },
     );
+    if (joined.every(
+        (k) => (_archiveRestoredAt[k.toLowerCase()] ?? 0) < started)) {
+      throw StateError('channel catch-up incomplete');
+    }
   }
 
   /// Profile zap receipts, cheapest and least urgent, so last.
@@ -15849,7 +16004,7 @@ class NostrController {
     if (_giAccepting.contains(gid) ||
         sender == self ||
         (appState.groupById(gid) != null && !left) ||
-        _ref.read(groupToolsProvider).isPendingJoin(gid)) {
+        _ref.read(groupToolsProvider).isPendingJoinFrom(gid, sender)) {
       return true;
     }
     if (!u.senderVerified) return false;
@@ -16161,6 +16316,9 @@ class NostrController {
 
   @visibleForTesting
   Future<void> Function(NostrEvent event)? botReplyPublishForTest;
+
+  @visibleForTesting
+  bool Function(NostrEvent event)? botReplyVerifyForTest;
 
   @visibleForTesting
   Future<void> Function(NostrEvent event)? botTypingPublishForTest;
@@ -16678,7 +16836,11 @@ class NostrController {
     }
     boolean('sortByProximity', c.setSortByProximity);
     boolean('lowDataMode', c.setLowDataMode);
+    final hadCachePms = _ref.read(settingsProvider).cachePMs;
     boolean('cachePMs', c.setCachePMs);
+    if (hadCachePms && !_ref.read(settingsProvider).cachePMs) {
+      unawaited(clearPmGroupCache());
+    }
     // Replace the favorite lists so an unfavorite propagates.
     final kvStore = _ref.read(keyValueStoreProvider);
     final packFavs = p['emojiPackFavorites'];
@@ -18218,6 +18380,7 @@ class NostrController {
       if (g.metaAdmins.isNotEmpty) 'metaAdmins': GroupLogic.metaAdminList(g),
       'modLog': [for (final e in modLog) e.toJson()],
       if (g.memberAt.isNotEmpty) 'memberAt': g.memberAt,
+      if (g.memberClaimAt.isNotEmpty) 'memberClaimAt': g.memberClaimAt,
       if (g.memberRemovedAt.isNotEmpty) 'memberRemovedAt': g.memberRemovedAt,
       if (g.invited.isNotEmpty) GroupInvited.field: Map<String, int>.of(g.invited),
     };
@@ -18230,9 +18393,9 @@ class NostrController {
     for (final pk in g.members) {
       final u = st.users[pk];
       final name = u?.nym;
-      final pic = u?.profile?.picture;
+      final pic = GroupLogic.guardPicture(u?.profile?.picture);
       final hasName = name != null && name.isNotEmpty;
-      final hasPic = pic != null && pic.isNotEmpty;
+      final hasPic = pic != null;
       if (!hasName && !hasPic) continue;
       memberProfiles[pk] = {
         if (hasName) 'name': name,
@@ -19567,7 +19730,8 @@ class NostrController {
     if (EventMapper.channelKeyOf(botEvent) == null) {
       return const _BotChannelOutcome(status: 200, reason: 'error');
     }
-    if (!run.landed && schnorr.verifyEvent(botEvent)) {
+    if (!run.landed &&
+        (botReplyVerifyForTest ?? schnorr.verifyEvent)(botEvent)) {
       try {
         _onEvent(botEvent);
       } catch (_) {}
@@ -19588,7 +19752,16 @@ class NostrController {
     if (hook != null) {
       await hook(botEvent);
     } else if (service != null && identical(_service, service)) {
-      await service.pool.publish(botEvent);
+      final geo = botEvent.kind == EventKind.geoChannel
+          ? (botEvent.tagValue('g') ?? '')
+          : '';
+      if (geo.isEmpty) {
+        await service.pool.publish(botEvent);
+      } else {
+        await service.pool.publishGeo(botEvent, [
+          for (final r in service.closestGeoRelays(geo)) r.url,
+        ]);
+      }
     }
   }
 

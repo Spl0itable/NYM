@@ -941,7 +941,7 @@ Object.assign(NYM.prototype, {
 
     _menuLayerModals() {
         return Array.from(document.querySelectorAll('.modal')).filter((m) =>
-            m.isConnected && !m.closest('.context-menu') && getComputedStyle(m).display !== 'none');
+            m.isConnected && !m.closest('.context-menu') && !m.querySelector('.context-menu') && getComputedStyle(m).display !== 'none');
     },
 
     _menuLayerFresh(before) {

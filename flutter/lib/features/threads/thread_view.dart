@@ -1,7 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show
+        RenderSliver,
+        RenderViewport,
+        ScrollDirection,
+        SliverGeometry;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../day_separators/day_separator.dart';
@@ -99,6 +105,7 @@ class ThreadView extends ConsumerStatefulWidget {
 
 class _ThreadScroll extends ScrollController {
   bool pinned = false;
+  double fill = 0;
 
   void pinEnd() {
     pinned = true;
@@ -156,6 +163,15 @@ class _ThreadPosition extends ScrollPositionWithSingleContext {
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    final fits = owner.fill > 0.5;
+    if (fits &&
+        hasPixels &&
+        _pinPasses < 6 &&
+        (pixels - maxScrollExtent).abs() > 0.01) {
+      _pinPasses++;
+      correctPixels(maxScrollExtent);
+      return false;
+    }
     if (owner.pinned &&
         hasPixels &&
         _pinPasses < 6 &&
@@ -165,25 +181,88 @@ class _ThreadPosition extends ScrollPositionWithSingleContext {
       return false;
     }
     _pinPasses = 0;
-    return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+    return super.applyContentDimensions(
+        fits ? maxScrollExtent : minScrollExtent, maxScrollExtent);
   }
+
+  double? _seenViewport;
 
   @override
   bool correctForNewDimensions(
       ScrollMetrics oldPosition, ScrollMetrics newPosition) {
     final end = newPosition.maxScrollExtent;
+    final was = _seenViewport ?? oldPosition.viewportDimension;
+    _seenViewport = newPosition.viewportDimension;
     if (oldPosition.viewportDimension != newPosition.viewportDimension &&
         oldPosition.extentAfter < 1 &&
         (pixels - end).abs() > 0.01) {
       correctPixels(end);
       return false;
     }
+    final grew = newPosition.viewportDimension - was;
+    if (grew != 0 && oldPosition.extentAfter >= 1) {
+      final to = (pixels + grew).clamp(
+          newPosition.minScrollExtent, newPosition.maxScrollExtent);
+      if ((to - pixels).abs() > 0.01) {
+        correctPixels(to);
+        return false;
+      }
+    }
     return super.correctForNewDimensions(oldPosition, newPosition);
+  }
+}
+
+class _TailFill extends LeafRenderObjectWidget {
+  const _TailFill(this.scroll);
+
+  final _ThreadScroll scroll;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderTailFill(scroll);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderTailFill renderObject) {
+    renderObject.scroll = scroll;
+  }
+}
+
+class _RenderTailFill extends RenderSliver {
+  _RenderTailFill(this.scroll);
+
+  _ThreadScroll scroll;
+
+  @override
+  void performLayout() {
+    var above = 0.0;
+    final viewport = parent;
+    if (viewport is RenderViewport && viewport.center != null) {
+      for (var s = viewport.childBefore(viewport.center!);
+          s != null;
+          s = viewport.childBefore(s)) {
+        above += s.geometry?.scrollExtent ?? 0;
+      }
+    }
+    final extent = math.max(
+        0.0,
+        constraints.viewportMainAxisExtent -
+            constraints.precedingScrollExtent -
+            above);
+    scroll.fill = extent;
+    geometry = SliverGeometry(
+      scrollExtent: extent,
+      paintExtent: calculatePaintOffset(constraints, from: 0, to: extent),
+      cacheExtent: calculateCacheOffset(constraints, from: 0, to: extent),
+      maxPaintExtent: extent,
+    );
   }
 }
 
 class _ThreadViewState extends ConsumerState<ThreadView> {
   final _ThreadScroll _scroll = _ThreadScroll();
+  final GlobalKey _centerKey = GlobalKey();
+  ({int at, String id})? _split;
+  bool _splitSet = false;
   final ReaderAway _reader = ReaderAway();
   int _lastReplyCount = -1;
   final ValueNotifier<int> _fabs = ValueNotifier(0);
@@ -295,14 +374,28 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
   }
 
   (int, int) _builtRange() {
-    var lo = -1;
-    var hi = -1;
+    final view = _rectOf(_viewKey);
+    final built = List<bool>.filled(_replyGroups.length, false);
+    var best = -1;
+    var bestGap = double.infinity;
     for (var i = 0; i < _replyGroups.length; i++) {
-      if (_rectOf(_groupKeys[_replyGroups[i].first.message.id]) == null) {
-        continue;
+      final r = _rectOf(_groupKeys[_replyGroups[i].first.message.id]);
+      if (r == null) continue;
+      built[i] = true;
+      final gap = view == null ? 0.0 : (r.center.dy - view.center.dy).abs();
+      if (gap < bestGap) {
+        bestGap = gap;
+        best = i;
       }
-      if (lo < 0) lo = i;
-      hi = i;
+    }
+    if (best < 0) return (-1, -1);
+    var lo = best;
+    var hi = best;
+    while (lo > 0 && built[lo - 1]) {
+      lo--;
+    }
+    while (hi < built.length - 1 && built[hi + 1]) {
+      hi++;
     }
     return (lo, hi);
   }
@@ -450,6 +543,17 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
     if (!mounted) return;
     final ok =
         await _bring(id, (v) => v.top + ChatJump.landPx, divider: true);
+    if (!mounted) return;
+    _landing = false;
+    if (!atBottom(_gap)) _reader.away = true;
+    if (!ok) _hold = true;
+    _track();
+  }
+
+  Future<void> _landAt(ThreadNavEntry e, String id) async {
+    e.landed = true;
+    _landing = true;
+    final ok = await _bring(id, (v) => v.top + v.height * 0.4);
     if (!mounted) return;
     _landing = false;
     if (!atBottom(_gap)) _reader.away = true;
@@ -641,11 +745,17 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
         }
       }
       _lastReplyCount = replies.length;
-      final land = first && store.shouldLand(entry);
-      if (first && !land) _scroll.pinned = true;
+      final want = first ? ref.read(flashedMessageProvider) : null;
+      final target = want != null && _rowIndex.containsKey(want) ? want : null;
+      final land = first && target == null && store.shouldLand(entry);
+      if (first && !land && target == null) _scroll.pinned = true;
       if (first || !_reader.away) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || !_scroll.hasClients || (!first && _reader.away)) {
+            return;
+          }
+          if (target != null) {
+            unawaited(_landAt(entry, target));
             return;
           }
           if (land) {
@@ -689,28 +799,50 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
         );
 
     final replyRows = <Widget>[];
+    final laterRows = <Widget>[];
     final replyGroups = groupsOf(replies, breakBefore: divider);
     _replyGroups = replyGroups;
+    if (!_splitSet) {
+      _splitSet = true;
+      if (replyGroups.isNotEmpty) {
+        final m = replyGroups.last.first.message;
+        _split = (at: m.createdAt, id: m.id);
+      }
+    }
+    final split = _split;
+    var later = split == null;
     final liveKeys = <String>{};
     var prevAt = root?.createdAt ?? 0;
     for (final g in replyGroups) {
+      if (!later &&
+          (g.any((x) => x.message.id == split!.id) ||
+              g.last.message.createdAt > split!.at)) {
+        later = true;
+      }
+      final rows = later ? laterRows : replyRows;
       final at = g.first.message.createdAt;
       if (!DayClock.instance.sameDay(prevAt, at)) {
-        replyRows.add(DaySeparator(createdAt: at, useBubbles: useBubbles));
+        rows.add(DaySeparator(createdAt: at, useBubbles: useBubbles));
       }
       final lead = g.first.message.id;
       if (lead == divider) {
-        replyRows.add(KeyedSubtree(
+        rows.add(KeyedSubtree(
             key: _dividerKey, child: const ChatNavDivider()));
       }
       liveKeys.add(lead);
-      replyRows.add(KeyedSubtree(
+      rows.add(KeyedSubtree(
           key: _groupKeys.putIfAbsent(lead, GlobalKey.new),
           child: groupOf(g)));
-      replyRows.add(const SizedBox(height: 3));
+      rows.add(const SizedBox(height: 3));
       prevAt = g.last.message.createdAt;
     }
+    laterRows.add(const SizedBox(height: 8));
     _groupKeys.removeWhere((k, _) => !liveKeys.contains(k));
+    final inset = EdgeInsets.symmetric(
+        horizontal: widget.columnsMode ||
+                MediaQuery.sizeOf(context).width <= NymDimens.mobileBreakpoint
+            ? 10
+            : 4);
 
     final containerColor = c.isLight
         ? const Color(0x4DFFFFFF)
@@ -785,19 +917,19 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
               return false;
             },
             child: MessageSelection(
-            builder: (keepAlives) => ListView(
+            builder: (keepAlives) => CustomScrollView(
               key: _viewKey,
-              addAutomaticKeepAlives: keepAlives,
               controller: _scroll,
-              padding: EdgeInsets.symmetric(
-                  vertical: 8,
-                  horizontal: widget.columnsMode ||
-                          MediaQuery.sizeOf(context).width <=
-                              NymDimens.mobileBreakpoint
-                      ? 10
-                      : 4),
-              children: [
-                for (final w in <Widget>[
+              center: _centerKey,
+              anchor: 1,
+              slivers: [
+                SliverPadding(
+                  padding: inset,
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate(
+                      [
+                        for (final w in <Widget>[
+                const SizedBox(height: 8),
                 if (root != null) ...[
                   DaySeparator(
                     createdAt: root.createdAt,
@@ -838,8 +970,27 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
                   ),
                 ),
                 ...replyRows,
-              ])
-                  MessageSelection.item(context, w),
+              ].reversed)
+                          MessageSelection.item(context, w),
+                      ],
+                      addAutomaticKeepAlives: keepAlives,
+                    ),
+                  ),
+                ),
+                SliverPadding(
+                  key: _centerKey,
+                  padding: inset,
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate(
+                      [
+                        for (final w in laterRows)
+                          MessageSelection.item(context, w),
+                      ],
+                      addAutomaticKeepAlives: keepAlives,
+                    ),
+                  ),
+                ),
+                _TailFill(_scroll),
               ],
             )))),
             ),

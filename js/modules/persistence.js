@@ -102,6 +102,25 @@
             }
         },
 
+        async _cacheGetOne(storeName, key) {
+            if (this._cacheDisabled) return null;
+            if (!STORES.includes(storeName)) return null;
+            try {
+                const db = await this._cacheOpen();
+                return await new Promise((resolve) => {
+                    try {
+                        const req = db.transaction(storeName, 'readonly').objectStore(storeName).get(key);
+                        req.onsuccess = () => resolve(req.result || null);
+                        req.onerror = () => resolve(null);
+                    } catch (_) {
+                        resolve(null);
+                    }
+                });
+            } catch (_) {
+                return null;
+            }
+        },
+
         async _cacheCount(storeName) {
             if (this._cacheDisabled) return 0;
             if (!STORES.includes(storeName)) return 0;
@@ -410,7 +429,32 @@
 
         async clearPMCache() {
             this._pmCursorInvalidate();
+            this._dropPrivateReactionRows();
             await this._cacheClearStore('pms');
+        },
+
+        _pmCacheOff() {
+            return !!(this.settings && this.settings.cachePMs === false);
+        },
+
+        _isChannelReactionTarget(messageId) {
+            if (!messageId || !(this.messages instanceof Map)) return false;
+            for (const list of this.messages.values()) {
+                if (!Array.isArray(list)) continue;
+                if (typeof this._msgListHas === 'function') {
+                    if (this._msgListHas(list, messageId)) return true;
+                } else if (list.some(m => m && m.id === messageId)) {
+                    return true;
+                }
+            }
+            return false;
+        },
+
+        _dropPrivateReactionRows() {
+            if (!(this.reactions instanceof Map)) return;
+            for (const id of Array.from(this.reactions.keys())) {
+                if (!this._isChannelReactionTarget(id)) this._cacheDelete('reactions', id).catch(() => { });
+            }
         },
 
         async resetCache() {
@@ -809,7 +853,10 @@
                     if (!p || !p.pubkey) continue;
                     if (profileCount++ >= STORE_LIMITS.profiles) break;
                     const cached = p.profile || p;
-                    if (typeof cached.nym === 'string' && typeof window !== 'undefined' && window.NymSuffix) cached.nym = window.NymSuffix.capBase(cached.nym);
+                    if (typeof cached.nym === 'string' && cached.nym && typeof window !== 'undefined' && window.NymSuffix) {
+                        const base = this.receivedNym(cached.nym.replace(/#[0-9a-f]{4}$/i, ''), p.pubkey) || 'nym';
+                        cached.nym = base !== 'nym' && /#[0-9a-f]{4}$/i.test(cached.nym) ? base + '#' + String(p.pubkey).slice(-4).toLowerCase() : base;
+                    }
                     const shownUser = this.users.get(p.pubkey);
                     const cachedReal = !!cached.nym && !this._isPlaceholderNym(cached.nym);
                     const cachedChosen = !cachedReal && !!cached.nym && typeof cached.kind0Name === 'string'
@@ -1280,8 +1327,9 @@
 
         persistPMMessages(key) {
             if (!key || this._cacheDisabled) return;
-            if (this.settings && this.settings.cachePMs === false) return;
+            if (this._pmCacheOff()) return;
             this._scheduleMsgPersist('pm', key, () => {
+                if (this._pmCacheOff()) return;
                 const messages = this.pmMessages.get(key);
                 if (!messages || messages.length === 0) {
                     this._cacheDelete('pms', key);
@@ -1306,7 +1354,7 @@
                 if (typeof this.vaultEnabled === 'function' && this.vaultEnabled()) {
                     if (!this._vaultKey) return;
                     this._trackPmPersistWrite(this._vaultEncrypt(JSON.stringify(serialised))
-                        .then(payload => this._cachePut('pms', { key, enc: 'v1', payload, lastActivity })));
+                        .then(payload => (this._pmCacheOff() ? undefined : this._cachePut('pms', { key, enc: 'v1', payload, lastActivity }))));
                 } else {
                     this._trackPmPersistWrite(this._cachePut('pms', { key, messages: serialised, lastActivity }));
                 }
@@ -1370,6 +1418,7 @@
                     this._cacheDelete('reactions', messageId);
                     return;
                 }
+                if (this._pmCacheOff() && !this._isChannelReactionTarget(messageId)) return;
                 const entries = [];
                 for (const [emoji, reactorMap] of r.entries()) {
                     entries.push([emoji, Array.from(reactorMap.entries())]);

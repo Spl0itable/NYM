@@ -1920,7 +1920,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
     _archiveEventNym(ev) {
         const tag = (Array.isArray(ev && ev.tags) ? ev.tags : []).find((t) => Array.isArray(t) && t[0] === 'n' && typeof t[1] === 'string');
-        const raw = tag ? (typeof this.stripPubkeySuffix === 'function' ? this.stripPubkeySuffix(tag[1]) : tag[1]) : '';
+        const raw = tag ? (typeof this.receivedNym === 'function' ? this.receivedNym(tag[1], ev.pubkey) : tag[1]) : '';
         return raw || (typeof this.getNymFromPubkey === 'function' ? this.getNymFromPubkey(ev.pubkey) : '');
     },
 
@@ -2265,7 +2265,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
             item.innerHTML = `
     <span class="channel-tile" aria-hidden="true">${this._channelGlyphSvg(isGeo, 10)}</span>
-    <span class="channel-name"${locationHint}>${displayName}<span class="channel-sub"></span></span>
+    <span class="channel-name${isGeo ? ' channel-name-geo' : ''}"${locationHint}>${isGeo ? `<span class="channel-name-text">${displayName}</span>` : displayName}<span class="channel-sub"></span></span>
     <div class="channel-badges">
         <span class="unread-badge nm-hidden">0</span>
         <button class="row-menu-btn" data-action="sidebarRowMenu" aria-label="Channel menu" title="More" type="button">${NymMenuDotsIcon.svg({ size: 16 })}</button>

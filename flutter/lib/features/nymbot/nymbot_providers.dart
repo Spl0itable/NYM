@@ -2113,17 +2113,28 @@ class BotChatController extends StateNotifier<BotChatState> {
         auth: () => _authFor('check-invoice'),
       );
       if (check['paid'] != true) return false;
+      if (check['claimed'] == true) {
+        await refreshBalance();
+        return true;
+      }
       // Claim is idempotent; `gifterNym` names the sender in the gift DM.
       final app = _appState;
       final gifterNym = app.selfPubkey.isNotEmpty
           ? '${stripPubkeySuffix(app.selfNym)}#${getPubkeySuffix(app.selfPubkey)}'
           : null;
-      final claim = await _service.claimCredits(
-        invoiceId: invoice.invoiceId,
-        pubkey: _pubkey!,
-        auth: () => _authFor('claim-credits'),
-        gifterNym: gifterNym,
-      );
+      final Map<String, dynamic> claim;
+      try {
+        claim = await _service.claimCredits(
+          invoiceId: invoice.invoiceId,
+          pubkey: _pubkey!,
+          auth: () => _authFor('claim-credits'),
+          gifterNym: gifterNym,
+        );
+      } on NymbotException catch (e) {
+        if (e.statusCode != 409) rethrow;
+        await refreshBalance();
+        return true;
+      }
       if (claim['error'] != null) return false;
       // Publish the pre-signed gift DM so the recipient learns immediately.
       final giftEvent = claim['giftEvent'];

@@ -21,13 +21,16 @@ import 'services/platform/background_refresh.dart';
 import 'services/storage/secure_store.dart';
 import 'state/nostr_controller.dart';
 import 'state/settings_provider.dart';
+import 'widgets/wallpaper/wallpaper_cache.dart';
 
 Future<void> main() async {
   _installErrorReporting();
 
   // Catch otherwise-fatal async errors (e.g. offline WebSocket DNS failures) so they don't kill the app.
   await runZonedGuarded(() async {
+    final wallpaper = WallpaperCache.prime();
     final session = await bootAccountSession();
+    await wallpaper;
 
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 

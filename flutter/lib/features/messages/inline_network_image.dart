@@ -1,12 +1,15 @@
 // Inline images; SVG bytes are pre-compiled in a try/catch because flutter_svg parse errors crash grids.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart'
+    show DefaultCacheManager;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 
@@ -29,6 +32,9 @@ bool isSvgUrl(String url) {
   }
   return false;
 }
+
+bool isInlineDataUrl(String url) =>
+    url.length >= 5 && url.substring(0, 5).toLowerCase() == 'data:';
 
 /// Clearly animated extensions only (`.gif`, `.apng`), including the proxied form; animated WebP is sniffed from bytes.
 bool isAnimatedImageUrl(String url) {
@@ -93,6 +99,7 @@ class InlineNetworkImage extends StatefulWidget {
     this.memoryOnly = false,
     this.retryOnError = false,
     this.blurSigma,
+    this.profileImage = false,
   });
 
   /// Already-proxied image URL.
@@ -114,9 +121,14 @@ class InlineNetworkImage extends StatefulWidget {
   /// Up to 2 cache-busting `_r=N` retries at 800ms·n; for emoji call sites only.
   final bool retryOnError;
   final double? blurSigma;
+  final bool profileImage;
 
   /// URL -> decoded result, so repeats share one fetch and bad URLs don't crash-loop.
   static final Map<String, Future<_Decoded?>> _cache = {};
+
+  static final Set<String> _undownloaded = {};
+
+  static final Map<String, Future<_Decoded?>> _downloadedSvg = {};
 
   /// Raster bytes from the decode cache (fetching if [fetchIfMissing]); null for SVGs or misses.
   static Future<Uint8List?> resolveBytes(String url,
@@ -132,13 +144,25 @@ class InlineNetworkImage extends StatefulWidget {
     return decoded?.raster;
   }
 
-  static Future<_Decoded?> _decode(String url) {
+  static Future<_Decoded?> _decode(String url,
+      {bool retryUndownloaded = false}) {
     // Return the same cached Future every call so FutureBuilders stay settled instead of flickering.
     final cached = _cache[url];
-    if (cached != null) return cached;
+    if (cached != null &&
+        !(retryUndownloaded && _undownloaded.remove(url))) {
+      return cached;
+    }
     // Bound the cache on insert by dropping the oldest.
-    if (_cache.length > 1024) _cache.remove(_cache.keys.first);
-    final fut = _fetchAndDecode(url);
+    if (cached == null && _cache.length > 1024) {
+      _undownloaded.remove(_cache.keys.first);
+      _cache.remove(_cache.keys.first);
+    }
+    late final Future<_Decoded?> fut;
+    fut = _fetchAndDecode(url).then((d) {
+      if (!identical(d, _notDownloaded)) return d;
+      if (identical(_cache[url], fut)) _undownloaded.add(url);
+      return null;
+    });
     _cache[url] = fut;
     return fut;
   }
@@ -166,12 +190,71 @@ class InlineNetworkImage extends StatefulWidget {
   static void evict(String url) {
     if (url.isEmpty) return;
     _cache.remove(url);
+    _undownloaded.remove(url);
+    _downloadedSvg.remove(url);
     unawaited(CachedNetworkImage.evictFromCache(url).catchError((_) => false));
     unawaited(CachedNetworkImageProvider(url).evict().catchError((_) => false));
   }
 
+  static Uint8List? _inlineBytes(String url) {
+    final comma = url.indexOf(',');
+    if (comma < 5) return null;
+    final head = url
+        .substring(5, comma)
+        .toLowerCase()
+        .split(';')
+        .map((p) => p.trim())
+        .toList();
+    if (!head.first.startsWith('image/')) return null;
+    var body = url.substring(comma + 1);
+    final hash = body.indexOf('#');
+    if (hash >= 0) body = body.substring(0, hash);
+    final raw = _percentDecode(body);
+    try {
+      final bytes = head.last == 'base64'
+          ? base64.decode(base64.normalize(
+              String.fromCharCodes(raw).replaceAll(RegExp(r'\s'), '')))
+          : raw;
+      return bytes.isEmpty ? null : bytes;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static Uint8List _percentDecode(String s) {
+    final src = utf8.encode(s);
+    final out = Uint8List(src.length);
+    var n = 0;
+    for (var i = 0; i < src.length; i++) {
+      if (src[i] == 0x25 && i + 2 < src.length) {
+        final hi = _hexDigit(src[i + 1]);
+        final lo = _hexDigit(src[i + 2]);
+        if (hi >= 0 && lo >= 0) {
+          out[n++] = hi * 16 + lo;
+          i += 2;
+          continue;
+        }
+      }
+      out[n++] = src[i];
+    }
+    return Uint8List.sublistView(out, 0, n);
+  }
+
+  static int _hexDigit(int c) {
+    if (c >= 0x30 && c <= 0x39) return c - 0x30;
+    final l = c | 0x20;
+    return l >= 0x61 && l <= 0x66 ? l - 0x57 : -1;
+  }
+
+  static const _notDownloaded = _Decoded.raster(null);
+
   static Future<_Decoded?> _fetchAndDecode(String url) async {
     Uint8List bytes;
+    if (isInlineDataUrl(url)) {
+      final inline = _inlineBytes(url);
+      if (inline == null) return null;
+      return _decodeBytes(inline);
+    }
     try {
       final resp = await http
           .get(Uri.parse(url), headers: imageHeadersFor(url))
@@ -183,7 +266,7 @@ class InlineNetworkImage extends StatefulWidget {
               'ct=${resp.headers['content-type']} url=$url');
           return true;
         }());
-        return null;
+        return resp.statusCode == 200 ? null : _notDownloaded;
       }
       bytes = resp.bodyBytes;
     } catch (e) {
@@ -191,11 +274,38 @@ class InlineNetworkImage extends StatefulWidget {
         debugPrint('[img-fetch] ERROR $e url=$url');
         return true;
       }());
+      return _notDownloaded;
+    }
+    return _decodeBytes(bytes);
+  }
+
+  static Future<_Decoded?> _svgFromDownload(String url) async {
+    final known = _downloadedSvg[url];
+    if (known != null) return known;
+    Uint8List bytes;
+    try {
+      final info = await DefaultCacheManager().getFileFromMemory(url);
+      if (info == null) return null;
+      final head = BytesBuilder(copy: false);
+      await info.file.openRead(0, 515).forEach(head.add);
+      if (!_looksLikeSvg(head.takeBytes())) return null;
+      bytes = await info.file.readAsBytes();
+    } catch (_) {
       return null;
     }
+    if (!_looksLikeSvg(bytes)) return null;
+    final decoded = _downloadedSvg[url] ??= _decodeBytes(bytes);
+    if (_downloadedSvg.length > 64) {
+      _downloadedSvg.remove(_downloadedSvg.keys.first);
+    }
+    return decoded;
+  }
+
+  static Future<_Decoded?> _decodeBytes(Uint8List bytes) async {
     if (_looksLikeSvg(bytes)) {
+      final body = _hasBom(bytes) ? Uint8List.sublistView(bytes, 3) : bytes;
       try {
-        final info = await NymSvgBytes.gated(() => vg.loadPicture(SvgBytesLoader(bytes), null));
+        final info = await NymSvgBytes.gated(() => vg.loadPicture(SvgBytesLoader(body), null));
         return _Decoded.svg(info.picture, info.size);
       } catch (_) {
         return null; // The strict compiler rejected it; never paint it.
@@ -232,9 +342,18 @@ class InlineNetworkImage extends StatefulWidget {
     await completer.future;
   }
 
+  static bool _hasBom(Uint8List bytes) =>
+      bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF;
+
   /// Guards the parser against HTML error pages or raster blobs.
   static bool _looksLikeSvg(Uint8List bytes) {
-    final head = String.fromCharCodes(bytes.take(512).where((b) => b != 0))
+    final head = String.fromCharCodes(bytes
+            .skip(_hasBom(bytes) ? 3 : 0)
+            .take(512)
+            .where((b) => b != 0))
         .trimLeft()
         .toLowerCase();
     return head.startsWith('<svg') ||
@@ -255,6 +374,10 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
   /// 0 = [InlineNetworkImage.url]; k = `fallbackUrls[k-1]`.
   int _srcIndex = 0;
   bool _advancePending = false;
+
+  String? _decodeRequested;
+  String? _sniffUrl;
+  Future<_Decoded?>? _sniff;
 
   @override
   void didUpdateWidget(InlineNetworkImage old) {
@@ -372,6 +495,37 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
         errorBuilder: (ctx, _, _) => _fallback(ctx),
       );
 
+  Future<_Decoded?> _decodeOnce(String url) {
+    final fresh = widget.profileImage && _decodeRequested != url;
+    _decodeRequested = url;
+    return InlineNetworkImage._decode(url, retryUndownloaded: fresh);
+  }
+
+  Widget _downloadError(BuildContext context, String url) {
+    if (_sniffUrl != url) {
+      _sniffUrl = url;
+      _sniff = InlineNetworkImage._svgFromDownload(url);
+      unawaited(_sniff!.then((_) {
+        if (mounted &&
+            _sniffUrl == url &&
+            InlineNetworkImage._downloadedSvg.containsKey(url)) {
+          setState(() {});
+        }
+      }));
+    }
+    return FutureBuilder<_Decoded?>(
+      future: _sniff,
+      builder: (ctx, snap) {
+        if (snap.connectionState == ConnectionState.done &&
+            !InlineNetworkImage._downloadedSvg.containsKey(url)) {
+          return _fallback(ctx);
+        }
+        return widget.placeholder ??
+            SizedBox(width: widget.width, height: widget.height);
+      },
+    );
+  }
+
   Widget _fadeInFrame(
       BuildContext context, Widget child, int? frame, bool sync) {
     final placeholder = widget.placeholder ?? Container();
@@ -385,7 +539,10 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
     final sigma = widget.blurSigma;
     if (sigma == null) return _build(context);
     final url = _effectiveUrl;
-    if (widget.memoryOnly || isSvgUrl(url) || isAnimatedImageUrl(url)) {
+    if (widget.memoryOnly ||
+        isInlineDataUrl(url) ||
+        isSvgUrl(url) ||
+        isAnimatedImageUrl(url)) {
       return ImageFiltered(
         imageFilter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
         child: _build(context),
@@ -410,10 +567,15 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
       );
     }
     final url = _effectiveUrl;
+    final downloadedSvg =
+        widget.profileImage ? InlineNetworkImage._downloadedSvg[url] : null;
     // The in-memory path handles SVG and raster without the disk cache.
-    if (widget.memoryOnly || isSvgUrl(url)) {
+    if (downloadedSvg != null ||
+        widget.memoryOnly ||
+        isInlineDataUrl(url) ||
+        isSvgUrl(url)) {
       return FutureBuilder<_Decoded?>(
-        future: InlineNetworkImage._decode(url),
+        future: downloadedSvg ?? _decodeOnce(url),
         builder: (ctx, snap) {
           if (snap.connectionState != ConnectionState.done) {
             return widget.placeholder ??
@@ -473,11 +635,17 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
     // Animated media through the visibility-gated player so offscreen GIFs stop decoding.
     if (isAnimatedImageUrl(url)) {
       return PausableAnimatedImage(
-        image: CachedNetworkImageProvider(
-          url,
-          headers: InlineNetworkImage.imageHeadersFor(url),
-          maxWidth: cacheWidth,
-        ),
+        image: widget.profileImage
+            ? ResizeImage.resizeIfNeeded(
+                cacheWidth,
+                null,
+                CachedNetworkImageProvider(url,
+                    headers: InlineNetworkImage.imageHeadersFor(url)))
+            : CachedNetworkImageProvider(
+                url,
+                headers: InlineNetworkImage.imageHeadersFor(url),
+                maxWidth: cacheWidth,
+              ),
         visibilityKey: ValueKey('anim-net:$url'),
         width: widget.width,
         height: widget.height,
@@ -503,7 +671,9 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
       memCacheWidth: cacheWidth,
       placeholder:
           widget.placeholder == null ? null : (_, _) => widget.placeholder!,
-      errorWidget: (ctx, _, _) => _fallback(ctx),
+      errorWidget: (ctx, _, _) => widget.profileImage
+          ? _downloadError(ctx, url)
+          : _fallback(ctx),
     );
   }
 }

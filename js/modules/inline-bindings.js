@@ -454,6 +454,7 @@ window.nymHaptic = function (kind) {
         'replacePqRoot':              function () { window.replacePqRoot(); },
         'randomizeNick':              function () { window.randomizeNick(); },
         'changeNick':                 function () { window.changeNick(); },
+        'saveProfileKeys':            function () { window.saveProfileKeys(); },
 
         'handleSetupAvatarSelect':    function (e) { window.handleSetupAvatarSelect(e); },
         'triggerSetupAvatarUpload':   function () { window.triggerSetupAvatarUpload(); },

@@ -539,17 +539,20 @@
                 };
                 t.waiters.set(ev.id, w);
                 if (t.idle) { clearTimeout(t.idle); t.idle = null; }
-                const geoFrame = t.kind === 'pool' && ev.kind === 20000 && geo && geo.length
-                    ? JSON.stringify(['GEO_EVENT', ev, geo]) : null;
-                const frame = geoFrame || JSON.stringify(['EVENT', ev]);
-                t.up(geoFrame ? geo : null).then(() => {
+                const { frame, geo: near } = this._sendAsFrame(t, ev, geo);
+                t.up(near).then(() => {
                     if (!t.waiters.has(ev.id)) return;
                     if (this._panicking || this._remotePanicWiping) { w.done({ ok: false, reason: 'panic', abort: true }); return; }
                     const put = typeof t.publish === 'function' ? t.publish : t.send;
                     if (!put(frame)) { w.done({ ok: false, reason: 'closed', transport: true }); return; }
-                    if (geoFrame) resend.push(setTimeout(() => { if (t.waiters.has(ev.id)) t.send(geoFrame); }, GEO_RESEND_MS));
+                    if (near) resend.push(setTimeout(() => { if (t.waiters.has(ev.id)) t.send(frame); }, GEO_RESEND_MS));
                 });
             });
+        },
+
+        _sendAsFrame(t, ev, geo) {
+            const near = t.kind === 'pool' && ev.kind === 20000 && Array.isArray(geo) && geo.length ? geo : null;
+            return { frame: JSON.stringify(near ? ['GEO_EVENT', ev, near] : ['EVENT', ev]), geo: near };
         },
 
         async _sendAsPublish(sender, ev, cfg, job) {
@@ -1022,8 +1025,8 @@
                     const shadow = { id: job.acct.id, pubkey: job.acct.pubkey };
                     tr = this._sendAsTransport(shadow, job.cfg);
                 }
-                const frame = JSON.stringify(['EVENT', ev]);
-                tr.up().then(() => { (typeof tr.publish === 'function' ? tr.publish : tr.send)(frame); tr.touch(); });
+                const { frame, geo } = this._sendAsFrame(tr, ev, job.cfg && job.cfg.geo);
+                tr.up(geo).then(() => { (typeof tr.publish === 'function' ? tr.publish : tr.send)(frame); tr.touch(); });
             };
             const as = { nym: job.sender.nym, pubkey: job.sender.pubkey, publish };
             Promise.resolve(this._handleBotCommand(job.snap.rawInput, job.snap.geohash, job.snap.botQuote, job.snap.content, job.snap.threadRoot, null, as))

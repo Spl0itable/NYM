@@ -52,6 +52,7 @@ class GroupContextMenuPanel extends ConsumerStatefulWidget {
     required this.onClose,
     this.onDismiss,
     this.docked = false,
+    this.sheet = false,
   });
 
   final String groupId;
@@ -59,17 +60,29 @@ class GroupContextMenuPanel extends ConsumerStatefulWidget {
   final VoidCallback onClose;
   final VoidCallback? onDismiss;
   final bool docked;
+  final bool sheet;
 
   static Future<void> show(BuildContext context, String groupId) {
     if (InfoDock.tryDock(context, DockedInfo.group(groupId))) {
       return Future<void>.value();
     }
-    final page = MediaQuery.sizeOf(context).width <= kPhoneMax;
+    if (useNymSheet(context)) {
+      return showNymBottomSheet<void>(
+        context,
+        expandable: true,
+        (ctx) => GroupContextMenuPanel(
+          groupId: groupId,
+          animation: kAlwaysCompleteAnimation,
+          sheet: true,
+          onClose: () => closeMenuRoute(ctx),
+        ),
+      );
+    }
     return showGeneralDialog<void>(
       context: context,
       barrierDismissible: true,
       barrierLabel: tr('group context menu'),
-      barrierColor: page ? Colors.transparent : const Color(0x99000000),
+      barrierColor: const Color(0x99000000),
       transitionDuration: const Duration(milliseconds: 150),
       pageBuilder: (ctx, anim, _) => const SizedBox.shrink(),
       transitionBuilder: (ctx, anim, _, _) => Align(
@@ -112,13 +125,22 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
           )
         : _content(c, s, group);
 
+    if (widget.sheet) {
+      return Semantics(
+        container: true,
+        label: tr('group context menu'),
+        child: Material(
+          key: const ValueKey('groupSheet'),
+          type: MaterialType.transparency,
+          child: SafeArea(child: body),
+        ),
+      );
+    }
+
     final screenW = MediaQuery.of(context).size.width;
-    final page = !widget.docked && screenW <= kPhoneMax;
     final panelW = widget.docked
         ? kDockWidth.toDouble()
-        : page
-            ? screenW
-            : (screenW * 0.85).clamp(0.0, 320.0);
+        : (screenW * 0.85).clamp(0.0, 320.0);
 
     return SlideTransition(
       position: Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero)
@@ -129,9 +151,9 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
         height: double.infinity,
         child: Container(
           decoration: BoxDecoration(
-            color: page ? c.bg : c.glassBg,
-            border: page ? null : Border(left: BorderSide(color: c.glassBorder)),
-            boxShadow: widget.docked || page
+            color: c.glassBg,
+            border: Border(left: BorderSide(color: c.glassBorder)),
+            boxShadow: widget.docked
                 ? null
                 : const [
                     BoxShadow(

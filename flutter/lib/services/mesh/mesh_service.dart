@@ -29,6 +29,7 @@ import 'protocol/mesh_diagnostics_packets.dart';
 import 'protocol/mesh_message_type.dart';
 import 'protocol/nostr_carrier_packet.dart';
 import 'protocol/nym_share_payload.dart';
+import 'protocol/route_exchange.dart';
 import 'courier/courier_envelope.dart';
 import 'courier/local_prekeys.dart';
 import 'courier/prekey_bundle.dart';
@@ -99,6 +100,8 @@ class MeshService {
   final _nymShares = StreamController<MeshNymShare>.broadcast();
   final _niTokens = StreamController<MeshNiToken>.broadcast();
   final _peersChanged = StreamController<List<MeshPeer>>.broadcast();
+  final _routeLinks = StreamController<MeshRouteLink>.broadcast();
+  final Set<String> _routeSent = {};
 
   /// Peers already asked for a profile, so announce beacons don't re-request.
   final Set<String> _profileRequested = {};
@@ -183,6 +186,69 @@ class MeshService {
   Stream<MeshReactionEvent> get onReaction => _reactions.stream;
   Stream<MeshNymShare> get onNymShare => _nymShares.stream;
   Stream<MeshNiToken> get onNiToken => _niTokens.stream;
+  Stream<MeshRouteLink> get onRouteLink => _routeLinks.stream;
+
+  bool routeExchangeSent(String peerID) => _routeSent.contains(peerID);
+
+  Future<bool> sendRouteExchange(String peerID, String payload) async {
+    if (!_running || (isGhostMode?.call() ?? false)) return false;
+    if (!_routeSent.add(peerID)) return false;
+    try {
+      await _sendOrQueueEncrypted(
+          peerID,
+          NoisePayload(NoisePayloadType.nostrRouteExchange,
+                  Uint8List.fromList(utf8.encode(payload)))
+              .encode());
+      return true;
+    } catch (_) {
+      _routeSent.remove(peerID);
+      return false;
+    }
+  }
+
+  RouteBinding? verifyRouteBinding(String peerID, String text) {
+    final binding = RouteExchange.parse(text);
+    if (binding == null) return null;
+    final peer = _peers[peerID];
+    final noiseKey = _noise.remoteStaticKey(peerID) ?? peer?.noisePublicKey;
+    if (noiseKey == null || !_sameBytes(noiseKey, binding.noisePublicKey)) {
+      return null;
+    }
+    final signing = peer?.signingPublicKey;
+    if (signing == null || !_sameBytes(signing, binding.signingPublicKey)) {
+      return null;
+    }
+    return binding;
+  }
+
+  bool linkPeer(String peerID, String pubkey) {
+    final peer = _peers[peerID];
+    if (peer == null || !RegExp(r'^[0-9a-f]{64}$').hasMatch(pubkey)) {
+      return false;
+    }
+    peer.nostrPubkey = pubkey;
+    peer.nostrLinkVerified = true;
+    peer.linkedByRoute = true;
+    _emitPeers();
+    return true;
+  }
+
+  @visibleForTesting
+  void clearRouteExchangeSentForTest() => _routeSent.clear();
+
+  @visibleForTesting
+  void forgetPeerForTest(String peerID) => _removePeer(peerID);
+
+  @visibleForTesting
+  Future<void> announceForTest() => _broadcastAnnounce();
+
+  static bool _sameBytes(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   Future<void> sendChannelReaction(
       String targetId, String emoji, bool remove) async {
@@ -342,6 +408,7 @@ class MeshService {
     _pendingPlaintext.clear();
     _pendingEncrypted.clear();
     _profileRequested.clear();
+    _routeSent.clear();
   }
 
   /// Broadcasts a public [content] message, optionally to a [channel]; returns its id.
@@ -514,6 +581,7 @@ class MeshService {
     _niTokens.close();
     _pingResults.close();
     _peersChanged.close();
+    _routeLinks.close();
   }
 
   // Inbound handling
@@ -888,6 +956,15 @@ class MeshService {
             reactorNick: r.reactorNick,
             isDirect: true,
           ));
+        }
+        break;
+      case NoisePayloadType.nostrRouteExchange:
+        if (viaCourier) return;
+        final binding = verifyRouteBinding(
+            senderPeerID, utf8.decode(noisePayload.data, allowMalformed: true));
+        if (binding != null && !_routeLinks.isClosed) {
+          _routeLinks.add(
+              MeshRouteLink(peerID: senderPeerID, pubkey: binding.pubkey));
         }
         break;
       case NoisePayloadType.nymShare:
@@ -1690,6 +1767,7 @@ class MeshService {
   }
 
   void _removePeer(String peerID) {
+    _routeSent.remove(peerID);
     if (_peers.remove(peerID) != null) {
       _noise.remove(peerID);
       _emitPeers();
@@ -1707,6 +1785,7 @@ class MeshService {
     });
     for (final id in removed) {
       _noise.remove(id);
+      _routeSent.remove(id);
     }
     if (removed.isNotEmpty) _emitPeers();
   }

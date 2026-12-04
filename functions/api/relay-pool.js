@@ -1281,7 +1281,7 @@ export async function onRequest(context) {
         const c = token.charCodeAt(i);
         if (c >= 65 && c <= 90) interiorUpper++;
       }
-      if ((interiorUpper / (token.length - 1)) >= 0.2) return true;
+      if (interiorUpper >= 3 && interiorUpper / (token.length - 1) >= 0.3) return true;
     }
 
     return false;

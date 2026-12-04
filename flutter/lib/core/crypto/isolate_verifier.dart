@@ -16,7 +16,7 @@ class IsolateVerifier {
       this.verifiedCacheCap = 100000,
       IsolateGate? gate,
       VerifierIsolate? worker})
-      : _gate = gate ?? IsolateGate.shared,
+      : _gate = gate ?? IsolateGate(limit: 1),
         _worker = worker ?? (gate == null ? VerifierIsolate.shared : null);
 
   final IsolateGate _gate;

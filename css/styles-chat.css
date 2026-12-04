@@ -860,6 +860,29 @@ body.theme-swap *::after {
     align-items: center;
 }
 
+body:not(.chat-bubbles) .message-author {
+    max-width: 100%;
+}
+
+body:not(.chat-bubbles) .message-author > .author-clickable {
+    min-width: 0;
+}
+
+body:not(.chat-bubbles) .author-clickable > .nym-sq {
+    flex-shrink: 100000;
+}
+
+body:not(.chat-bubbles) .author-clickable > .supporter-badge {
+    min-width: 41px;
+}
+
+body:not(.chat-bubbles) .author-clickable .supporter-badge-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .nym-suffix {
     opacity: 0.7;
     font-size: 0.9em;

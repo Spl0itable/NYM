@@ -192,6 +192,8 @@ class StorageKeys {
   /// Mesh sender outbox, replayed to Nostr when relays return.
   static const meshOutbox = 'nym_mesh_outbox';
 
+  static const bitchatAccountPeers = 'nym_bitchat_account_peers';
+
   static const switchOutbox = 'nym_switch_outbox';
 
   /// Gossip-sync public history, persisted so it can still be served after a restart.

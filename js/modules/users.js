@@ -86,8 +86,30 @@ Object.assign(NYM.prototype, {
     },
 
     isReservedNick(nick) {
-        const reserved = ['luxas', 'nymbot'];
-        return reserved.includes(nick.toLowerCase().replace(/#.*$/, '').trim());
+        const S = window.NymSuffix;
+        return !!S.reservedOf(S.normalize(nick, { pubkey: this.pubkey }));
+    },
+
+    _nymOwners() {
+        return { nymbot: this.verifiedBot && this.verifiedBot.pubkey, luxas: this.verifiedDeveloper && this.verifiedDeveloper.pubkey };
+    },
+
+    receivedNym(raw, pubkey) {
+        const S = window.NymSuffix;
+        if (!S) return typeof raw === 'string' ? this.stripPubkeySuffix(raw) : '';
+        if (!S.normalize(raw, { pubkey })) return '';
+        return S.receive(raw, pubkey, this._nymOwners()).nym;
+    },
+
+    _receivedName(raw, pubkey) {
+        const S = window.NymSuffix;
+        if (!S) return { nym: this.receivedNym(raw, pubkey), drop: false };
+        const got = S.receive(raw, pubkey, this._nymOwners());
+        return { nym: S.normalize(raw, { pubkey }) ? got.nym : '', drop: got.drop };
+    },
+
+    _nymbotImpostor(raw, pubkey) {
+        return window.NymSuffix.receive(raw, pubkey, this._nymOwners()).drop;
     },
 
     isVerifiedBot(pubkey) {
@@ -284,15 +306,14 @@ Object.assign(NYM.prototype, {
 
     stripPubkeySuffix(nym) {
         if (!nym) return nym;
-        // Only strip a trailing #xxxx where xxxx is exactly 4 hex chars (pubkey suffix).
-        return window.NymSuffix.capBase(nym.replace(/#[0-9a-f]{4}$/i, ''));
+        return window.NymSuffix.normalize(String(nym).replace(/#[0-9a-f]{4}$/i, ''));
     },
 
     formatNymWithPubkey(nym, pubkey) {
         const S = window.NymSuffix;
-        if (pubkey && /^[0-9a-f]{64}$/i.test(pubkey)) return S.sqPubkeyHtml(nym, pubkey);
-        if (/#[0-9a-f]{4}$/i.test(String(nym))) return S.sqLabelHtml(String(nym));
-        const base = S.capBase(nym);
+        if (pubkey && /^[0-9a-f]{64}$/i.test(pubkey)) return S.sqPubkeyHtml(S.receive(nym, pubkey, this._nymOwners()).nym, pubkey);
+        if (/#[0-9a-f]{4}$/i.test(String(nym))) return S.sqLabelHtml(S.normalizeLabel(String(nym)));
+        const base = S.normalize(nym);
         return S.sqRaw(this.escapeHtml(base), '#' + this.escapeHtml(pubkey ? pubkey.slice(-4) : '????'), S.guard(base));
     },
 
@@ -1100,7 +1121,7 @@ Object.assign(NYM.prototype, {
     _kind0Name(profile) {
         if (!profile) return '';
         return [profile.name, profile.username, profile.display_name]
-            .find(v => typeof v === 'string' && v.length > 0) || '';
+            .find(v => typeof v === 'string' && window.NymSuffix.normalize(v).length > 0) || '';
     },
 
     _nameSourceWins(pubkey, src, ts, nym) {
@@ -1158,7 +1179,7 @@ Object.assign(NYM.prototype, {
     },
 
     _noteTaggedName(pubkey, raw, ts) {
-        const nym = this.stripPubkeySuffix(String(raw || '').trim());
+        const nym = this.receivedNym(raw, pubkey);
         if (!pubkey || !nym || pubkey === this.pubkey) return;
         if (this._isPlaceholderNym(nym) && this._kind0GuardsName(pubkey)) return;
         if (!this._nameSourceWins(pubkey, 'message', ts, nym)) return;
@@ -1464,8 +1485,11 @@ Object.assign(NYM.prototype, {
     loadWallpaper() {
         const type = localStorage.getItem('nym_wallpaper_type') || 'geometric';
         const customUrl = localStorage.getItem('nym_wallpaper_custom_url') || '';
-        this.applyWallpaper(type, customUrl);
-        if (type === 'custom' && customUrl) {
+        const custom = type === 'custom' && !!customUrl;
+        if (!custom || (this.wallpaperBlobUrl && this._wallpaperCachedUrl === customUrl)) {
+            this.applyWallpaper(type, customUrl);
+        }
+        if (custom) {
             this._ensureWallpaperCached(customUrl);
         }
         return { type, customUrl };
@@ -1496,8 +1520,7 @@ Object.assign(NYM.prototype, {
         if (this._wallpaperCacheLoading === customUrl) return;
         this._wallpaperCacheLoading = customUrl;
         try {
-            const meta = await this._cacheGetAll('meta');
-            const entry = meta.find(m => m.key === 'customWallpaper');
+            const entry = await this._cacheGetOne('meta', 'customWallpaper');
             if (entry && entry.blob && entry.url === customUrl) {
                 if (this._wallpaperCachedUrl !== customUrl) {
                     this._setWallpaperBlobUrl(entry.blob);
@@ -1510,13 +1533,13 @@ Object.assign(NYM.prototype, {
                 this._setWallpaperBlobUrl(blob);
             }
             this._wallpaperCachedUrl = customUrl;
-            if ((localStorage.getItem('nym_wallpaper_type') || '') === 'custom') {
-                this.applyWallpaper('custom', customUrl);
-            }
         } catch (_) {
         } finally {
             if (this._wallpaperCacheLoading === customUrl) {
                 this._wallpaperCacheLoading = null;
+            }
+            if ((localStorage.getItem('nym_wallpaper_type') || '') === 'custom') {
+                this.applyWallpaper('custom', customUrl);
             }
         }
     },
@@ -1735,20 +1758,20 @@ Object.assign(NYM.prototype, {
             user.lastSeen = seenFrom(user.lastSeen || 0);
             if (nymTag && this._nameSourceWins(pubkey, 'presence', rumorSec, nymTag[1])) {
                 const prevBase = this.parseNymFromDisplay(user.nym);
-                user.nym = this.stripPubkeySuffix(nymTag[1]);
+                user.nym = this.receivedNym(nymTag[1], pubkey) || 'nym';
                 this._noteNameSource(pubkey, 'presence', rumorSec, nymTag[1]);
                 this._propagateNymChange(pubkey, user.nym, prevBase);
             }
         } else {
             this.users.set(pubkey, {
-                nym: nymTag ? this.stripPubkeySuffix(nymTag[1]) : this.getNymFromPubkey(pubkey),
+                nym: nymTag ? this.receivedNym(nymTag[1], pubkey) || 'nym' : this.getNymFromPubkey(pubkey),
                 pubkey,
                 lastSeen: seenFrom(0),
                 status,
                 channels: new Set()
             });
             if (nymTag) this._noteNameSource(pubkey, 'presence', rumorSec, nymTag[1]);
-            if (nymTag) this._propagateFirstName(pubkey, this.stripPubkeySuffix(nymTag[1]));
+            if (nymTag) this._propagateFirstName(pubkey, this.receivedNym(nymTag[1], pubkey) || 'nym');
         }
         this.updateUserList();
         if (this.inPMMode && this.currentPM === pubkey && typeof this.refreshPMHeaderStatus === 'function') {
@@ -1766,7 +1789,7 @@ Object.assign(NYM.prototype, {
 
         const pubkey = event.pubkey;
         const status = statusTag[1];
-        const nym = nymTag ? this.stripPubkeySuffix(nymTag[1]) : null;
+        const nym = nymTag ? this.receivedNym(nymTag[1], pubkey) || null : null;
         const eventTime = event.created_at || 0;
 
         if (pubkey === this.pubkey) return;

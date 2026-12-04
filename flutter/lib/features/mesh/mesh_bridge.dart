@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../features/pms/pm_logic.dart' show ReceiptInfo;
@@ -16,6 +17,7 @@ import '../../services/mesh/mesh_peer.dart';
 import '../../services/mesh/mesh_service.dart';
 import '../../services/mesh/noise/noise_crypto.dart';
 import '../../services/mesh/protocol/mesh_profile.dart';
+import '../../services/mesh/protocol/route_exchange.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../state/settings_provider.dart';
 import '../identity/panic_wipe.dart';
@@ -52,13 +54,18 @@ String _short(String s) => s.length <= 8 ? s : s.substring(0, 8);
 String meshStablePubkeyForPeerId(String peerID) => _hex(NoiseCrypto.sha256(
     Uint8List.fromList(utf8.encode('mesh:${peerID.toLowerCase()}'))));
 
+typedef RouteSigner = ({String pubkey, String? Function(String digestHex) sign});
+
 class MeshBridge {
   MeshBridge({
     required this._ref,
     required this._service,
     required this._selfNym,
     this._cipher,
+    this._routeSigner,
   });
+
+  final RouteSigner? Function()? _routeSigner;
 
   final Ref _ref;
   final AtRestCipher? _cipher;
@@ -280,6 +287,7 @@ class MeshBridge {
     _subs.add(_service.peersStream.listen(_onPeers));
     _subs.add(_service.onPublicMessage.listen(_onPublic));
     _subs.add(_service.onPrivateMessage.listen(_onPrivate));
+    _subs.add(_service.onRouteLink.listen((l) => unawaited(_onRouteLink(l))));
     _service.acksPrivateMessage = _acksPrivate;
     _subs.add(_service.onReceipt.listen(_onReceipt));
     _subs.add(_service.onFile.listen(_onFile));
@@ -463,6 +471,7 @@ class MeshBridge {
   bool _acksPrivate(MeshPrivateMessage msg) {
     final pubkey = _pubkeyForPeerId(msg.senderPeerID);
     if (_pmRefused(pubkey)) return false;
+    if (RouteExchange.isFavoriteNotice(msg.content)) return true;
     final nym = _nymByPubkey[pubkey] ?? 'nym';
     final m = _pmMessage(
       id: msg.messageId,
@@ -485,7 +494,141 @@ class MeshBridge {
     return false;
   }
 
+  bool _favoriteNotice(MeshPrivateMessage msg) {
+    if (!RouteExchange.isFavoriteNotice(msg.content)) return false;
+    final binding = _service.verifyRouteBinding(msg.senderPeerID, msg.content);
+    if (binding != null) {
+      unawaited(_onRouteLink(MeshRouteLink(
+          peerID: msg.senderPeerID, pubkey: binding.pubkey)));
+    }
+    return true;
+  }
+
+  Map<String, String> _bitchatAccounts() {
+    try {
+      final raw = _ref.read(keyValueStoreProvider).getString(
+          StorageKeys.bitchatAccountPeers);
+      final v = raw == null ? null : jsonDecode(raw);
+      return v is Map ? v.map((k, e) => MapEntry('$k', '$e')) : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  bool isBitchatAccountPeer(String pubkey) =>
+      _bitchatAccounts().containsKey(pubkey.toLowerCase());
+
+  Future<void> _noteBitchatAccount(String pubkey, String noiseHex) async {
+    final all = _bitchatAccounts();
+    all[pubkey] = noiseHex;
+    try {
+      await _ref.read(keyValueStoreProvider).setString(
+          StorageKeys.bitchatAccountPeers, jsonEncode(all));
+    } catch (_) {}
+  }
+
+  @visibleForTesting
+  Future<void> noteBitchatAccountForTest(String pubkey, String noiseHex) =>
+      _noteBitchatAccount(pubkey, noiseHex);
+
+  Future<bool> _onRouteLink(MeshRouteLink link) async {
+    final peer = _service.peerById(link.peerID);
+    final pk = link.pubkey.toLowerCase();
+    if (peer == null || pk == _appState.selfPubkey) return false;
+    final noise = peer.noisePublicKey;
+    if (noise == null || noise.length != 32) return false;
+    final noiseHex = _hex(noise);
+    final meshKey = meshStablePubkeyForPeerId(link.peerID);
+    final blocked = _appState.blockedUsers;
+    if (blocked.contains(meshKey) || blocked.contains(pk)) return false;
+    for (final other in _service.peers) {
+      if (identical(other, peer) || !other.nostrLinkVerified) continue;
+      if (other.nostrPubkey != pk) continue;
+      final otherNoise = other.noisePublicKey;
+      if (otherNoise == null || _hex(otherNoise) != noiseHex) return false;
+    }
+    final bound = _bitchatAccounts()[pk];
+    if (bound != null && bound.isNotEmpty && bound != noiseHex) return false;
+    if (peer.nostrLinkVerified &&
+        peer.nostrPubkey != null &&
+        peer.nostrPubkey != pk) {
+      return false;
+    }
+    final viaAnnounce = peer.nostrLinkVerified && !peer.linkedByRoute;
+    if (!_service.linkPeer(link.peerID, pk)) return false;
+    if (!viaAnnounce) await _noteBitchatAccount(pk, noiseHex);
+    final old = _pubkeyByPeerId[link.peerID];
+    _pubkeyByPeerId[link.peerID] = pk;
+    _peerIdByPubkey[pk] = link.peerID;
+    _nymByPubkey[pk] = peer.displayName;
+    _classifyPeer(peer, pk);
+    if (_meshPmPubkeys.contains(meshKey) || old == meshKey) {
+      _meshPmPubkeys.remove(meshKey);
+      _meshPmPubkeys.add(pk);
+      _meshOnlyPmPubkeys.remove(meshKey);
+      _peerIdByPubkey.remove(meshKey);
+      _app.movePmThread(meshKey, pk);
+      _refreshMarkers();
+    }
+    if (link.viaRoute) await maybeSendRoute(link.peerID);
+    return true;
+  }
+
+  bool _mutualDm(Iterable<String> pubkeys) {
+    var mine = false;
+    var theirs = false;
+    for (final k in pubkeys) {
+      for (final m in _appState.messages['pm-$k'] ?? const <Message>[]) {
+        if (m.isSystemRow) continue;
+        if (m.isOwn) {
+          mine = true;
+        } else {
+          theirs = true;
+        }
+      }
+    }
+    return mine && theirs;
+  }
+
+  String? routePayload() {
+    final signer = _routeSigner?.call();
+    if (signer == null) return null;
+    final id = _service.identity;
+    return RouteExchange.sign(
+      pubkeyHex: signer.pubkey,
+      noisePublicKey: id.staticPublic,
+      signingPublicKey: id.signingPublic,
+      signer: signer.sign,
+    );
+  }
+
+  Future<bool> maybeSendRoute(String peerID) async {
+    final peer = _service.peerById(peerID);
+    if (peer == null || peer.noisePublicKey == null) return false;
+    if (_service.routeExchangeSent(peerID)) return false;
+    final meshKey = meshStablePubkeyForPeerId(peerID);
+    final linked = peer.nostrLinkVerified &&
+            peer.nostrPubkey != null &&
+            peer.nostrPubkey!.length == 64
+        ? peer.nostrPubkey!.toLowerCase()
+        : null;
+    final keys = {
+      meshKey,
+      _pubkeyByPeerId[peerID] ?? meshKey,
+      ?linked,
+    };
+    final st = _appState;
+    if (keys.any(st.blockedUsers.contains)) return false;
+    if (keys.any(_ghostPinnedPms.contains)) return false;
+    final trusted = linked != null && st.isFriend(linked);
+    if (!trusted && !_mutualDm(keys)) return false;
+    final payload = routePayload();
+    if (payload == null) return false;
+    return _service.sendRouteExchange(peerID, payload);
+  }
+
   void _onPrivate(MeshPrivateMessage msg) {
+    if (_favoriteNotice(msg)) return;
     final pubkey = _pubkeyForPeerId(msg.senderPeerID);
     if (_pmRefused(pubkey)) return;
     // Mesh-only until a linked announce upgrades the peer, since a DM can precede its announce.
@@ -528,6 +671,7 @@ class MeshBridge {
     if (view.kind == ViewKind.pm && view.id.toLowerCase() == pubkey) {
       markMeshPmRead(pubkey);
     }
+    unawaited(maybeSendRoute(msg.senderPeerID));
   }
 
   void _onReceipt(MeshReceipt receipt) {
@@ -762,6 +906,7 @@ class MeshBridge {
       final echo = _app.sendLocal(content,
           nymMessageId: id, threadRoot: threadRoot)
         ?..viaMesh = true;
+      unawaited(maybeSendRoute(peerId));
       _queueForNostr(
         kind: MeshOutboxKind.pm,
         target: view.id,

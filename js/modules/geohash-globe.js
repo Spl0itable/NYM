@@ -692,7 +692,6 @@ Object.assign(NYM.prototype, {
             const startLi = Math.floor((latMin + 90) / latStep);
             const endLi = Math.ceil((latMax + 90) / latStep);
 
-            const corner = !geohashGridMode;
             const isLight = document.body.classList.contains('light-mode');
             const lineColor = isLight ? 'rgba(0, 100, 140, 0.45)' : 'rgba(0, 220, 255, 0.35)';
             const fillColor = isLight ? 'rgba(0, 140, 180, 0.04)' : 'rgba(0, 220, 255, 0.04)';
@@ -723,15 +722,11 @@ Object.assign(NYM.prototype, {
             const cellPxW = lngStep * s;
             const cellPxH = latStep * s;
             const showLabels = cellPxW >= 38 && cellPxH >= 22;
-            lastGridLabels = [];
             if (showLabels) {
                 const fontSize = Math.max(9, Math.min(14, Math.floor(Math.min(cellPxW, cellPxH) / 5)));
-                const font = `600 ${fontSize}px ${styles.font}`;
-                const lineH = fontSize * 1.4;
-                const blocked = corner ? gridLabelBlocked() : null;
-                ctx.font = font;
-                ctx.textAlign = corner ? 'left' : 'center';
-                ctx.textBaseline = corner ? 'top' : 'middle';
+                ctx.font = `600 ${fontSize}px ${styles.font}`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
                 ctx.lineJoin = 'round';
                 ctx.lineWidth = 3;
                 for (let li = startLi; li < endLi; li++) {
@@ -741,19 +736,8 @@ Object.assign(NYM.prototype, {
                         const cellLng = -180 + gi * lngStep + lngStep / 2;
                         if (cellLng < -180 || cellLng > 180) continue;
                         const gh = encodeGeohashRaw(cellLat, cellLng, precision);
-                        let p;
-                        if (corner) {
-                            const tl = project(cellLng - lngStep / 2, cellLat + latStep / 2);
-                            const br = project(cellLng + lngStep / 2, cellLat - latStep / 2);
-                            const textW = measureLabel(ctx, font, gh);
-                            p = GX.gridCornerLabel({ x0: tl.x, y0: tl.y, x1: br.x, y1: br.y }, textW, lineH, { width: cssWidth, height: cssHeight, blocked });
-                            if (!p) continue;
-                            ctx.font = font;
-                            lastGridLabels.push({ text: gh, x0: p.x, y0: p.y, x1: p.x + textW, y1: p.y + lineH });
-                        } else {
-                            p = project(cellLng, cellLat);
-                            if (!inView(p, 0)) continue;
-                        }
+                        const p = project(cellLng, cellLat);
+                        if (!inView(p, 0)) continue;
                         ctx.strokeStyle = labelStroke;
                         ctx.strokeText(gh, p.x, p.y);
                         ctx.fillStyle = labelColor;
@@ -764,9 +748,6 @@ Object.assign(NYM.prototype, {
             ctx.restore();
         };
 
-        const deepGrid = () => GX.deepGrid(baseScale() * view.zoom);
-
-        let lastGridLabels = [];
         const gridLabelBlocked = () => {
             const out = occupiedRects().slice();
             for (const l of lastLabels) out.push(l.box);
@@ -1373,7 +1354,6 @@ Object.assign(NYM.prototype, {
             drawAdmin1();
             drawPlaceLabels();
             if (street) street.drawLabels(ctx);
-            if (!geohashGridMode && deepGrid()) drawGeohashGrid();
             if (heatmapMode) {
                 drawHeatmap();
             } else {
@@ -1793,7 +1773,7 @@ Object.assign(NYM.prototype, {
                 if (!citiesLoaded) { citiesLoaded = true; loadCityFeatures().then((f) => { cityFeatures = f; requestDraw(); }); }
             },
             debugState: () => ({ view: { cx: view.cx, cy: view.cy, zoom: view.zoom }, width: cssWidth, height: cssHeight, maxZoom: view.maxZoom,
-                grid: { shown: geohashGridMode || deepGrid(), auto: !geohashGridMode && deepGrid(), precision: computeGridPrecision(), labels: !geohashGridMode && deepGrid() ? lastGridLabels.slice() : [] },
+                grid: { shown: geohashGridMode, precision: computeGridPrecision() },
                 stack: this._gxStackOpen ? { ids: (this._gxStackIds || []).slice() } : null,
                 clusters: currentClusters(), recent: [...recentSet()], saved: [...savedSet()], selected: this._gxSelected || null,
                 pulse: this._gxAnim ? this._gxAnim.pulseT : null, ambient: this._gxAnim ? this._gxAnim.ambientT : null,
@@ -2390,7 +2370,7 @@ Object.assign(NYM.prototype, {
         const F = window.NymContentFilter;
         if (!ev || !F || typeof this._cfCtx !== 'function') return false;
         const tag = Array.isArray(ev.tags) ? ev.tags.find((t) => Array.isArray(t) && t[0] === 'n') : null;
-        const nym = tag && typeof tag[1] === 'string' ? tag[1] : '';
+        const nym = tag && typeof tag[1] === 'string' ? (typeof this.receivedNym === 'function' ? this.receivedNym(tag[1], ev.pubkey) : tag[1]) : '';
         const content = typeof ev.content === 'string' ? ev.content : '';
         const ref = { id: ev.id, pubkey: ev.pubkey, content };
         const view = {

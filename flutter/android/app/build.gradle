@@ -12,9 +12,16 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
+def nymDartDefines = (project.findProperty('dart-defines') ?: '')
+        .toString()
+        .split(',')
+        .findAll { !it.isEmpty() }
+        .collect { new String(it.decodeBase64(), 'UTF-8') }
+def nymZapstore = nymDartDefines.contains('NYM_DIST=zapstore')
+
 def ringFcmProperties = new Properties()
 def ringFcmPropertiesFile = rootProject.file('fcm.properties')
-def ringFcmEnabled = ringFcmPropertiesFile.exists()
+def ringFcmEnabled = !nymZapstore && ringFcmPropertiesFile.exists()
 if (ringFcmEnabled) {
     ringFcmProperties.load(new FileInputStream(ringFcmPropertiesFile))
 }
@@ -50,7 +57,7 @@ android {
         // unchanged.
         minSdk = 24
         targetSdk = 36
-        versionCode = 1091
+        versionCode = 1122
         versionName = flutter.versionName
         
         // Support all ABIs - AGP 8.9.1 automatically handles 16 KB alignment
@@ -70,6 +77,12 @@ android {
         main {
             if (ringFcmEnabled) {
                 java.srcDirs += 'src/fcm/kotlin'
+            }
+            java.srcDirs += nymZapstore ? 'src/zapstore/kotlin' : 'src/play/kotlin'
+        }
+        if (nymZapstore) {
+            release {
+                manifest.srcFile 'src/zapstore/AndroidManifest.xml'
             }
         }
     }
@@ -105,14 +118,46 @@ dependencies {
 
     // Play Integrity: the signed verdict the attestation ledger accepts as
     // proof that this really is the published app on a sound device.
-    implementation 'com.google.android.play:integrity:1.4.0'
+    if (!nymZapstore) {
+        implementation 'com.google.android.play:integrity:1.4.0'
+    }
 
     implementation 'androidx.biometric:biometric:1.1.0'
     implementation 'com.google.zxing:core:3.5.3'
     implementation 'androidx.credentials:credentials:1.6.0'
-    implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
+    if (!nymZapstore) {
+        implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
+    }
 
     if (ringFcmEnabled) {
         implementation 'com.google.firebase:firebase-messaging:24.1.1'
+    }
+}
+
+if (nymZapstore) {
+    def googleGroups = [
+        'com.google.android.gms',
+        'com.google.firebase',
+        'com.google.android.play',
+        'com.google.android.libraries.identity',
+        'com.google.android.datatransport',
+        'com.google.mlkit',
+    ]
+    def googleModules = ['androidx.credentials:credentials-play-services-auth']
+    configurations.matching {
+        it.name in ['debugRuntimeClasspath', 'profileRuntimeClasspath', 'releaseRuntimeClasspath']
+    }.configureEach { classpath ->
+        classpath.incoming.afterResolve { resolved ->
+            def found = resolved.resolutionResult.allComponents
+                    .collect { it.moduleVersion }
+                    .findAll { mv ->
+                        mv != null && (googleGroups.any { g -> mv.group == g || mv.group.startsWith(g + '.') }
+                                || googleModules.contains("${mv.group}:${mv.name}".toString()))
+                    }
+            if (!found.isEmpty()) {
+                throw new GradleException(
+                        "The Zapstore build must not contain Google Play services, Firebase or Play libraries, but ${classpath.name} has: ${found.join(', ')}")
+            }
+        }
     }
 }

@@ -151,7 +151,7 @@ Object.assign(NYM.prototype, {
 
         const question = questionTag[1];
         const options = optionTags.map(t => ({ index: parseInt(t[1]), text: t[2] }));
-        const nym = nymTag ? this.stripPubkeySuffix(nymTag[1]) : 'nym';
+        const nym = nymTag ? this.receivedNym(nymTag[1], event.pubkey) || 'nym' : 'nym';
         const geohash = geohashTag ? geohashTag[1] : '';
 
         if (!this.polls.has(event.id)) {

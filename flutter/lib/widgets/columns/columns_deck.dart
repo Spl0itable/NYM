@@ -1816,6 +1816,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
   bool _followArmed = false;
   final ReaderAway _reader = ReaderAway();
   final OwnSend _own = OwnSend();
+  final VisibleMessagesMemo _visible = VisibleMessagesMemo();
   bool _ownPin = false;
   Map<int, String> _unitByIndex = const {};
   _ColumnGroups? _groups;
@@ -1945,7 +1946,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
   }
 
   List<Message> _messagesNow(AppState app) {
-    var messages = visibleMessagesFor(app, widget.desc.storageKey);
+    var messages = _visible.of(app, widget.desc.storageKey);
     if (widget.desc.storageKey == BotChatController.conversationKey) {
       messages = mergeBotThreadWithInfo(
           messages, ref.read(botChatControllerProvider).infoMessages);
@@ -2180,7 +2181,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     ref.watch(appStateProvider.select((s) => (s.displayRev, s.selfNym)));
     final app = ref.read(appStateProvider);
     // Columns use the same filtered view as the single chat (blocked users, keywords, spam).
-    var messages = visibleMessagesFor(app, widget.desc.storageKey);
+    var messages = _visible.of(app, widget.desc.storageKey);
     // Merge the bot engine's local-only info bubbles, which never enter the shared store.
     if (widget.desc.storageKey == BotChatController.conversationKey) {
       messages = mergeBotThreadWithInfo(

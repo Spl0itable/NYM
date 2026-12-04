@@ -13,6 +13,7 @@ import '../../models/channel.dart';
 import '../../models/message.dart';
 import '../../models/nostr_event.dart';
 import '../../services/relay/relay_message.dart';
+import '../../services/relay/relay_pool.dart' show PoolTransport;
 import '../../state/app_state.dart';
 import 'picture_blur.dart';
 import '../../state/nostr_controller.dart';
@@ -213,23 +214,32 @@ class NostrRefResolver {
   Future<NostrEvent?> _queryOne(NostrFilter filter) async {
     final service = _ref.read(nostrControllerProvider).relayService;
     if (service == null) return null;
-    final sub = service.pool.subscribe([filter]);
-    NostrEvent? best;
-    final listener = sub.events.listen((e) {
-      if (best == null || e.createdAt > best!.createdAt) best = e;
-    });
-    try {
-      await sub.eose.timeout(_queryTimeout, onTimeout: () => null);
-      // The event arrives in a separate microtask from EOSE; give it one turn.
-      await Future<void>.delayed(Duration.zero);
-    } catch (_) {
-      // A relay that never answers is a normal outcome here.
-    } finally {
-      await listener.cancel();
-      sub.close();
-    }
-    return best;
+    return queryNewestEvent(service.pool, filter, _queryTimeout);
   }
+}
+
+@visibleForTesting
+Future<NostrEvent?> queryNewestEvent(
+    PoolTransport pool, NostrFilter filter, Duration timeout) async {
+  final sub = pool.subscribe([filter]);
+  NostrEvent? best;
+  final listener = sub.events.listen((e) {
+    if (best == null || e.createdAt > best!.createdAt) best = e;
+  });
+  final deadline = DateTime.now().add(timeout);
+  try {
+    await sub.eose.timeout(timeout, onTimeout: () => null);
+    final left = deadline.difference(DateTime.now());
+    if (left > Duration.zero) {
+      await sub.drained.timeout(left, onTimeout: () => null);
+    }
+    await Future<void>.delayed(Duration.zero);
+  } catch (_) {
+  } finally {
+    await listener.cancel();
+    sub.close();
+  }
+  return best;
 }
 
 final nostrRefResolverProvider =

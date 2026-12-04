@@ -850,6 +850,7 @@ Object.assign(NYM.prototype, {
 
     async manualCheckPayment() {
         const el = document.getElementById('zapStatus');
+        const settled = () => !!(el && el.classList && el.classList.contains('paid'));
         if (el) {
             el.style.display = 'block';
             el.className = 'zap-status checking';
@@ -858,13 +859,16 @@ Object.assign(NYM.prototype, {
         try {
             if (this.currentShopInvoice && this.currentShopInvoice.invoiceId) {
                 const paid = await this._checkShopInvoicePaid(this.currentShopInvoice.invoiceId);
+                if (settled()) return;
                 if (paid) { await this.handleShopPaymentSuccess(); return; }
             } else if (this.currentZapInvoice && this.currentZapInvoice.invoiceId &&
                 this.currentZapTarget && this.currentZapTarget.isBotCreditPurchase) {
                 const paid = await this._checkBotInvoicePaid(this.currentZapInvoice.invoiceId, this.currentZapInvoice.anon);
+                if (settled()) return;
                 if (paid) { this.handleZapPaymentSuccess(this.currentZapInvoice.amount); return; }
             } else if (this.currentZapInvoice && (this.currentZapInvoice.verify || this.currentZapInvoice.providerPubkey || this.currentZapInvoice.receipt)) {
                 const paid = await this._serverVerifyZapPaid(this.currentZapInvoice);
+                if (settled()) return;
                 if (paid) { this.handleZapPaymentSuccess(this.currentZapInvoice.amount); return; }
             }
             if (el) {
@@ -872,6 +876,7 @@ Object.assign(NYM.prototype, {
                 el.innerHTML = 'Not paid yet — complete the payment in your wallet, then tap again.';
             }
         } catch (e) {
+            if (settled()) return;
             if (el) {
                 el.className = 'zap-status';
                 el.innerHTML = 'Could not check yet — try again in a moment.';
@@ -917,7 +922,11 @@ Object.assign(NYM.prototype, {
                 this._removePendingPurchase(invoiceId);
                 return true;
             }
-            if (status === 409) { this._removePendingPurchase(invoiceId); return true; }
+            if (status === 409) {
+                this._removePendingPurchase(invoiceId);
+                if (typeof this._checkBotCredits === 'function') this._checkBotCredits(false, undefined, anon ? true : undefined).catch(() => { });
+                return true;
+            }
             this.displaySystemMessage(this.uiText('Nymbot credit purchase: {error}', { error: (data && data.error) || this.uiText('could not confirm credit') }));
             return false;
         } catch (e) {

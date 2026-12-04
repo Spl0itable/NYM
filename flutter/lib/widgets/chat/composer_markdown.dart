@@ -135,16 +135,33 @@ class _InlineSpec {
 /// Deeper nesting is left as plain text; bounds per-keystroke work.
 const int _maxDepth = 4;
 
+class _NextMatches {
+  _NextMatches(this.text);
+
+  final String text;
+  final List<int> _from = List<int>.filled(_inlineSpecs.length, -1);
+  final List<Match?> _found = List<Match?>.filled(_inlineSpecs.length, null);
+
+  Match? from(int spec, int pos) {
+    final from = _from[spec];
+    final found = _found[spec];
+    if (from >= 0 && from <= pos && (found == null || found.start >= pos)) {
+      return found;
+    }
+    final it = _inlineSpecs[spec].rx.allMatches(text, pos).iterator;
+    final next = it.moveNext() ? it.current : null;
+    _from[spec] = pos;
+    _found[spec] = next;
+    return next;
+  }
+}
+
 /// Matches against the whole draft so the lookbehinds still see the real preceding character.
-Match? _firstMatch(RegExp rx, String text, int from, int to,
+Match? _firstMatch(_NextMatches scan, int spec, int from, int to,
     [bool Function(Match)? accept]) {
   var pos = from;
   while (pos < to) {
-    Match? m;
-    for (final candidate in rx.allMatches(text, pos)) {
-      m = candidate;
-      break;
-    }
+    final m = scan.from(spec, pos);
     if (m == null || m.start >= to) return null;
     if (m.end <= to && (accept == null || accept(m))) return m;
     pos = m.start + 1;
@@ -152,15 +169,16 @@ Match? _firstMatch(RegExp rx, String text, int from, int to,
   return null;
 }
 
-List<RichRun> _parseInline(String text, int from, int to, int depth) {
+List<RichRun> _parseInline(_NextMatches scan, int from, int to, int depth) {
   final out = <RichRun>[];
   var pos = from;
   while (pos < to) {
     Match? best;
     _InlineSpec? spec;
     if (depth < _maxDepth) {
-      for (final s in _inlineSpecs) {
-        final m = _firstMatch(s.rx, text, pos, to, s.accept);
+      for (var i = 0; i < _inlineSpecs.length; i++) {
+        final s = _inlineSpecs[i];
+        final m = _firstMatch(scan, i, pos, to, s.accept);
         if (m != null && (best == null || m.start < best.start)) {
           best = m;
           spec = s;
@@ -200,7 +218,7 @@ List<RichRun> _parseInline(String text, int from, int to, int depth) {
           ? (innerEnd > innerStart
               ? [RichRun.text(innerStart, innerEnd)]
               : const <RichRun>[])
-          : _parseInline(text, innerStart, innerEnd, depth + 1),
+          : _parseInline(scan, innerStart, innerEnd, depth + 1),
     ));
     pos = end;
   }
@@ -208,7 +226,8 @@ List<RichRun> _parseInline(String text, int from, int to, int depth) {
 }
 
 /// Line prefixes count only at a real line start; inline constructs are parsed within each line.
-void _parseFlow(String text, int from, int to, List<RichRun> out) {
+void _parseFlow(_NextMatches scan, int from, int to, List<RichRun> out) {
+  final text = scan.text;
   var pos = from;
   while (pos < to) {
     var nl = text.indexOf('\n', pos);
@@ -226,13 +245,13 @@ void _parseFlow(String text, int from, int to, List<RichRun> out) {
           end: lineEnd,
           open: mark,
           reveal: const [],
-          children: _parseInline(text, lineStart + mark.length, lineEnd, 0),
+          children: _parseInline(scan, lineStart + mark.length, lineEnd, 0),
         ));
         handled = true;
       }
     }
     if (!handled && lineEnd > lineStart) {
-      out.addAll(_parseInline(text, lineStart, lineEnd, 0));
+      out.addAll(_parseInline(scan, lineStart, lineEnd, 0));
     }
     if (lineEnd < to) out.add(RichRun.text(lineEnd, lineEnd + 1));
     pos = lineEnd + 1;
@@ -242,9 +261,10 @@ void _parseFlow(String text, int from, int to, List<RichRun> out) {
 List<RichRun> parseRichFormat(String text) {
   final out = <RichRun>[];
   if (text.isEmpty) return out;
+  final scan = _NextMatches(text);
   var pos = 0;
   for (final m in _rxFence.allMatches(text)) {
-    if (m.start > pos) _parseFlow(text, pos, m.start, out);
+    if (m.start > pos) _parseFlow(scan, pos, m.start, out);
     final start = m.start, end = m.end;
     // The renderer also formats an unterminated trailing fence, which has no closing marker.
     final body = m[0]!;
@@ -265,7 +285,7 @@ List<RichRun> parseRichFormat(String text) {
     ));
     pos = end;
   }
-  if (pos < text.length) _parseFlow(text, pos, text.length, out);
+  if (pos < text.length) _parseFlow(scan, pos, text.length, out);
   return out;
 }
 

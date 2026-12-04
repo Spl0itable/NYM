@@ -269,7 +269,7 @@
             if (!(v.height > 0)) return;
             const els = this._cnRows(ctx);
             const n = els.length;
-            const bottom = N().atBottom(sc.scrollTop);
+            const bottom = N().atBottom(sc.scrollTop) && !(typeof this._threadWinDetached === 'function' && this._threadWinDetached(ctx.container));
             const i = bottom ? n - 1 : N().markIndex((k) => els[k].getBoundingClientRect().bottom, v.top, v.bottom + 1, n);
             const rows = this._tnRowsOf(e);
             let mark = e.mark;
@@ -385,10 +385,11 @@
                 if (loaded && !(el && el.parentNode) && typeof this._recomputeAllBubbleGrouping === 'function') this._recomputeAllBubbleGrouping(ctx.container);
                 if (wanted && !el) entry.landed = true;
                 if (el && el.parentNode) {
-                    if (!kept) {
+                    const now = kept || this._cnDividerBefore(ctx, el, key);
+                    if (!now) {
                         el.parentNode.insertBefore(this._cnDividerEl(key), el);
                         if (typeof this._recomputeAllBubbleGrouping === 'function') this._recomputeAllBubbleGrouping(ctx.container);
-                    } else if (kept !== entry.preplaced && typeof this._applyAllBubbleGrouping === 'function') {
+                    } else if (now !== entry.preplaced && typeof this._applyAllBubbleGrouping === 'function') {
                         this._applyAllBubbleGrouping(ctx.container);
                     }
                     entry.preplaced = null;
@@ -508,6 +509,11 @@
         },
 
         _cnLoadOlder(ctx, k, targetId) {
+            if (this._tnFor(k) && typeof this._threadLoadOlder === 'function') {
+                if (targetId && typeof this._threadRevealReply === 'function') this._threadRevealReply(targetId);
+                else this._threadLoadOlder(ctx.container);
+                return;
+            }
             const prev = this._cvLoadCtx;
             if (ctx.col) this._cvLoadCtx = { container: ctx.container, scroller: ctx.scroller };
             try {
@@ -987,6 +993,7 @@
             for (let guard = 0; guard < 200; guard++) {
                 const id = N().mentionNext(this._tnShownMentions(e), e.key);
                 if (!id) { this._cnUpdateFabs(k); return false; }
+                if (!this._cnFindMessage(ctx, id) && typeof this._threadRevealReply === 'function') this._threadRevealReply(id);
                 const el = this._cnFindMessage(ctx, id);
                 if (!el) {
                     this._tnMentionState = N().mentionDrop(this._tnMentions(), e.key, [id]);

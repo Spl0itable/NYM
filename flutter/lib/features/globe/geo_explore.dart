@@ -15,9 +15,6 @@ const int kGeoClusterSeedPx = 6;
 const int kGeoClusterGapPx = 2;
 const int kGeoClusterZoomSteps = 4;
 const double kGeoMaxZoom = 32768;
-const double kGeoGridAutoPxPerDeg = 400;
-const double kGeoGridLabelDx = 6;
-const double kGeoGridLabelDy = 5;
 const int kGeoPulseWindowMs = 300000;
 const int kGeoOnlineWindowSec = 300;
 const int kGeoSearchMinChars = 2;
@@ -711,28 +708,6 @@ double? geoClusterSplitZoom(
     }
   }
   return _geoStepAt(hi);
-}
-
-bool geoDeepGrid(double pxPerDeg) => pxPerDeg >= kGeoGridAutoPxPerDeg;
-
-({double x, double y})? geoGridCornerLabel(
-    GeoLabelBox cell, double textW, double lineH,
-    {required double width,
-    required double height,
-    List<GeoLabelBox> blocked = const []}) {
-  final x = math.max(cell.x0, 0.0) + kGeoGridLabelDx;
-  final y = math.max(cell.y0, 0.0) + kGeoGridLabelDy;
-  if (x + textW > width || y + lineH > height) return null;
-  if (x + textW > cell.x1 || y + lineH > cell.y1) return null;
-  if (cell.y0 < 0 && cell.y1 + kGeoGridLabelDy - y < 2 * lineH) return null;
-  if (cell.x0 < 0 && cell.x1 + kGeoGridLabelDx - (x + textW) < lineH) {
-    return null;
-  }
-  final x1 = x + textW, y1 = y + lineH;
-  for (final b in blocked) {
-    if (x < b.x1 && x1 > b.x0 && y < b.y1 && y1 > b.y0) return null;
-  }
-  return (x: x, y: y);
 }
 
 class _GeoPair {

@@ -29,11 +29,21 @@ import io.flutter.plugin.common.MethodChannel
 object PasskeyBackup {
     fun handle(activity: Activity, call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "isAvailable" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            "isAvailable" -> result.success(
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hasPlayServicesProvider())
+            )
             "create" -> create(activity, call.argument<String>("requestJson"), result)
             "get" -> get(activity, call.argument<String>("requestJson"), result)
             else -> result.notImplemented()
         }
+    }
+
+    private fun hasPlayServicesProvider(): Boolean = try {
+        Class.forName("androidx.credentials.playservices.CredentialProviderPlayServicesImpl")
+        true
+    } catch (e: ClassNotFoundException) {
+        false
     }
 
     private fun create(activity: Activity, json: String?, result: MethodChannel.Result) {

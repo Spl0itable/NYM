@@ -574,6 +574,7 @@ Object.assign(NYM.prototype, {
     },
 
     async sendNIP17PM(content, recipientPubkey, options = {}) {
+        if (/^mesh:/.test(String(recipientPubkey || ''))) return false;
         const claim = options.claim || null;
         const me = { sk: this.privkey, pubkey: this.pubkey, nym: this.nym };
         const nowMs = Date.now();
@@ -2648,6 +2649,9 @@ Object.assign(NYM.prototype, {
     },
 
     async sendPM(content, recipientPubkey, options = {}) {
+        if (/^mesh:[0-9a-f]{16}$/.test(String(recipientPubkey || ''))) {
+            return typeof this.sendPMOverMesh === 'function' ? this.sendPMOverMesh(content, recipientPubkey, recipientPubkey.slice(5)) : false;
+        }
         if (!options.claim && typeof this._claimChannelKey === 'function') options = Object.assign({}, options, { claim: this._claimChannelKey() });
         const botPeer = this.isVerifiedBot(recipientPubkey);
         const lane = botPeer && !options.anonLane && typeof this._botLaneFor === 'function'
@@ -4281,6 +4285,12 @@ Object.assign(NYM.prototype, {
         return true;
     },
 
+    _pmMeshGlyphHtml(pubkey) {
+        if (!/^mesh:/.test(String(pubkey || ''))) return '';
+        const label = this.escapeHtml(typeof this.uiText === 'function' ? this.uiText('Bluetooth mesh') : 'Bluetooth mesh');
+        return ` <span class="pm-mesh-glyph" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg></span>`;
+    },
+
     _pmSupportBadgeHtml(pubkey) {
         return this.pmSupportTokenFor(pubkey) ? '<span class="std-badge pm-support-badge">Nymbot support</span>' : '';
     },
@@ -4352,7 +4362,7 @@ Object.assign(NYM.prototype, {
             const safePk = this._safePubkey(pubkey);
             item.innerHTML = `
 <img src="${this.escapeHtml(pmAvatarSrc)}" class="avatar-pm${this._ringClass(pubkey, userShopItems)}" data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy">
-<span class="pm-name">${window.NymSuffix.sqHtml(cleanBaseNym, suffix)}${flairHtml} ${verifiedBadge}${friendBadge}</span>
+<span class="pm-name">${window.NymSuffix.sqHtml(cleanBaseNym, suffix)}${flairHtml} ${verifiedBadge}${friendBadge}${this._pmMeshGlyphHtml(pubkey)}</span>
 <div class="channel-badges">
 ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
 <button class="row-menu-btn" data-action="sidebarRowMenu" aria-label="Conversation menu" title="More" type="button">${NymMenuDotsIcon.svg({ size: 16 })}</button>
@@ -4745,6 +4755,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
     },
 
     async sendEditedPM(newContent, originalMessageId, recipientPubkey, originalNymMessageId, claim) {
+        if (/^mesh:/.test(String(recipientPubkey || ''))) return false;
         try {
             if (!this.connected) throw new Error('Not connected to relay');
             if ((this.botAnonSuppressSendTo && this.botAnonSuppressSendTo(recipientPubkey))

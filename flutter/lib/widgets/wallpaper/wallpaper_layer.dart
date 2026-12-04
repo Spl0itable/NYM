@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -47,24 +48,102 @@ class WallpaperPattern {
   ];
 }
 
-/// Fire-and-forget fetch through the media proxy into the disk cache so later launches paint locally.
-void _warmWallpaperCache(String url) {
-  unawaited(WallpaperCache.resolve(url, fetch: (u) async {
-    try {
-      final res = await http.get(Uri.parse(proxiedAvatarUrl(u) ?? u));
-      if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
-      return res.bodyBytes;
-    } catch (_) {
-      return null;
-    }
-  }));
+Future<Uint8List?> _fetchWallpaper(String u) async {
+  try {
+    final res = await http.get(Uri.parse(proxiedAvatarUrl(u) ?? u));
+    if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
+    return res.bodyBytes;
+  } catch (_) {
+    return null;
+  }
 }
 
-class WallpaperLayer extends ConsumerWidget {
+int _coverStep(double v) => math.max(1, (v / 256).ceil()) * 256;
+
+@immutable
+class _CoverKey {
+  const _CoverKey(this.key, this.width, this.height);
+
+  final Object key;
+  final int width;
+  final int height;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _CoverKey &&
+      other.key == key &&
+      other.width == width &&
+      other.height == height;
+
+  @override
+  int get hashCode => Object.hash(key, width, height);
+}
+
+@immutable
+class _CoverImage extends ImageProvider<_CoverKey> {
+  const _CoverImage(this.image, this.width, this.height);
+
+  final ImageProvider<Object> image;
+  final int width;
+  final int height;
+
+  @override
+  Future<_CoverKey> obtainKey(ImageConfiguration configuration) => image
+      .obtainKey(configuration)
+      .then((k) => _CoverKey(k, width, height));
+
+  @override
+  ImageStreamCompleter loadImage(_CoverKey key, ImageDecoderCallback decode) {
+    Future<ui.Codec> cover(ui.ImmutableBuffer buffer,
+            {ui.TargetImageSizeCallback? getTargetSize}) =>
+        decode(buffer, getTargetSize: (int w, int h) {
+          if (w <= 0 || h <= 0) return ui.TargetImageSize(width: w, height: h);
+          final k = math.max(width / w, height / h);
+          if (k >= 1) return ui.TargetImageSize(width: w, height: h);
+          return ui.TargetImageSize(
+            width: (w * k).ceil(),
+            height: (h * k).ceil(),
+          );
+        });
+    return image.loadImage(key.key, cover);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _CoverImage &&
+      other.image == image &&
+      other.width == width &&
+      other.height == height;
+
+  @override
+  int get hashCode => Object.hash(image, width, height);
+}
+
+class WallpaperLayer extends ConsumerStatefulWidget {
   const WallpaperLayer({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<WallpaperLayer> createState() => _WallpaperLayerState();
+}
+
+class _WallpaperLayerState extends ConsumerState<WallpaperLayer> {
+  String? _loading;
+  String? _failed;
+
+  void _load(String url) {
+    if (_loading == url) return;
+    _loading = url;
+    unawaited(WallpaperCache.resolve(url, fetch: _fetchWallpaper).then((file) {
+      if (!mounted || _loading != url) return;
+      setState(() {
+        _loading = null;
+        if (file == null) _failed = url;
+      });
+    }));
+  }
+
+  @override
+  Widget build(BuildContext context) {
     // Watch all settings, not a select on the type: a new custom URL keeps type 'custom' and would not rebuild.
     final settings = ref.watch(settingsProvider);
     final pattern = WallpaperPattern.forType(settings.wallpaperType);
@@ -82,24 +161,28 @@ class WallpaperLayer extends ConsumerWidget {
       final isRemote = url.startsWith('http://') || url.startsWith('https://');
 
       // Prefer the disk-cached copy; Flutter's ImageCache is memory-only, so the url would refetch every cold start.
-      final ImageProvider image;
+      final screen = MediaQuery.sizeOf(context) *
+          MediaQuery.devicePixelRatioOf(context);
+      final ImageProvider<Object> image;
       if (!isRemote) {
         image = FileImage(File(url));
       } else {
         final local = WallpaperCache.cached(url);
         if (local != null) {
           image = FileImage(local);
-        } else {
-          // Not cached yet: paint via the proxy (hides IP, avoids hotlink 403s) and warm the cache.
+        } else if (_failed == url) {
           image = NetworkImage(proxiedAvatarUrl(url) ?? url);
-          _warmWallpaperCache(url);
+        } else {
+          _load(url);
+          return const SizedBox.shrink();
         }
       }
       return IgnorePointer(
         child: DecoratedBox(
           decoration: BoxDecoration(
             image: DecorationImage(
-              image: image,
+              image: _CoverImage(image, _coverStep(screen.width),
+                  _coverStep(screen.height)),
               fit: BoxFit.cover,
               colorFilter: ColorFilter.mode(scrim, BlendMode.srcOver),
             ),

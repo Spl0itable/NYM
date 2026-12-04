@@ -8,6 +8,8 @@
     const MESH_PREKEYS_KEY = 'nym_mesh_prekeys_v1';
     // The peer's announce may be minutes old; silence is an answer, not a hang.
     const MESH_PING_TIMEOUT_MS = 10 * 1000;
+    const BITCHAT_ACCOUNTS_KEY = 'nym_bitchat_account_peers';
+    const hexOf = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0')).join('');
 
     Object.assign(NYM.prototype, {
 
@@ -75,7 +77,7 @@
         _meshService() {
             if (this._mesh) return this._mesh;
             this._mesh = new window.NymMeshService.MeshService({
-                nickname: () => this.nym || 'nym',
+                nickname: () => this._wireNym(this.pubkey, this.nym) || 'nym',
                 nostrLink: () => this._meshNostrLink || null,
                 log: (line) => {
                     if (!this._meshLog) this._meshLog = [];
@@ -85,6 +87,7 @@
                 },
                 onPublicMessage: (m) => this._onMeshPublicMessage(m),
                 onPrivateMessage: (m) => this._onMeshPrivateMessage(m),
+                onRouteLink: (l) => this._onMeshRouteLink(l),
                 onNymShare: (m) => { if (typeof this._nearbyReceive === 'function') this._nearbyReceive(m); },
                 acksPrivateMessage: (m) => this._meshAcksPrivate(m),
                 onReceipt: (r) => { if (typeof this.onMeshReceipt === 'function') this.onMeshReceipt(r); },
@@ -302,11 +305,17 @@
             });
         },
 
+        _meshSenderKey(m) {
+            const linked = m && typeof m.senderNostrPubkey === 'string' ? m.senderNostrPubkey : '';
+            return linked || ('mesh:' + String((m && m.senderPeerID) || '').toLowerCase());
+        },
+
         _meshAcksPrivate(m) {
             if (!m) return true;
-            const pubkey = typeof m.senderNostrPubkey === 'string' ? m.senderNostrPubkey : '';
-            if (pubkey && pubkey !== this.pubkey) {
+            const pubkey = this._meshSenderKey(m);
+            if (pubkey !== this.pubkey) {
                 if (this.blockedUsers && this.blockedUsers.has(pubkey)) return false;
+                if (window.NymMeshRouteExchange && window.NymMeshRouteExchange.isFavoriteNotice(m.content)) return true;
                 const accept = this.settings && this.settings.acceptPMs;
                 if (accept === 'disabled') return false;
                 if (accept === 'friends' && !(typeof this.isFriend === 'function' && this.isFriend(pubkey))) return false;
@@ -317,27 +326,26 @@
                 author: m.senderNickname || '',
                 content: typeof m.content === 'string' ? m.content : '',
                 isMesh: true,
-                isPM: !!pubkey
+                isPM: true
             });
         },
 
+        _meshFavoriteNotice(m) {
+            const RX = window.NymMeshRouteExchange;
+            const text = m && typeof m.content === 'string' ? m.content : '';
+            if (!RX || !RX.isFavoriteNotice(text)) return false;
+            const mesh = this._mesh;
+            const parsed = mesh && typeof mesh.verifyRouteBinding === 'function' ? mesh.verifyRouteBinding(m.senderPeerID, text) : null;
+            if (parsed) this._onMeshRouteLink({ peerID: m.senderPeerID, pubkey: parsed.pubkey, via: 'favorited' }).catch(() => { });
+            return true;
+        },
+
         _onMeshPrivateMessage(m) {
+            if (this._meshFavoriteNotice(m)) return;
             const seconds = Math.floor((m.timestampMs || Date.now()) / 1000);
             const ms = m.timestampMs || Date.now();
-
-            // Only a verified nostrLink files it under the real conversation; otherwise it surfaces in #mesh.
-            const pubkey = m.senderNostrPubkey;
-            if (!pubkey) {
-                this._onMeshPublicMessage({
-                    senderPeerID: m.senderPeerID,
-                    senderNickname: m.senderNickname,
-                    meshFile: m.meshFile || null,
-                    content: '(direct over mesh) ' + m.content,
-                    timestampMs: ms,
-                    channel: MESH_CHANNEL,
-                });
-                return;
-            }
+            const pubkey = this._meshSenderKey(m);
+            const meshOnly = /^mesh:/.test(pubkey);
 
             if (this.blockedUsers && this.blockedUsers.has(pubkey)) return;
             const accept = this.settings && this.settings.acceptPMs;
@@ -376,10 +384,130 @@
             if (typeof this.persistPMMessages === 'function') this.persistPMMessages(conversationKey);
             if (typeof this.isContentHidden === 'function' && this.isContentHidden(msg)) return;
 
-            this.addPMConversation(this.getNymFromPubkey(pubkey), pubkey, ms);
+            this.addPMConversation(meshOnly ? (m.senderNickname || String(m.senderPeerID || '').slice(0, 8)) : this.getNymFromPubkey(pubkey), pubkey, ms);
             this.movePMToTop(pubkey, ms);
             this.displayMessage(msg);
             if (typeof this.updateUnreadCount === 'function') this.updateUnreadCount(conversationKey, msg.created_at);
+            this._meshMaybeSendRoute(m.senderPeerID).catch(() => { });
+        },
+
+        _bitchatAccountPeers() {
+            try {
+                const v = JSON.parse(localStorage.getItem(BITCHAT_ACCOUNTS_KEY) || '{}');
+                return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+            } catch (_) {
+                return {};
+            }
+        },
+
+        isBitchatAccountPeer(pubkey) {
+            return !!pubkey && Object.prototype.hasOwnProperty.call(this._bitchatAccountPeers(), String(pubkey).toLowerCase());
+        },
+
+        _noteBitchatAccountPeer(pubkey, noiseHex) {
+            const all = this._bitchatAccountPeers();
+            all[pubkey] = noiseHex || all[pubkey] || '';
+            try { localStorage.setItem(BITCHAT_ACCOUNTS_KEY, JSON.stringify(all)); } catch (_) { }
+        },
+
+        async _onMeshRouteLink(link) {
+            const mesh = this._mesh;
+            if (!mesh || !link || !link.peerID || !/^[0-9a-f]{64}$/.test(String(link.pubkey || ''))) return false;
+            const peer = mesh.peers && mesh.peers.get(link.peerID);
+            if (!peer || link.pubkey === this.pubkey) return false;
+            const meshKey = 'mesh:' + String(link.peerID).toLowerCase();
+            const blocked = this.blockedUsers || new Set();
+            if (blocked.has(meshKey) || blocked.has(link.pubkey)) return false;
+            const noiseHex = hexOf(peer.noisePublicKey);
+            if (!noiseHex) return false;
+            for (const other of mesh.peers.values()) {
+                if (other === peer || !other.nostrLinkVerified || other.nostrPubkey !== link.pubkey) continue;
+                if (hexOf(other.noisePublicKey) !== noiseHex) return false;
+            }
+            const bound = this._bitchatAccountPeers()[link.pubkey];
+            if (bound && bound !== noiseHex) return false;
+            if (peer.nostrLinkVerified && peer.nostrPubkey && peer.nostrPubkey !== link.pubkey) return false;
+            const viaAnnounce = !!peer.nostrLinkVerified && !peer.linkedByRoute;
+            if (!mesh.linkPeer(link.peerID, link.pubkey)) return false;
+            if (!viaAnnounce) this._noteBitchatAccountPeer(link.pubkey, noiseHex);
+            this._meshMergeMeshThread(link.peerID, link.pubkey);
+            if (link.via === 'route') await this._meshMaybeSendRoute(link.peerID);
+            return true;
+        },
+
+        _meshMergeMeshThread(peerID, pubkey) {
+            const from = 'mesh:' + String(peerID).toLowerCase();
+            const oldKey = this.getPMConversationKey(from);
+            const newKey = this.getPMConversationKey(pubkey);
+            const moving = this.pmMessages && this.pmMessages.get(oldKey);
+            if (moving && moving.length) {
+                const list = this.pmMessages.get(newKey) || [];
+                const seen = new Set(list.map((x) => x.id));
+                for (const x of moving) {
+                    if (seen.has(x.id)) continue;
+                    seen.add(x.id);
+                    list.push(Object.assign({}, x, { pubkey: x.isOwn ? x.pubkey : pubkey, conversationKey: newKey, conversationPubkey: pubkey }));
+                }
+                list.sort((a, b) => this._compareMessages(a, b));
+                this.pmMessages.set(newKey, list);
+                this.pmMessages.delete(oldKey);
+                if (typeof this.persistPMMessages === 'function') {
+                    this.persistPMMessages(oldKey);
+                    this.persistPMMessages(newKey);
+                }
+            }
+            if (this.unreadCounts && this.unreadCounts.has(oldKey)) {
+                this.unreadCounts.set(newKey, (this.unreadCounts.get(newKey) || 0) + this.unreadCounts.get(oldKey));
+                this.unreadCounts.delete(oldKey);
+            }
+            const convo = this.pmConversations && this.pmConversations.get(from);
+            if (!convo) return;
+            this.pmConversations.delete(from);
+            if (typeof document !== 'undefined' && document.querySelectorAll) {
+                document.querySelectorAll('.pm-item[data-pubkey="' + from + '"]').forEach((el) => el.remove());
+            }
+            this.addPMConversation(convo.nym, pubkey, convo.lastMessageTime || Date.now());
+            if (this.inPMMode && this.currentPM === from && typeof this.openPM === 'function') this.openPM(convo.nym, pubkey);
+        },
+
+        _meshMutualDM(keys) {
+            let mine = false, theirs = false;
+            for (const k of keys) {
+                const list = (this.pmMessages && this.pmMessages.get(this.getPMConversationKey(k))) || [];
+                for (const x of list) {
+                    if (!x || x.isSystem || x.type === 'system') continue;
+                    if (x.isOwn) mine = true;
+                    else theirs = true;
+                }
+            }
+            return mine && theirs;
+        },
+
+        _meshRoutePayload() {
+            const RX = window.NymMeshRouteExchange;
+            const mesh = this._mesh;
+            if (!RX || !mesh || !mesh.identity || !this.privkey) return null;
+            return RX.sign(this.privkey, mesh.identity.staticPublic, mesh.identity.signPublic);
+        },
+
+        async _meshMaybeSendRoute(peerID) {
+            const mesh = this._mesh;
+            if (!mesh || !mesh.running || mesh.ghostEnabled || typeof mesh.sendRouteExchange !== 'function') return false;
+            if (this.nostrLoginMethod !== 'nsec' || !this.privkey) return false;
+            if (!mesh.identity || mesh.identity !== mesh.realIdentity) return false;
+            const peer = mesh.peers && mesh.peers.get(peerID);
+            if (!peer || !peer.noisePublicKey) return false;
+            if (typeof mesh.isGhostPinned === 'function' && mesh.isGhostPinned(hexOf(peer.noisePublicKey))) return false;
+            if (mesh.routeExchangeSent(peerID)) return false;
+            const meshKey = 'mesh:' + String(peerID).toLowerCase();
+            const pk = peer.nostrLinkVerified && /^[0-9a-f]{64}$/.test(String(peer.nostrPubkey || '')) ? peer.nostrPubkey : null;
+            const blocked = this.blockedUsers || new Set();
+            if (blocked.has(meshKey) || (pk && blocked.has(pk))) return false;
+            const trusted = !!pk && typeof this.isFriend === 'function' && this.isFriend(pk);
+            if (!trusted && !this._meshMutualDM(pk ? [pk, meshKey] : [meshKey])) return false;
+            const payload = this._meshRoutePayload();
+            if (!payload) return false;
+            return mesh.sendRouteExchange(peerID, payload);
         },
 
         // #mesh always rides the mesh; other channels only when the internet route is unavailable.

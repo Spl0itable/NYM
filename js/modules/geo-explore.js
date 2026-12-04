@@ -9,9 +9,6 @@
     const CLUSTER_GAP_PX = 2;
     const CLUSTER_ZOOM_STEPS = 4;
     const MAX_ZOOM = 32768;
-    const GRID_AUTO_PX_PER_DEG = 400;
-    const GRID_LABEL_DX = 6;
-    const GRID_LABEL_DY = 5;
     const PULSE_WINDOW_MS = 300000;
     const ONLINE_WINDOW_SEC = 300;
     const SEARCH_MIN_CHARS = 2;
@@ -354,25 +351,6 @@
             if (splits(stepAt(mid))) hi = mid; else lo = mid;
         }
         return stepAt(hi);
-    }
-
-    function deepGrid(pxPerDeg) {
-        return typeof pxPerDeg === 'number' && pxPerDeg >= GRID_AUTO_PX_PER_DEG;
-    }
-
-    function gridCornerLabel(cell, textW, lineH, o) {
-        const opts = o || {};
-        const x = Math.max(cell.x0, 0) + GRID_LABEL_DX;
-        const y = Math.max(cell.y0, 0) + GRID_LABEL_DY;
-        if (x + textW > opts.width || y + lineH > opts.height) return null;
-        if (x + textW > cell.x1 || y + lineH > cell.y1) return null;
-        if (cell.y0 < 0 && cell.y1 + GRID_LABEL_DY - y < 2 * lineH) return null;
-        if (cell.x0 < 0 && cell.x1 + GRID_LABEL_DX - (x + textW) < lineH) return null;
-        const x1 = x + textW, y1 = y + lineH;
-        for (const b of opts.blocked || []) {
-            if (x < b.x1 && x1 > b.x0 && y < b.y1 && y1 > b.y0) return null;
-        }
-        return { x, y };
     }
 
     function clusterChannels(points, zoom, viewport) {
@@ -727,8 +705,8 @@
     }
 
     G.NymGeoExplore = Object.freeze({
-        BASE32, WINDOW_OPTIONS, CLUSTER_CELL_PX, CLUSTER_GRID_ZOOM, CLUSTER_SEED_PX, CLUSTER_GAP_PX, CLUSTER_ZOOM_STEPS, MAX_ZOOM, GRID_AUTO_PX_PER_DEG,
-        PULSE_WINDOW_MS, ONLINE_WINDOW_SEC, clusterZoomStep, clusterSplitZoom, deepGrid, GRID_LABEL_DX, GRID_LABEL_DY, gridCornerLabel,
+        BASE32, WINDOW_OPTIONS, CLUSTER_CELL_PX, CLUSTER_GRID_ZOOM, CLUSTER_SEED_PX, CLUSTER_GAP_PX, CLUSTER_ZOOM_STEPS, MAX_ZOOM,
+        PULSE_WINDOW_MS, ONLINE_WINDOW_SEC, clusterZoomStep, clusterSplitZoom,
         SEARCH_MIN_CHARS, SEARCH_LIMIT, MIN_TOUCH_PX, PRECISION_LABELS, KIND_PRECISION,
         foldText, normalizeQuery, classifyQuery, isValidGeohash, encodeGeohash, cellBounds, placeGeohash,
         rankPlaces, buildPlaceIndex, buildSearchResults, roomPlaceLabel, formatLength, cellSizeMeters, precisionSteps, haversineKm, formatDistanceKm,

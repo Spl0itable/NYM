@@ -4683,6 +4683,7 @@ class EmojiSentinelController extends TextEditingController {
     if (existing != null) return existing;
     if (_nextSentinel > _kSentinelEnd) return null;
     final ch = String.fromCharCode(_nextSentinel++);
+    _sentinelGen++;
     _codeToSentinel[code] = ch;
     _sentinelToCode[ch] = code;
     return ch;
@@ -4694,6 +4695,7 @@ class EmojiSentinelController extends TextEditingController {
     if (existing != null) return existing;
     if (_nextSentinel > _kSentinelEnd) return null;
     final ch = String.fromCharCode(_nextSentinel++);
+    _sentinelGen++;
     _mentionToSentinel[fullNym] = ch;
     _sentinelToMention[ch] = _MentionSentinel(fullNym: fullNym, pubkey: pubkey);
     return ch;
@@ -4783,6 +4785,7 @@ class EmojiSentinelController extends TextEditingController {
   }
 
   void _resetSentinels() {
+    _sentinelGen++;
     _sentinelToCode.clear();
     _codeToSentinel.clear();
     _sentinelToMention.clear();
@@ -4813,31 +4816,95 @@ class EmojiSentinelController extends TextEditingController {
     // Never restyle mid-composition; the IME's composing underline must stay intact.
     final composing =
         withComposing && value.composing.isValid && !value.composing.isCollapsed;
-    final runs = composing ? const <RichRun>[] : parseRichFormat(src);
+    final runs = composing ? const <RichRun>[] : _runsFor(src);
     final formatted = hasRichFormat(runs);
     if (!hasSentinel && !formatted) {
       return super.buildTextSpan(
           context: context, style: style, withComposing: withComposing);
     }
     final baseStyle = style ?? const TextStyle();
+    final sel = value.selection;
+    final caret = formatted && _composerFocused && sel.isValid ? sel : null;
+    final caretStart = caret?.start ?? -1;
+    final caretEnd = caret?.end ?? -1;
+    final colors = formatted ? context.nym : null;
+    final reusable = !composing && !_runsTimed;
+    final last = _span;
+    if (reusable &&
+        last != null &&
+        _spanText == src &&
+        _spanStyle == style &&
+        identical(_spanColors, colors) &&
+        identical(_spanUrls, _codeToUrl) &&
+        _spanGen == _sentinelGen &&
+        (!_runsReveal ||
+            (_spanCaretStart == caretStart && _spanCaretEnd == caretEnd))) {
+      return last;
+    }
     final children = <InlineSpan>[];
     if (formatted) {
-      final sel = value.selection;
-      final caret = _composerFocused && sel.isValid ? sel : null;
       _emitRuns(
         runs: runs,
         src: src,
         style: baseStyle,
         fieldStyle: baseStyle,
-        colors: context.nym,
-        caretStart: caret?.start ?? -1,
-        caretEnd: caret?.end ?? -1,
+        colors: colors!,
+        caretStart: caretStart,
+        caretEnd: caretEnd,
         out: children,
       );
     } else {
       _emitPlain(src, 0, src.length, baseStyle, children);
     }
-    return TextSpan(style: baseStyle, children: children);
+    final span = TextSpan(style: baseStyle, children: children);
+    if (reusable) {
+      _span = span;
+      _spanText = src;
+      _spanStyle = style;
+      _spanColors = colors;
+      _spanUrls = _codeToUrl;
+      _spanGen = _sentinelGen;
+      _spanCaretStart = caretStart;
+      _spanCaretEnd = caretEnd;
+    } else {
+      _span = null;
+    }
+    return span;
+  }
+
+  int _sentinelGen = 0;
+  String? _runsText;
+  List<RichRun> _runs = const <RichRun>[];
+  bool _runsTimed = false;
+  bool _runsReveal = false;
+  TextSpan? _span;
+  String? _spanText;
+  TextStyle? _spanStyle;
+  NymColors? _spanColors;
+  Map<String, String>? _spanUrls;
+  int _spanGen = -1;
+  int _spanCaretStart = -1;
+  int _spanCaretEnd = -1;
+
+  List<RichRun> _runsFor(String src) {
+    if (_runsText == src) return _runs;
+    final runs = parseRichFormat(src);
+    var timed = false;
+    var reveal = false;
+    void walk(List<RichRun> nodes) {
+      for (final n in nodes) {
+        if (n.type == 'timestamp') timed = true;
+        if (n.reveal.isNotEmpty) reveal = true;
+        walk(n.children);
+      }
+    }
+
+    walk(runs);
+    _runsText = src;
+    _runs = runs;
+    _runsTimed = timed;
+    _runsReveal = reveal;
+    return runs;
   }
 
   void _emitRuns({

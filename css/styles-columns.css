@@ -41,9 +41,13 @@ body.columns-mode .cv-list .message-content .link-preview {
     height: auto;
 }
 
-body.columns-mode:not(.chat-bubbles) .cv-list .message-time,
-body.columns-mode:not(.chat-bubbles) .cv-list .message-author {
+body.columns-mode:not(.chat-bubbles) .cv-list .message-time {
     display: inline;
+    margin-right: 10px;
+}
+
+body.columns-mode:not(.chat-bubbles) .cv-list .message-author {
+    display: flex;
     margin-right: 10px;
 }
 

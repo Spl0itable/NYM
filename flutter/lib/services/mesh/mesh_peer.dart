@@ -53,6 +53,8 @@ class MeshPeer {
   /// True when the schnorr signature binding [nostrPubkey] to this Noise key verified.
   bool nostrLinkVerified;
 
+  bool linkedByRoute = false;
+
   /// Avatar URL from the linked Nostr profile, served from the image cache when offline.
   String? avatarUrl;
   String? bannerUrl;

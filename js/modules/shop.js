@@ -671,7 +671,7 @@ Object.assign(NYM.prototype, {
         authorEl.querySelectorAll('.flair-badge').forEach(el => el.remove());
         authorEl.classList.remove('has-genesis-flair');
         const suffix = authorEl.querySelector('.nym-suffix');
-        let anchor = suffix;
+        let anchor = authorEl.querySelector('.nym-sq') || suffix;
         editions = editions || {};
         (flairIds || []).forEach(id => {
             const flairItem = this.getShopItemById(id);
@@ -2128,7 +2128,7 @@ ${bundleCodes || (code ? `
                 eventId: event.id,
                 fromPubkey: data.fromPubkey,
                 fromNym: data.fromNym || data.fromPubkey.substring(0, 8) + '...',
-                nickname: typeof data.nickname === 'string' ? window.NymSuffix.capBase(this.parseNymFromDisplay(data.nickname)) : data.nickname,
+                nickname: typeof data.nickname === 'string' ? window.NymSuffix.normalize(data.nickname.replace(/#[0-9a-f]{4}$/i, '')) : data.nickname,
                 avatarUrl: data.avatarUrl,
                 settings: data.settings,
                 transferredAt: data.transferredAt || event.created_at
@@ -2145,7 +2145,7 @@ ${bundleCodes || (code ? `
         const transfer = this.pendingSettingsTransfers.find(t => t.eventId === eventId);
         if (!transfer) return;
 
-        const nickname = typeof transfer.nickname === 'string' ? window.NymSuffix.capBase(this.parseNymFromDisplay(transfer.nickname)) : '';
+        const nickname = typeof transfer.nickname === 'string' ? window.NymSuffix.normalize(transfer.nickname.replace(/#[0-9a-f]{4}$/i, ''), { pubkey: this.pubkey }) : '';
         if (nickname) {
             this.nym = nickname;
             localStorage.setItem(`nym_nickname_${this.pubkey}`, nickname);

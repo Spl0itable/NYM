@@ -312,12 +312,26 @@ Object.assign(NYM.prototype, {
         const skip = typeof opts.skip === 'function' ? opts.skip : null;
         const entries = this._threadChannelChain(rootId, storageKey)
             .filter(m => !m._spamGated && !(skip && skip(m)))
-            .map(m => ({ author: this._threadMessageAuthor(m), text: this._threadEntryText(m).slice(0, 1000) }))
+            .map(m => Object.assign({ author: this._threadMessageAuthor(m), text: this._threadEntryText(m).slice(0, 1000) }, /^[0-9a-f]{64}$/i.test(m.pubkey || '') ? { pubkey: m.pubkey.toLowerCase() } : {}))
             .filter(e => e.text);
         if (exclude && entries.length && entries[entries.length - 1].text === exclude) {
             entries.pop();
         }
         return entries.slice(-limit);
+    },
+
+    _botOwnEntries(conversation, ownPubkey, storageKey) {
+        const pk = String(ownPubkey || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(pk) || !Array.isArray(conversation) || !conversation.length) return conversation;
+        const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+        const own = new Set();
+        for (const m of (this.messages.get(storageKey) || [])) {
+            if (m && String(m.pubkey || '').toLowerCase() === pk) {
+                const t = flat(this._threadEntryText(m));
+                if (t) own.add(t);
+            }
+        }
+        return conversation.map((e) => (!e || e.pubkey || !own.has(flat(e.text)) ? e : Object.assign({}, e, { pubkey: pk })));
     },
 
     _threadFindMessage(ctx, id) {
@@ -416,27 +430,32 @@ Object.assign(NYM.prototype, {
         if (typeof this.renderTypingIndicator === 'function') this.renderTypingIndicator();
 
         if (opts.push !== false) {
-            this._pushNavigation({
-                type: 'thread',
-                rootId,
-                ctx: {
-                    type: ctx.type,
-                    channel: ctx.channel,
-                    geohash: ctx.geohash,
-                    pubkey: ctx.pubkey,
-                    nym: ctx.nym,
-                    groupId: ctx.groupId,
-                    storageKey: ctx.storageKey,
-                    isPM: !!ctx.isPM
-                }
-            });
+            this._pushNavigation(this._threadNavEntry(rootId, ctx));
         }
     },
 
-    _renderThreadView(container) {
-        const at = this.activeThread;
+    _threadNavEntry(rootId, ctx) {
+        return {
+            type: 'thread',
+            rootId,
+            ctx: {
+                type: ctx.type,
+                channel: ctx.channel,
+                geohash: ctx.geohash,
+                pubkey: ctx.pubkey,
+                nym: ctx.nym,
+                groupId: ctx.groupId,
+                storageKey: ctx.storageKey,
+                isPM: !!ctx.isPM
+            }
+        };
+    },
+
+    _renderThreadView(container, open, focusId) {
+        const at = open || this.activeThread;
         if (!at || !container) return;
-        this._threadHoldRows(container, at.ctx);
+        if (open) container.querySelectorAll('[data-message-id]').forEach((el) => this._revokeNodeBlobs(el));
+        else this._threadHoldRows(container, at.ctx);
         container.innerHTML = '';
         // Invalidate the single-view DOM cache so leaving the thread re-renders the conversation.
         container.dataset.lastChannel = '';
@@ -469,21 +488,242 @@ Object.assign(NYM.prototype, {
         container.appendChild(divider);
 
         const replies = root ? this._threadRepliesFor(root) : [];
+        const win = this._threadWinPlan(replies, focusId, at.ctx);
+        at.winFull = win.from === 0;
+        at.winEnd = win.to < replies.length ? this._threadRowKey(replies[win.to - 1]) : null;
+        const shown = win.from > 0 || win.to < replies.length ? replies.slice(win.from, win.to) : replies;
         this._suppressSound = true;
         this._suppressBubbleRewrap = true;
-        for (const reply of replies) this._renderThreadMessage(reply, container);
+        for (const reply of shown) this._renderThreadMessage(reply, container);
         this._suppressSound = false;
         this._suppressBubbleRewrap = false;
         if (typeof this._recomputeAllBubbleGrouping === 'function') {
             this._recomputeAllBubbleGrouping(container);
         }
 
-        this._updateThreadDivider(replies.length);
-        this._scheduleScrollToBottom(true);
+        this._updateThreadDivider(replies.length, container, at);
+        if (!open) this._scheduleScrollToBottom(true);
 
         if (typeof this._backfillZapReceiptsForMessages === 'function') {
-            this._backfillZapReceiptsForMessages(root ? [root, ...replies] : replies);
+            this._backfillZapReceiptsForMessages(root ? [root, ...shown] : shown);
         }
+    },
+
+    _threadRowKey(m) {
+        return (m && m.isPM && m.nymMessageId) ? m.nymMessageId : (m && m.id);
+    },
+
+    _threadSel(id) {
+        const safe = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(id)) : String(id).replace(/"/g, '\\"');
+        return '.message[data-message-id="' + safe + '"]';
+    },
+
+    _threadPage(ctx) {
+        return (ctx && ctx.isPM ? this.pmPageSize : this.channelPageSize) || 50;
+    },
+
+    _threadStep(ctx) {
+        return (ctx && ctx.isPM ? this.pmLoadMoreSize : this.channelLoadMoreSize) || 50;
+    },
+
+    _threadWinPlan(replies, focusId, ctx) {
+        const n = replies.length;
+        const page = this._threadPage(ctx);
+        if (focusId) {
+            for (let i = n - 1; i >= 0; i--) {
+                if (this._threadRowKey(replies[i]) === focusId) return { from: Math.max(0, i - page), to: Math.min(n, i + page) };
+            }
+        }
+        return { from: Math.max(0, n - 2 * page), to: n };
+    },
+
+    _threadOpenIn(container) {
+        if (!container) return null;
+        if (this.activeThread && this._threadContainer === container) return this.activeThread;
+        return (this._cvThreads && this._cvThreads.get(container)) || null;
+    },
+
+    _threadWinDetached(container) {
+        const at = this._threadOpenIn(container);
+        return !!(at && at.winEnd);
+    },
+
+    _threadWinState(container, at) {
+        const root = this._threadFindMessage(at.ctx, at.rootId);
+        const replies = root ? this._threadRepliesFor(root) : [];
+        const index = new Map();
+        replies.forEach((m, i) => index.set(this._threadRowKey(m), i));
+        let first = -1;
+        let last = -1;
+        for (const id of this._threadRowIds(container)) {
+            const i = index.get(id);
+            if (i === undefined) continue;
+            if (first < 0) first = i;
+            last = i;
+        }
+        return { replies, index, first, last };
+    },
+
+    _threadRenderRows(rows, target) {
+        const prev = this._threadRenderTarget;
+        this._threadRenderTarget = target;
+        this._suppressSound = true;
+        this._suppressBubbleRewrap = true;
+        this._bulkAppending = true;
+        try {
+            for (const m of rows) {
+                const clone = Object.assign({}, m);
+                clone._threadRender = true;
+                this.displayMessage(clone);
+            }
+        } finally {
+            this._bulkAppending = false;
+            this._suppressSound = false;
+            this._suppressBubbleRewrap = false;
+            this._threadRenderTarget = prev;
+        }
+        if (rows.length && typeof this._backfillZapReceiptsForMessages === 'function') this._backfillZapReceiptsForMessages(rows);
+    },
+
+    _threadLoadOlder(container, targetId) {
+        const at = this._threadOpenIn(container);
+        if (!at || at.winFull) return false;
+        const st = this._threadWinState(container, at);
+        if (st.first <= 0) {
+            at.winFull = st.first === 0;
+            return false;
+        }
+        const step = this._threadStep(at.ctx);
+        let from = Math.max(0, st.first - step);
+        const want = targetId ? st.index.get(targetId) : undefined;
+        if (want !== undefined && want < from) from = Math.max(0, st.first - Math.ceil((st.first - want) / step) * step);
+        const sc = container.parentElement;
+        const head = container.querySelector(this._threadSel(this._threadRowKey(st.replies[st.first])));
+        if (sc && head && sc._cnKeep) {
+            sc._cnKeep.el = head;
+            sc._cnKeep.at = head.getBoundingClientRect().bottom;
+            sc._cnKeep.top = sc.scrollTop;
+        }
+        const anchor = head ? { el: head, top: head.getBoundingClientRect().top } : null;
+        if (sc && typeof this._chWinHold === 'function') this._chWinHold(sc);
+        const frag = document.createDocumentFragment();
+        this._threadRenderRows(st.replies.slice(from, st.first), frag);
+        const divider = container.querySelector(':scope > .thread-replies-divider');
+        container.insertBefore(frag, divider ? divider.nextSibling : container.firstChild);
+        at.winFull = from === 0;
+        this._recomputeAllBubbleGrouping(container);
+        if (sc && anchor && typeof this._chWinRestore === 'function') {
+            this._chWinRestore(sc, anchor);
+            requestAnimationFrame(() => this._chWinRestore(sc, anchor));
+        }
+        return true;
+    },
+
+    _threadLoadNewer(container) {
+        const at = this._threadOpenIn(container);
+        if (!at || !at.winEnd) return false;
+        const st = this._threadWinState(container, at);
+        const known = st.index.get(at.winEnd);
+        const end = known === undefined ? st.last : known;
+        if (end < 0) {
+            this._renderThreadView(container, at);
+            return true;
+        }
+        const to = Math.min(st.replies.length, end + 1 + this._threadStep(at.ctx));
+        const sc = container.parentElement;
+        const anchor = sc && typeof this._chWinAnchor === 'function' ? this._chWinAnchor(container, sc) : null;
+        if (sc && typeof this._chWinHold === 'function') this._chWinHold(sc);
+        const frag = document.createDocumentFragment();
+        this._threadRenderRows(st.replies.slice(end + 1, to), frag);
+        container.appendChild(frag);
+        at.winEnd = to < st.replies.length ? this._threadRowKey(st.replies[to - 1]) : null;
+        this._recomputeAllBubbleGrouping(container);
+        if (sc && anchor && typeof this._chWinRestore === 'function') {
+            this._chWinRestore(sc, anchor);
+            requestAnimationFrame(() => this._chWinRestore(sc, anchor));
+        }
+        return true;
+    },
+
+    _threadToLatest(container) {
+        const at = this._threadOpenIn(container);
+        if (!at || !at.winEnd) return false;
+        this._renderThreadView(container, at);
+        this._threadWinDivider(container, at);
+        const sc = container.parentElement;
+        if (sc && typeof Event === 'function') sc.dispatchEvent(new Event('scroll'));
+        return true;
+    },
+
+    _threadCenterOn(container, at, id) {
+        this._renderThreadView(container, at, id);
+        const el = container.querySelector(this._threadSel(id));
+        const sc = container.parentElement;
+        if (!el || !sc) return;
+        const v = sc.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        sc.scrollTop += r.top - (v.top + Math.max(0, (v.height - r.height) / 2));
+    },
+
+    _threadWinDivider(container, at) {
+        if (typeof this._tnFor !== 'function' || typeof this._cnPlaceDivider !== 'function') return;
+        const key = at && at.ctx && at.ctx.storageKey;
+        const e = key ? this._tnFor(key) : null;
+        if (!e || e.root !== at.rootId || !e.info || !e.placed || container.querySelector('.cn-divider')) return;
+        if (!container.querySelector(this._threadSel(e.info.id))) return;
+        this._cnPlaceDivider(key);
+    },
+
+    _threadOnScroll(container) {
+        const at = this._threadOpenIn(container);
+        const sc = container && container.parentElement;
+        if (!at || !sc || container._thWinBusy || (at.winFull && !at.winEnd)) return;
+        const h = sc.clientHeight;
+        const fromBottom = Math.abs(sc.scrollTop);
+        const fromTop = (sc.scrollHeight - h) - fromBottom;
+        const older = !at.winFull && fromTop <= h;
+        const newer = !!at.winEnd && fromBottom <= h;
+        if (!older && !newer) return;
+        container._thWinBusy = true;
+        requestAnimationFrame(() => {
+            container._thWinBusy = false;
+            if (this._threadOpenIn(container) !== at) return;
+            if (older) this._threadLoadOlder(container);
+            if (newer) this._threadLoadNewer(container);
+            this._threadWinDivider(container, at);
+        });
+    },
+
+    _threadJumpPool(el) {
+        const container = el && el.closest ? el.closest('.thread-view-active') : null;
+        const at = this._threadOpenIn(container);
+        const root = at ? this._threadFindMessage(at.ctx, at.rootId) : null;
+        return root ? [root, ...this._threadRepliesFor(root)] : null;
+    },
+
+    _threadRevealReply(id) {
+        if (!id || typeof document === 'undefined' || !this.threadsEnabled()) return null;
+        const opens = [];
+        if (this.activeThread && this._threadContainer) opens.push([this._threadContainer, this.activeThread]);
+        if (this._cvThreads) for (const [c, p] of this._cvThreads) opens.push([c, p]);
+        for (const [container, at] of opens) {
+            if (!container.isConnected || !at || !at.ctx) continue;
+            const msg = this._threadFindMessage(at.ctx, id);
+            if (!msg || msg.threadRoot !== at.rootId) continue;
+            const sel = this._threadSel(id);
+            const el = container.querySelector(sel);
+            if (el) return el;
+            const st = this._threadWinState(container, at);
+            const i = st.index.get(id);
+            if (i === undefined) return null;
+            const step = this._threadStep(at.ctx);
+            if (st.first >= 0 && i < st.first && st.first - i <= step) this._threadLoadOlder(container, id);
+            else if (st.last >= 0 && i > st.last && i - st.last <= step && at.winEnd) this._threadLoadNewer(container);
+            else this._threadCenterOn(container, at, id);
+            this._threadWinDivider(container, at);
+            return container.querySelector(sel);
+        }
+        return null;
     },
 
     // Shallow clone so the store object never carries the thread flag.
@@ -952,9 +1192,24 @@ Object.assign(NYM.prototype, {
     _threadAppendReply(message, container, open) {
         const dedupeId = (message.isPM && message.nymMessageId) ? message.nymMessageId : message.id;
         if (container.querySelector(`[data-message-id="${dedupeId}"]`)) return;
-        this._renderThreadMessage(message, container);
+        if (this._threadWinTakes(container, open, message)) this._renderThreadMessage(message, container);
+        else if (message.isOwn && open && open.winEnd) this._threadToLatest(container);
         this._updateThreadDivider(undefined, container, open);
         if (message.isOwn && container === this._threadContainer) this._scheduleScrollToBottom(true);
+    },
+
+    _threadWinTakes(container, at, message) {
+        if (!at || (at.winFull !== false && !at.winEnd)) return true;
+        const rows = Array.from(container.querySelectorAll('.message[data-message-id][data-created-at]'))
+            .filter((el) => el.dataset.messageId !== at.rootId && !(el.parentElement && el.parentElement.closest('[data-message-id]')));
+        if (!rows.length) return !at.winEnd;
+        const t = this._orderAt(message);
+        const ms = this._orderMs(message);
+        const hasMs = Number.isFinite(ms) && ms > t * 1000;
+        const seq = message._seq || 0;
+        if (at.winFull === false && !this._msgSortsAfter(rows[0], t, hasMs, hasMs ? ms : 0, seq)) return false;
+        if (at.winEnd && this._msgSortsAfter(rows[rows.length - 1], t, hasMs, hasMs ? ms : 0, seq)) return false;
+        return true;
     },
 
     // Once the root is here, drop stray inline copies of its replies (never from an open thread view).
@@ -1010,10 +1265,24 @@ Object.assign(NYM.prototype, {
         const at = this.activeThread;
         if (!at || !at.ctx || typeof this._markThreadNotificationsSeen !== 'function') return;
         if (typeof document !== 'undefined' && document.hidden) return;
+        this._threadSendReadReceipts(at);
         if (typeof this._anonLaneMsg === 'function' && this._anonLaneMsg(at.rootId)) return;
         if (at.ctx.type === 'pm' && this.isVerifiedBot(at.ctx.pubkey)
             && !(this.pmMessages.get(at.ctx.storageKey) || []).some((x) => x && (x.id === at.rootId || x.nymMessageId === at.rootId))) return;
         this._markThreadNotificationsSeen(at.ctx.storageKey, at.rootId);
+    },
+
+    _threadSendReadReceipts(at) {
+        if (!at || !at.ctx || at.ctx.isPM || !at.rootId) return;
+        if (typeof this.sendChannelReadReceipt !== 'function') return;
+        const list = this.messages && at.ctx.storageKey ? this.messages.get(at.ctx.storageKey) : null;
+        if (!Array.isArray(list)) return;
+        const replies = list.filter(m => m && m.threadRoot === at.rootId && !m.isOwn && !m.isHistorical);
+        for (const m of replies.slice(-100)) {
+            if (!m.geohash || !m.id || !/^[0-9a-f]{64}$/i.test(m.id)) continue;
+            if (m._spamGated || (typeof this.isContentHidden === 'function' && this.isContentHidden(m))) continue;
+            this.sendChannelReadReceipt(m.id, m.pubkey, m.geohash);
+        }
     },
 
     _threadIndicatorKeyFor(el) {

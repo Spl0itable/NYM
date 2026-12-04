@@ -19,7 +19,6 @@ import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../../state/view_history.dart';
 import '../../widgets/chat/message_row.dart' show formatFullTimestamp;
-import '../../widgets/chat/messages_list.dart' show messageListScrollerProvider;
 import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/common/nym_sheet.dart';
 import '../../widgets/context_menu/context_menu_actions.dart' show CtxTarget;
@@ -78,22 +77,7 @@ void openSearchHit(ChatToolsReader read, String key, Message m) {
   if (view != app.view) read(appStateProvider.notifier).switchView(view);
   read(activeThreadProvider.notifier).state =
       ActiveThread(view: view, rootId: root);
-  final scroller = read(messageListScrollerProvider(view.storageKey));
-  final flash = read(flashedMessageProvider.notifier);
-  var attempts = 8;
-  void tryJump(Duration _) {
-    if (scroller.scrollToMessage(m.id)) {
-      flash.flash(m.id);
-      return;
-    }
-    if (--attempts > 0) {
-      SchedulerBinding.instance.addPostFrameCallback(tryJump);
-      SchedulerBinding.instance.scheduleFrame();
-    }
-  }
-
-  SchedulerBinding.instance.addPostFrameCallback(tryJump);
-  SchedulerBinding.instance.scheduleFrame();
+  read(flashedMessageProvider.notifier).flash(m.id);
 }
 
 const List<SingleActivator> kUnifiedSearchShortcuts = [

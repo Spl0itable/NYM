@@ -870,7 +870,7 @@
 
         // The standing subscription (relays.js) covers existing conversations only; resolves either way.
         ensurePqAnnouncement(pubkey) {
-            if (!pubkey || !this.pqEnabled()) return Promise.resolve(null);
+            if (!pubkey || /^mesh:/.test(pubkey) || !this.pqEnabled()) return Promise.resolve(null);
             const known = this._pqEntry(pubkey);
             // Only a sendable (`pq2`) key ends the search; keyless or stale-vs-Bitchat entries ask again (rate-limited).
             const staleVsBitchat = known && known.at > 0

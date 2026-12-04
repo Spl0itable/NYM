@@ -39,6 +39,8 @@ final RegExp _controlRe = RegExp(r'[\u0000-\u001F\u007F-\u009F]');
 final RegExp _invisibleRe = RegExp(
     r'[\u200B\u200E\u200F\u061C\u202A-\u202E\u2066-\u2069\u2060-\u2064\uFEFF\u00AD\u034F\u180E\u115F\u1160\u3164\uFFA0\u17B4\u17B5\u2800\uFFF9-\uFFFB\u{1BCA0}-\u{1BCA3}\u{E0001}]',
     unicode: true);
+final RegExp _blankRe = RegExp(
+    r'[\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200D\u2060-\u2064\u2800\u3164\uFFA0]');
 final RegExp _formatRe =
     RegExp(r'[^\P{Cf}\u200C\u200D\u{E0020}-\u{E007F}]', unicode: true);
 final RegExp _selectorRe = RegExp(
@@ -228,6 +230,11 @@ String _tailOf(String? pubkey) {
 
 final Map<String, String> _normMemo = <String, String>{};
 
+String _blankOf(String raw) {
+  final kept = _blankRe.allMatches(raw).map((m) => m.group(0)!).join();
+  return kept.isEmpty ? '' : _nymClip(kept);
+}
+
 String normalizeNym(String raw, {String? pubkey}) {
   var s = raw;
   if (_plainRe.hasMatch(s)) return s;
@@ -240,6 +247,7 @@ String normalizeNym(String raw, {String? pubkey}) {
     if (next == s) break;
     s = next;
   }
+  if (s.isEmpty) s = _blankOf(raw);
   if (_normMemo.length >= 4000) _normMemo.clear();
   _normMemo[key] = s;
   return s;
@@ -409,11 +417,14 @@ String getNymFromPubkey(String baseNym, String pubkey) {
   return '${receivedNymBase(baseNym, pubkey)}#${getPubkeySuffix(pubkey)}';
 }
 
-List<List<String>> nymTags(String nym) => nym.isEmpty
-    ? const <List<String>>[]
-    : <List<String>>[
-        ['n', nym]
-      ];
+List<List<String>> nymTags(String nym) {
+  final wire = stripPubkeySuffix(nym);
+  return wire.isEmpty
+      ? const <List<String>>[]
+      : <List<String>>[
+          ['n', wire]
+        ];
+}
 
 bool isPlaceholderNym(String? nym) {
   if (nym == null) return true;

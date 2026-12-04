@@ -7,7 +7,8 @@
     const S = () => G.NymMeshSync;
     const X = () => G.NymMeshCourier;
     const E = () => G.NymMeshExtras;
-    const capNick = (n) => (typeof n === 'string' && n && G.NymSuffix && typeof G.NymSuffix.cap === 'function' ? G.NymSuffix.cap(n) : n);
+    const RX = () => G.NymMeshRouteExchange;
+    const capNick = (n, peer) => (typeof n === 'string' && n && G.NymSuffix && typeof G.NymSuffix.receiveMesh === 'function' ? G.NymSuffix.receiveMesh(n, peer && peer.nostrLinkVerified ? peer.nostrPubkey : '') : n);
 
     const GHOST_FLAG_KEY = 'nym_mesh_ghost_mode';
     const GHOST_ROTATE_MS = 15 * 60 * 1000;
@@ -109,6 +110,8 @@
             this.onPingResult = opts.onPingResult || null;
             // Persisted because a private half lost on reload is mail that can never be opened.
             this.onPrekeysChanged = opts.onPrekeysChanged || null;
+            this.onRouteLink = opts.onRouteLink || null;
+            this._routeSent = new Set();
             this.log = opts.log || (() => { });
 
             this.identity = null;
@@ -201,6 +204,7 @@
             this.pendingEncrypted.clear();
             // A nonce held across a restart would complete against a stale reply.
             this.pendingPings.clear();
+            this._routeSent.clear();
             this.onPeersChanged();
         }
 
@@ -226,6 +230,7 @@
             this.noise = new (C().NoiseSessionManager)(this.identity);
             this.peers.clear();
             this.pendingEncrypted.clear();
+            this._routeSent.clear();
             this.onPeersChanged();
             if (this.running) await this._broadcastAnnounce();
         }
@@ -979,7 +984,6 @@
             let peer = this.peers.get(senderPeerID);
             const isNew = !peer;
             if (!peer) { peer = { peerID: senderPeerID }; this.peers.set(senderPeerID, peer); }
-            peer.nickname = capNick(ann.nickname);
             peer.noisePublicKey = ann.noisePublicKey;
             peer.signingPublicKey = ann.signingPublicKey;
             peer.isVerified = verified;
@@ -990,6 +994,7 @@
                 const linked = await C().NostrLink.verify(ann.nostrLink, ann.noisePublicKey);
                 if (linked) { peer.nostrPubkey = linked; peer.nostrLinkVerified = true; }
             }
+            peer.nickname = capNick(ann.nickname, peer);
             this.onPeersChanged();
             // Browsers can't advertise, so answer a new announce promptly or the link stays one-way.
             if (isNew) this._announceSoon();
@@ -1061,7 +1066,7 @@
                 // The sender's outbox republishes this as a `['nymmesh', id]` tag so receivers can drop the Nostr copy.
                 id: msg.id || null,
                 senderPeerID,
-                senderNickname: capNick(msg.sender) || (peer && peer.nickname) || senderPeerID,
+                senderNickname: capNick(msg.sender, peer) || (peer && peer.nickname) || senderPeerID,
                 senderNostrPubkey: peer && peer.nostrPubkey,
                 content: msg.content,
                 timestampMs: msg.timestampMs || packet.timestamp,
@@ -1143,6 +1148,8 @@
                     isDirect: true,
                     timestampMs: Date.now(),
                 });
+            } else if (RX() && envelope.type === RX().TYPE) {
+                await this._handleRouteExchange(senderPeerID, envelope.data);
             } else if (envelope.type === NP.nymShare) {
                 this.onNymShare({ senderPeerID, payload: plaintext });
             } else if (envelope.type === NP.delivered || envelope.type === NP.readReceipt) {
@@ -1173,6 +1180,59 @@
             return true;
         }
 
+        routeExchangeSent(peerID) {
+            return this._routeSent.has(peerID);
+        }
+
+        async sendRouteExchange(peerID, payload) {
+            const rx = RX();
+            if (!rx || !this.running || this.ghostEnabled || typeof payload !== 'string' || !peerID) return false;
+            if (this._routeSent.has(peerID)) return false;
+            this._routeSent.add(peerID);
+            try {
+                await this._sendOrQueueEncrypted(peerID, P().encodeNoisePayload(rx.TYPE, P().utf8.encode(payload)));
+                return true;
+            } catch (_) {
+                this._routeSent.delete(peerID);
+                return false;
+            }
+        }
+
+        verifyRouteBinding(peerID, text) {
+            const rx = RX();
+            if (!rx) return null;
+            const parsed = rx.parse(text);
+            if (!parsed) return null;
+            const same = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+            const session = this.noise && typeof this.noise.session === 'function' ? this.noise.session(peerID) : null;
+            const peer = this.peers.get(peerID);
+            const noiseKey = (session && session.remoteStaticPublicKey) || (peer && peer.noisePublicKey) || null;
+            if (!same(noiseKey, parsed.noisePublicKey)) return null;
+            if (!peer || !same(peer.signingPublicKey, parsed.signingPublicKey)) return null;
+            return parsed;
+        }
+
+        async _handleRouteExchange(senderPeerID, data) {
+            const parsed = this.verifyRouteBinding(senderPeerID, P().utf8d.decode(data));
+            if (!parsed) {
+                this.log(`route exchange from ${senderPeerID} refused`);
+                return;
+            }
+            if (this.onRouteLink) {
+                try { await this.onRouteLink({ peerID: senderPeerID, pubkey: parsed.pubkey, via: 'route' }); } catch (_) { }
+            }
+        }
+
+        linkPeer(peerID, pubkey) {
+            const peer = this.peers.get(peerID);
+            if (!peer || !/^[0-9a-f]{64}$/.test(String(pubkey || ''))) return false;
+            peer.nostrPubkey = pubkey;
+            peer.nostrLinkVerified = true;
+            peer.linkedByRoute = true;
+            this.onPeersChanged();
+            return true;
+        }
+
         async sendReadReceipt(peerID, messageId) {
             await this._sendOrQueueEncrypted(peerID,
                 P().encodeNoisePayload(P().NoisePayloadType.readReceipt, P().utf8.encode(messageId)));
@@ -1186,6 +1246,7 @@
         }
 
         _removePeer(peerID) {
+            this._routeSent.delete(peerID);
             if (this.peers.delete(peerID)) {
                 this.noise.remove(peerID);
                 this.onPeersChanged();
@@ -1196,7 +1257,7 @@
             const cutoff = Date.now() - P().MeshConst.stalePeerTimeoutMs;
             let changed = false;
             for (const [id, peer] of this.peers) {
-                if ((peer.lastSeen || 0) < cutoff) { this.peers.delete(id); this.noise.remove(id); changed = true; }
+                if ((peer.lastSeen || 0) < cutoff) { this.peers.delete(id); this.noise.remove(id); this._routeSent.delete(id); changed = true; }
             }
             if (changed) this.onPeersChanged();
         }

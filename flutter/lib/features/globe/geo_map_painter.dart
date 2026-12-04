@@ -290,7 +290,6 @@ class GeoMapPainter extends CustomPainter {
     required this.heatmap,
     required this.daynight,
     required this.grid,
-    this.gridCorner = false,
     this.admin1Features = const [],
     this.cities = const [],
     this.hoveredGeohash,
@@ -328,21 +327,6 @@ class GeoMapPainter extends CustomPainter {
 
   List<GeoMapLabel>? _placed;
 
-  List<GeoLabelBox> _gridLabelBlocked(Size size, List<GeoMapLabel> placed) {
-    final out = <GeoLabelBox>[
-      for (final r in occupied) GeoLabelBox(r.left, r.top, r.right, r.bottom),
-      for (final l in placed) l.box,
-    ];
-    if (heatmap) return out;
-    for (final k in clusters) {
-      final r = (k.count > 1 ? k.r : 4.0) + 2;
-      if (_inView(Offset(k.x, k.y), r, size)) {
-        out.add(GeoLabelBox(k.x - r, k.y - r, k.x + r, k.y + r));
-      }
-    }
-    return out;
-  }
-
   final double dpr;
 
   final List<GeoTierPaths?> tiers;
@@ -376,7 +360,6 @@ class GeoMapPainter extends CustomPainter {
   final bool heatmap;
   final bool daynight;
   final bool grid;
-  final bool gridCorner;
   final String? hoveredGeohash;
   final ({double lat, double lng})? userLocation;
 
@@ -408,7 +391,6 @@ class GeoMapPainter extends CustomPainter {
     _drawAdmin1(canvas, size);
     _drawPlaceLabels(canvas, size);
     if (streetOn) _drawStreetLabels(canvas, size, st);
-    if (grid && gridCorner) _drawGrid(canvas, size);
     if (heatmap) {
       _drawHeatmap(canvas, size);
     } else {
@@ -417,7 +399,7 @@ class GeoMapPainter extends CustomPainter {
       _drawChannels(canvas, size);
     }
     if (daynight) _drawDaynight(canvas, size);
-    if (grid && !gridCorner) _drawGrid(canvas, size);
+    if (grid) _drawGrid(canvas, size);
     _drawSelected(canvas, size);
     _drawUserLocation(canvas, size);
   }
@@ -986,44 +968,6 @@ class GeoMapPainter extends CustomPainter {
     return (math.min(cellPxW, cellPxH) / 5).floor().clamp(9, 14).toDouble();
   }
 
-  List<({String text, GeoLabelBox box, TextPainter stroke, TextPainter fill})>
-      gridCornerLabels(Size size, {List<GeoMapLabel>? placed}) {
-    final g = _gridRange(size);
-    final fontSize = _gridFontSize(g.lngStep * g.s, g.latStep * g.s);
-    if (fontSize == null) return const [];
-    final lineH = fontSize * 1.4;
-    final blocked = _gridLabelBlocked(size, placed ?? layoutLabels(size));
-    final out =
-        <({String text, GeoLabelBox box, TextPainter stroke, TextPainter fill})>[];
-    for (var li = g.startLi; li < g.endLi; li++) {
-      final cellLat = -90 + li * g.latStep + g.latStep / 2;
-      if (cellLat < -90 || cellLat > 90) continue;
-      for (var gi = g.startGi; gi < g.endGi; gi++) {
-        final cellLng = -180 + gi * g.lngStep + g.lngStep / 2;
-        if (cellLng < -180 || cellLng > 180) continue;
-        final gh = encodeGeohash(cellLat, cellLng, precision: g.precision);
-        final c = view.project(
-            cellLng - g.lngStep / 2, cellLat + g.latStep / 2, size);
-        final end = view.project(
-            cellLng + g.lngStep / 2, cellLat - g.latStep / 2, size);
-        final tp = _labelPainters(gh, fontSize, FontWeight.w600,
-            style.gridLabel, 3, style.gridLabelStroke);
-        final textW = tp.$2.width;
-        final at = geoGridCornerLabel(
-            GeoLabelBox(c.dx, c.dy, end.dx, end.dy), textW, lineH,
-            width: size.width, height: size.height, blocked: blocked);
-        if (at == null) continue;
-        out.add((
-          text: gh,
-          box: GeoLabelBox(at.x, at.y, at.x + textW, at.y + lineH),
-          stroke: tp.$1,
-          fill: tp.$2,
-        ));
-      }
-    }
-    return out;
-  }
-
   void _drawGrid(Canvas canvas, Size size) {
     final g = _gridRange(size);
     final linePaint = Paint()
@@ -1047,14 +991,6 @@ class GeoMapPainter extends CustomPainter {
     }
     canvas.drawPath(path, linePaint);
 
-    if (gridCorner) {
-      for (final l in gridCornerLabels(size, placed: _placed)) {
-        final at = Offset(l.box.x0, l.box.y0);
-        l.stroke.paint(canvas, at);
-        l.fill.paint(canvas, at);
-      }
-      return;
-    }
     final fontSize = _gridFontSize(g.lngStep * g.s, g.latStep * g.s);
     if (fontSize == null) return;
     for (var li = g.startLi; li < g.endLi; li++) {
@@ -1139,7 +1075,6 @@ class GeoMapPainter extends CustomPainter {
       old.heatmap != heatmap ||
       old.daynight != daynight ||
       old.grid != grid ||
-      old.gridCorner != gridCorner ||
       old.hoveredGeohash != hoveredGeohash ||
       old.userLocation != userLocation ||
       old.heatmapImage != heatmapImage ||

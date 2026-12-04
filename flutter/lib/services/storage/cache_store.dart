@@ -375,7 +375,7 @@ class CacheStore {
     return _withinChannelWindow(_decodeMessages(rows.first['json'] as String?));
   }
 
-  /// Deletes cached reactions targeting [messageIds], which only channel messages use.
+  /// Deletes cached reactions targeting [messageIds].
   Future<void> deleteReactionsFor(Iterable<String> messageIds) async {
     final ids = messageIds.where((id) => id.isNotEmpty).toSet().toList();
     if (ids.isEmpty) return;

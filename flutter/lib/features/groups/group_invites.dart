@@ -28,6 +28,7 @@ class GroupInvites {
 
   static const int _day = 86400;
   static const int pendingMax = 20;
+  static const int perInviterMax = 3;
   static const int inviteMaxAge = 30 * _day;
   static const int holdPerGroup = 50;
   static const int holdTotal = 200;
@@ -52,6 +53,7 @@ class GroupInvites {
 
   static const Map<String, int> limits = {
     'pendingMax': pendingMax,
+    'perInviterMax': perInviterMax,
     'inviteMaxAge': inviteMaxAge,
     'holdPerGroup': holdPerGroup,
     'holdTotal': holdTotal,
@@ -390,11 +392,38 @@ class GroupInvites {
     return list;
   }
 
+  static List<Map<String, dynamic>> _capPerInviter(
+      List<Map<String, dynamic>> list, List<String>? evicted) {
+    final out = List<Map<String, dynamic>>.of(list);
+    while (true) {
+      final count = <Object?, int>{};
+      for (final i in out) {
+        count[i['by']] = (count[i['by']] ?? 0) + 1;
+      }
+      Map<String, dynamic>? v;
+      for (final i in out) {
+        if ((count[i['by']] ?? 0) <= perInviterMax) continue;
+        if (v == null) {
+          v = i;
+          continue;
+        }
+        final a = toInt(i['it']);
+        final b = toInt(v['it']);
+        if (a < b || (a == b && _cmpStr(_str(i['gid']), _str(v['gid'])) < 0)) {
+          v = i;
+        }
+      }
+      if (v == null) return out;
+      out.remove(v);
+      evicted?.add(_str(v['gid']));
+    }
+  }
+
   static PendingApplyResult capPending(
       List<Map<String, dynamic>> list, List? friends) {
-    final out = List<Map<String, dynamic>>.of(list);
     final fr = friends ?? const [];
     final evicted = <String>[];
+    final out = _capPerInviter(list, evicted);
     while (out.length > pendingMax ||
         (out.length > 1 && storeBytes(out) > storeMaxBytes)) {
       final pool = out.where((i) => !fr.contains(i['by'])).toList();
@@ -749,7 +778,7 @@ class GroupInvites {
     }
     final kept = <Map<String, dynamic>>[];
     var total = 0;
-    for (final i in _sortItems(out)) {
+    for (final i in _sortItems(_capPerInviter(out, null))) {
       if (kept.length >= pendingMax) break;
       final b = toInt(i['b']);
       if (kept.isNotEmpty && total + b > storeMaxBytes) continue;

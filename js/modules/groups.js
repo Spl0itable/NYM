@@ -367,11 +367,11 @@ Object.assign(NYM.prototype, {
                 if (group.members) {
                     for (const pk of group.members) {
                         const user = this.users.get(pk);
-                        const avatar = this.userAvatars?.get(pk);
-                        if (user || avatar) {
+                        const picture = window.NymGroupTools.guardPicture(this.userAvatars?.get(pk));
+                        if (user || picture) {
                             memberProfiles[pk] = {};
                             if (user?.nym) memberProfiles[pk].name = user.nym;
-                            if (avatar) memberProfiles[pk].picture = avatar;
+                            if (picture) memberProfiles[pk].picture = picture;
                         }
                     }
                 }
@@ -405,6 +405,7 @@ Object.assign(NYM.prototype, {
                     historyReceived: group.historyReceived === true,
                     modLog: Array.isArray(group.modLog) ? group.modLog.slice(-50) : [],
                     memberAt: this._gcMemberAtSnapshot(group),
+                    memberClaimAt: this._gcClaimSnapshot(group),
                     memberRemovedAt: this._gcRemovedSnapshot(group),
                     joinedVia: group.joinedVia || null,
                     ...(group.invited && Object.keys(group.invited).length ? { invited: { ...group.invited } } : {}),
@@ -431,6 +432,40 @@ Object.assign(NYM.prototype, {
         return out;
     },
 
+    _gcClaimSnapshot(group) {
+        const out = {};
+        const at = (group && group.memberClaimAt) || {};
+        for (const pk of (group && group.members) || []) {
+            const t = this._gcSec(at[pk]);
+            if (t) out[pk] = t;
+        }
+        return out;
+    },
+
+    _gcAdoptClaims(group, map) {
+        if (!group) return;
+        const src = (map && typeof map === 'object') ? map : {};
+        const out = {};
+        for (const pk of Array.isArray(group.members) ? group.members : []) {
+            const t = this._gcSec(src[pk]);
+            if (t) out[pk] = t;
+        }
+        group.memberClaimAt = out;
+    },
+
+    _gcKeepClaims(group, added) {
+        const prev = (group.memberClaimAt && typeof group.memberClaimAt === 'object') ? group.memberClaimAt : {};
+        const out = {};
+        for (const pk of Array.isArray(group.members) ? group.members : []) if (prev[pk] !== undefined) out[pk] = prev[pk];
+        group.memberClaimAt = Object.assign(out, added || {});
+    },
+
+    _gcClaimOf(group, pk) {
+        const at = this._gcSec(group && group.memberAt && group.memberAt[pk]);
+        const claim = this._gcSec(group && group.memberClaimAt && group.memberClaimAt[pk]);
+        return claim && at ? Math.min(claim, at) : (claim || at);
+    },
+
     _gcRemovedSnapshot(group) {
         const rm = (group && group.memberRemovedAt) || {};
         const entries = Object.entries(rm).filter(([, t]) => typeof t === 'number' && t > 0).sort((a, b) => b[1] - a[1]).slice(0, 200);
@@ -443,43 +478,42 @@ Object.assign(NYM.prototype, {
         const t = this._gcSec(ts) || Math.floor(Date.now() / 1000);
         if (t > (group.memberRemovedAt[pubkey] || 0)) group.memberRemovedAt[pubkey] = t;
         if (group.memberAt) delete group.memberAt[pubkey];
+        if (group.memberClaimAt) delete group.memberClaimAt[pubkey];
     },
 
-    _gcCapApply(group, candidates) {
+    _gcCapApply(group, candidates, who) {
         if (!group.memberAt || typeof group.memberAt !== 'object') group.memberAt = {};
-        const all = [...new Set([...(Array.isArray(group.members) ? group.members : []), ...(candidates || [])])];
-        const res = window.NymGroupTools.groupCapRoster({
-            max: this._gcMax(),
-            entries: all.map(pk => ({ pk, at: group.memberAt[pk] || 0 })),
-            banned: Array.isArray(group.banned) ? group.banned : []
+        const banned = new Set(Array.isArray(group.banned) ? group.banned : []);
+        const res = window.NymGroupTools.groupBootstrap({
+            candidates: (candidates || []).filter(pk => !banned.has(pk)),
+            self: this.pubkey,
+            owner: (who && who.owner) || null,
+            sender: (who && who.sender) || null,
+            max: this._gcMax()
         });
+        group.members = res.members;
         const keep = new Set(res.members);
-        group.members = all.filter(pk => keep.has(pk));
         for (const pk of Object.keys(group.memberAt)) if (!keep.has(pk)) delete group.memberAt[pk];
-        if (res.dropped.length) {
-            if (Array.isArray(group.mods)) group.mods = group.mods.filter(pk => keep.has(pk));
-            if (Array.isArray(group.admins)) group.admins = group.admins.filter(pk => keep.has(pk));
-        }
-        return res.dropped;
+        if (group.memberClaimAt) for (const pk of Object.keys(group.memberClaimAt)) if (!keep.has(pk)) delete group.memberClaimAt[pk];
+        return res.refused;
     },
 
     _gcMerge(group, additions, at, opts = {}) {
-        if (!group.memberAt || typeof group.memberAt !== 'object') group.memberAt = {};
-        const removed = group.memberRemovedAt || {};
-        const current = new Set(Array.isArray(group.members) ? group.members : []);
-        const t = this._gcSec(at);
-        const fresh = [];
-        for (const pk of additions || []) {
-            if (!pk) continue;
-            if (current.has(pk)) {
-                if (group.memberAt[pk] !== undefined && t < group.memberAt[pk]) group.memberAt[pk] = t;
-                continue;
-            }
-            if (!opts.force && removed[pk] !== undefined && removed[pk] > t) continue;
-            if (group.memberAt[pk] === undefined || t < group.memberAt[pk]) group.memberAt[pk] = t;
-            fresh.push(pk);
-        }
-        return this._gcCapApply(group, fresh);
+        const res = window.NymGroupTools.groupAdmit({
+            members: Array.isArray(group.members) ? group.members : [],
+            memberAt: (group.memberAt && typeof group.memberAt === 'object') ? group.memberAt : {},
+            removedAt: group.memberRemovedAt || {},
+            banned: Array.isArray(group.banned) ? group.banned : [],
+            candidates: additions || [],
+            claimAt: this._gcSec(at),
+            now: Math.floor(Date.now() / 1000),
+            max: this._gcMax(),
+            force: !!opts.force
+        });
+        group.members = res.members;
+        group.memberAt = res.memberAt;
+        this._gcKeepClaims(group, res.memberClaimAt);
+        return [];
     },
 
     _gcMergeSynced(groupId, incoming) {
@@ -487,48 +521,52 @@ Object.assign(NYM.prototype, {
         if (!g || !incoming) return [];
         const inAt = (incoming.memberAt && typeof incoming.memberAt === 'object') ? incoming.memberAt : {};
         const inRm = (incoming.memberRemovedAt && typeof incoming.memberRemovedAt === 'object') ? incoming.memberRemovedAt : {};
+        const inClaim = (incoming.memberClaimAt && typeof incoming.memberClaimAt === 'object') ? incoming.memberClaimAt : {};
         if (!g.memberAt || typeof g.memberAt !== 'object') g.memberAt = {};
+        if (!g.memberClaimAt || typeof g.memberClaimAt !== 'object') g.memberClaimAt = {};
         if (!g.memberRemovedAt || typeof g.memberRemovedAt !== 'object') g.memberRemovedAt = {};
         for (const [pk, v] of Object.entries(inRm)) {
             const t = this._gcSec(v);
             if (t > (g.memberRemovedAt[pk] || 0)) g.memberRemovedAt[pk] = t;
         }
-        g.members = (g.members || []).filter(pk => pk === this.pubkey || !((g.memberRemovedAt[pk] || 0) > (g.memberAt[pk] || 0)));
+        g.members = (g.members || []).filter(pk => pk === this.pubkey || !((g.memberRemovedAt[pk] || 0) > this._gcClaimOf(g, pk)));
         for (const pk of Object.keys(g.memberAt)) if (!g.members.includes(pk)) delete g.memberAt[pk];
+        for (const pk of Object.keys(g.memberClaimAt)) if (!g.members.includes(pk)) delete g.memberClaimAt[pk];
         const nowSec = Math.floor(Date.now() / 1000);
-        const fresh = [];
+        const banned = new Set(Array.isArray(g.banned) ? g.banned : []);
         for (const pk of Array.isArray(incoming.members) ? incoming.members : []) {
             if (!pk || typeof pk !== 'string') continue;
             const known = inAt[pk] !== undefined;
             const t = this._gcSec(inAt[pk]);
+            const tc = this._gcSec(inClaim[pk]);
             if (g.members.includes(pk)) {
                 if (known && g.memberAt[pk] !== undefined && t < g.memberAt[pk]) g.memberAt[pk] = t;
+                if (tc && !(this._gcSec(g.memberClaimAt[pk]) && this._gcSec(g.memberClaimAt[pk]) <= tc)) g.memberClaimAt[pk] = tc;
                 continue;
             }
-            if (g.memberRemovedAt[pk] !== undefined && g.memberRemovedAt[pk] > t) continue;
+            if (banned.has(pk)) continue;
+            const order = tc && t ? Math.min(tc, t) : (tc || t);
+            if (g.memberRemovedAt[pk] !== undefined && g.memberRemovedAt[pk] > order) continue;
+            if (g.members.length >= this._gcMax()) continue;
+            g.members.push(pk);
             g.memberAt[pk] = known ? t : nowSec;
-            fresh.push(pk);
+            if (tc) g.memberClaimAt[pk] = tc;
         }
-        const dropped = this._gcCapApply(g, fresh);
-        this._gcHandleDropped(groupId, dropped);
         if (typeof this._gnAdopt === 'function' && this._gnAdopt(g, incoming)) this._gnSeen(groupId);
-        return dropped;
+        return [];
     },
 
-    _gcHandleDropped(groupId, dropped) {
-        if (!dropped || !dropped.length) return;
-        const group = this.groupConversations.get(groupId);
-        const name = (group && group.name) || 'Group';
-        const shown = group ? (typeof this._groupLabel === 'function' ? this._groupLabel(group) : (group.name || 'Group')) : name;
-        for (const pk of dropped) {
-            const key = groupId + ':' + pk;
-            if (this._gcLocalAdds && this._gcLocalAdds.has(key)) {
-                this._gcLocalAdds.delete(key);
-                this.displaySystemMessage(this._gx("{group} is full, so {nym} wasn't added.", { group: shown, nym: this.getNymFromPubkey(pk) }));
-                this._gcSendFullDecline(groupId, pk, name).catch(() => { });
-            }
-        }
-        if (dropped.includes(this.pubkey)) this._gcLeaveFull(groupId, shown);
+    _gcGuardFields(g) {
+        if (!g) return;
+        const T = window.NymGroupTools;
+        if (typeof g.name === 'string') g.name = T.guardName(g.name) || '';
+        if (g.avatar) g.avatar = T.guardUrl(g.avatar) || null;
+        if (g.banner) g.banner = T.guardUrl(g.banner) || null;
+        if (g.description) g.description = T.guardDescription(g.description) || null;
+        g.banned = T.guardBanned(g.banned);
+        const roles = T.guardRoles(g.createdBy || null, Array.isArray(g.members) ? g.members : [], g.admins, g.mods);
+        g.admins = roles.admins;
+        g.mods = roles.mods;
     },
 
     async _gcSendFullDecline(groupId, joinerPubkey, name) {
@@ -543,20 +581,6 @@ Object.assign(NYM.prototype, {
         ];
         const rumor = { kind: 14, created_at: Math.floor(Date.now() / 1000), tags, content: 'group is full', pubkey: this.pubkey };
         await this._sendGiftWrapsAsync([joinerPubkey], rumor, null);
-    },
-
-    _gcLeaveFull(groupId, name) {
-        if (!this._gcLeaving) this._gcLeaving = new Set();
-        if (this._gcLeaving.has(groupId)) return;
-        this._gcLeaving.add(groupId);
-        setTimeout(() => {
-            this._gcLeaving.delete(groupId);
-            const left = this.groupConversations.get(groupId);
-            if (!left) return;
-            const shown = typeof this._groupLabel === 'function' ? this._groupLabel(left) : (name || 'Group');
-            this.displaySystemMessage(this._gx("{group} is full, so you couldn't join.", { group: shown }));
-            this.leaveGroup(groupId, { quiet: true }).catch(() => { });
-        }, 0);
     },
 
     async _gcRefuseFullJoin(groupId, joinerPubkey) {
@@ -637,7 +661,7 @@ Object.assign(NYM.prototype, {
 
     _verifyGroupGenesis(groupId, genesisOwner, nonceHex) {
         if (!genesisOwner || !nonceHex) return null;
-        if (!/^[0-9a-f]{64}$/i.test(genesisOwner) || !/^[0-9a-f]{64}$/i.test(nonceHex)) return null;
+        if (!/^[0-9a-f]{64}$/.test(genesisOwner) || !/^[0-9a-f]{64}$/.test(nonceHex)) return null;
         try { return this._groupGenesisId(genesisOwner, nonceHex) === groupId; }
         catch (_) { return null; }
     },
@@ -656,9 +680,11 @@ Object.assign(NYM.prototype, {
         const spec = GROUP_ROLE_EVENTS[type];
         const tag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === spec.tag && t[1]);
         if (!tag) return;
-        const targetPubkey = tag[1];
+        const targetPubkey = window.NymGroupTools.guardPk(tag[1]);
+        if (!targetPubkey) return;
         const grp = this.groupConversations.get(groupId);
         if (!grp) return;
+        if (spec.grant && !(Array.isArray(grp.members) && grp.members.includes(targetPubkey))) return;
         if (!this._roleEventAuthorized(groupId, spec, senderPubkey, targetPubkey)) return;
         if (this._isStaleModEvent(grp, rumor, targetPubkey)) return;
         this._recordModEvent(grp, rumor, targetPubkey);
@@ -887,10 +913,14 @@ Object.assign(NYM.prototype, {
         const bareShell = !group.createdBy
             && group.members.filter(pk => pk !== this.pubkey).length === 0;
         if (!bareShell && !group.members.includes(senderPubkey)) return;
+        if (bareShell && typeof this._gtPendingJoins === 'function' && this._gtPendingJoins()[groupId]
+            && !(typeof this._gtPendingJoinFrom === 'function' && this._gtPendingJoinFrom(groupId, senderPubkey))) return;
         if (!this._rosterRepairTs) this._rosterRepairTs = new Map();
         const nowMs = Date.now();
         if ((this._rosterRepairTs.get(groupId) || 0) > nowMs - this.GROUP_ROSTER_REPAIR_COOLDOWN_MS) return;
         this._rosterRepairTs.set(groupId, nowMs);
+        if (!this._rosterAsked) this._rosterAsked = new Map();
+        this._rosterAsked.set(groupId, { to: senderPubkey, atMs: nowMs });
         const tags = [
             ['p', senderPubkey],
             ['g', groupId],
@@ -929,33 +959,42 @@ Object.assign(NYM.prototype, {
     _applyGroupRoster(rumor, groupId, senderPubkey) {
         const group = this.groupConversations.get(groupId);
         if (!group) return;
-        const bareShell = !group.createdBy
-            && group.members.filter(pk => pk !== this.pubkey).length === 0;
-        if (!bareShell && !this._canModerate(groupId, senderPubkey)) return;
-        const tagged = (k) => (rumor.tags || [])
-            .filter(t => Array.isArray(t) && t[0] === k && t[1]).map(t => t[1]);
-        const members = tagged('p');
-        if (!members.length) return;
-        const banned = new Set(tagged('ban'));
-        const next = [...new Set(members.filter(pk => !banned.has(pk)))];
-        if (!next.includes(this.pubkey)) return;
-        const nextSet = new Set(next);
-        group.banned = [...banned];
-        group.members = (group.members || []).filter(pk => nextSet.has(pk));
-        const rosterDropped = this._gcMerge(group, next, Math.min(Math.floor(rumor.created_at || 0), Math.floor(Date.now() / 1000)), { force: true });
-        if (bareShell) {
-            const ownerTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'owner' && t[1]);
-            if (ownerTag && !group.createdBy) group.createdBy = ownerTag[1];
+        const wasBare = this._isGroupBareShell(group);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const res = window.NymGroupTools.rosterApply({
+            group: {
+                owner: group.createdBy || null,
+                members: Array.isArray(group.members) ? group.members : [],
+                memberAt: group.memberAt || {},
+                admins: Array.isArray(group.admins) ? group.admins : [],
+                mods: Array.isArray(group.mods) ? group.mods : [],
+                banned: Array.isArray(group.banned) ? group.banned : [],
+                removedAt: group.memberRemovedAt || {}
+            },
+            self: this.pubkey,
+            sender: senderPubkey,
+            tags: rumor.tags || [],
+            claimAt: Math.min(Math.floor(rumor.created_at || 0), nowSec),
+            now: nowSec,
+            max: this._gcMax()
+        });
+        if (!res.applied) return;
+        group.members = res.members;
+        group.memberAt = res.memberAt;
+        this._gcKeepClaims(group, res.memberClaimAt);
+        group.banned = res.banned;
+        group.admins = res.admins;
+        group.mods = res.mods;
+        if (res.owner && !group.createdBy) group.createdBy = res.owner;
+        if (wasBare && group.members.includes(this.pubkey)) {
+            if (this._pendingInviteJoins) this._pendingInviteJoins.delete(groupId);
+            if (typeof this._gtDropPendingJoin === 'function') this._gtDropPendingJoin(groupId);
         }
-        const admins = tagged('admin'), mods = tagged('mod');
-        group.admins = admins.filter(pk => group.members.includes(pk));
-        group.mods = mods.filter(pk => group.members.includes(pk) && !group.admins.includes(pk));
         this.groupConversations.set(groupId, group);
         this._saveGroupConversations();
         this._debouncedNostrSettingsSave();
         this.updateGroupConversationUI(groupId);
         if (this.inPMMode && this.currentGroup === groupId) this.openGroup(groupId);
-        this._gcHandleDropped(groupId, rosterDropped);
     },
 
     _joinAnswerVerdict(group, reqEpoch) {
@@ -1090,13 +1129,14 @@ Object.assign(NYM.prototype, {
                                 channels: new Set()
                             });
                         }
-                        if (profile.picture && this.userAvatars && !this.userAvatars.has(pk)) {
-                            this.userAvatars.set(pk, profile.picture);
+                        const picture = window.NymGroupTools.guardPicture(profile.picture);
+                        if (picture && this.userAvatars && !this.userAvatars.has(pk)) {
+                            this.userAvatars.set(pk, picture);
                         }
                     }
                 }
                 if (!this.groupConversations.has(groupId)) {
-                    this.addGroupConversation(groupId, group.name, group.members || [], group.lastMessageTime || Date.now(), { createdBy: group.createdBy, memberAtMap: (group.memberAt && typeof group.memberAt === 'object') ? group.memberAt : {} });
+                    this.addGroupConversation(groupId, window.NymGroupTools.guardName(group.name) || '', group.members || [], group.lastMessageTime || Date.now(), { createdBy: group.createdBy, memberAtMap: (group.memberAt && typeof group.memberAt === 'object') ? group.memberAt : {} });
                     // Restore role data, which addGroupConversation doesn't merge.
                     const g = this.groupConversations.get(groupId);
                     if (g) {
@@ -1124,9 +1164,11 @@ Object.assign(NYM.prototype, {
                         if (group.historyReceived === true) g.historyReceived = true;
                         g.modLog = Array.isArray(group.modLog) ? [...group.modLog] : [];
                         if (group.memberRemovedAt && typeof group.memberRemovedAt === 'object') g.memberRemovedAt = { ...group.memberRemovedAt };
+                        this._gcAdoptClaims(g, group.memberClaimAt);
                         if (group.joinedVia) g.joinedVia = group.joinedVia;
                         if (typeof this._gtRestoreGroup === 'function') this._gtRestoreGroup(g, group);
                         if (typeof this._gnAdopt === 'function') this._gnAdopt(g, group);
+                        this._gcGuardFields(g);
                     }
                 }
             }
@@ -1240,6 +1282,7 @@ Object.assign(NYM.prototype, {
             metaAdmins: typeof this._groupMetaAdminList === 'function' ? this._groupMetaAdminList(group) : [],
             modLog: Array.isArray(group.modLog) ? group.modLog.slice(-50) : [],
             memberAt: this._gcMemberAtSnapshot(group),
+            memberClaimAt: this._gcClaimSnapshot(group),
             memberRemovedAt: this._gcRemovedSnapshot(group),
             ...(group.invited && Object.keys(group.invited).length ? { invited: { ...group.invited } } : {})
         };
@@ -1252,12 +1295,14 @@ Object.assign(NYM.prototype, {
         const groupId = groupTag[1];
         const groupConvKey = this.getGroupConversationKey(groupId);
 
+        const GT = window.NymGroupTools;
         const gateTypeTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'type' && t[1]);
         if (!isOwn && !this._groupSenderAdmitted(groupId, senderPubkey, gateTypeTag ? gateTypeTag[1] : null)) return;
         const unbansSelf = !!gateTypeTag && gateTypeTag[1] === 'group-unban' && !!this.leftGroups && this.leftGroups.has(groupId)
             && (rumor.tags || []).some(t => Array.isArray(t) && t[0] === 'unban' && t[1] === this.pubkey);
+        const pendingFromSender = !isOwn && typeof this._gtPendingJoinFrom === 'function' && this._gtPendingJoinFrom(groupId, senderPubkey);
         if (!isOwn && this.blockedUsers.has(senderPubkey) && !this.groupConversations.has(groupId)
-            && !(this._pendingInviteJoins && this._pendingInviteJoins.has(groupId)) && !unbansSelf) return;
+            && !pendingFromSender && !unbansSelf) return;
         const giCtx = { unbansSelf, fromD1, isPqWrap, gap, senderVerified };
         if (typeof this._giGate === 'function'
             && !(await this._giGate(rumor, event, senderPubkey, isOwn, giCtx))) return;
@@ -1275,7 +1320,7 @@ Object.assign(NYM.prototype, {
 
         // A group the user is actively joining via invite link bypasses the acceptPMs filter.
         if (!isOwn && this.settings.acceptPMs !== 'enabled' && !this.groupConversations.has(groupId)
-            && !(this._pendingInviteJoins && this._pendingInviteJoins.has(groupId))
+            && !pendingFromSender
             && !(this._giAccepting && this._giAccepting.has(groupId))) {
             if (this.settings.acceptPMs === 'disabled') return;
             if (this.settings.acceptPMs === 'friends' && !this.isFriend(senderPubkey)) return;
@@ -1292,7 +1337,8 @@ Object.assign(NYM.prototype, {
         }
 
         const subjectTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'subject' && t[1]);
-        const groupName = subjectTag ? subjectTag[1] : 'Group';
+        const guardedName = subjectTag ? GT.guardName(subjectTag[1]) : null;
+        const groupName = guardedName || 'Group';
         const shownGroupName = () => {
             if (typeof this._groupLabel !== 'function') return groupName;
             const known = this.groupConversations.get(groupId);
@@ -1316,13 +1362,12 @@ Object.assign(NYM.prototype, {
         if (typeTag && typeTag[1] === 'group-unban') {
             if (isOwn) return;
             const unbanTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'unban' && t[1]);
-            const unbannedPubkey = unbanTag ? unbanTag[1] : null;
+            const unbannedPubkey = unbanTag ? GT.guardPk(unbanTag[1]) : null;
+            if (!unbannedPubkey) return;
             const grpUnban = this.groupConversations.get(groupId);
             if (grpUnban && unbannedPubkey) {
                 if (this._isStaleModEvent(grpUnban, rumor, unbannedPubkey)) return;
-                const isOwnerUnban = grpUnban.createdBy === senderPubkey;
-                const isModUnban = Array.isArray(grpUnban.mods) && grpUnban.mods.includes(senderPubkey);
-                if (!isOwnerUnban && !isModUnban) return;
+                if (!this._canModerate(groupId, senderPubkey)) return;
                 this._recordModEvent(grpUnban, rumor, unbannedPubkey);
                 if (Array.isArray(grpUnban.banned) && grpUnban.banned.includes(unbannedPubkey)) {
                     grpUnban.banned = grpUnban.banned.filter(pk => pk !== unbannedPubkey);
@@ -1380,7 +1425,13 @@ Object.assign(NYM.prototype, {
         }
 
         if (typeTag && typeTag[1] === 'group-roster') {
-            if (!isOwn) this._applyGroupRoster(rumor, groupId, senderPubkey);
+            if (!isOwn) {
+                const asked = this._rosterAsked && this._rosterAsked.get(groupId);
+                if (GT.rosterSolicited(asked, senderPubkey, Date.now())) {
+                    this._rosterAsked.delete(groupId);
+                    this._applyGroupRoster(rumor, groupId, senderPubkey);
+                }
+            }
             return;
         }
 
@@ -1433,31 +1484,27 @@ Object.assign(NYM.prototype, {
         // The group-invite rumor author is always the group creator.
         if (typeTag && typeTag[1] === 'group-invite') {
             // Pre-create with createdBy before _addGroupMessage, or addGroupConversation sets it to null.
-            const inviteMembers = (rumor.tags || [])
-                .filter(t => Array.isArray(t) && t[0] === 'p' && t[1])
-                .map(t => t[1]);
-            const inviteMods = (rumor.tags || [])
-                .filter(t => Array.isArray(t) && t[0] === 'mod' && t[1])
-                .map(t => t[1]);
-            const inviteAdmins = (rumor.tags || [])
-                .filter(t => Array.isArray(t) && t[0] === 'admin' && t[1])
-                .map(t => t[1]);
-            const inviteGOwner = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'gowner' && t[1])?.[1] || null;
+            const inviteMembers = GT.pkTags(rumor.tags, 'p');
+            const inviteMods = GT.pkTags(rumor.tags, 'mod');
+            const inviteAdmins = GT.pkTags(rumor.tags, 'admin');
+            const inviteGOwner = GT.guardPk((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'gowner' && t[1])?.[1]);
             const inviteGNonce = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'gnonce' && t[1])?.[1] || null;
             const inviteGenesis = this._verifyGroupGenesis(groupId, inviteGOwner, inviteGNonce);
             if (inviteGenesis === false) return;
             if (inviteGenesis === true && senderPubkey !== inviteGOwner) return;
             const existingInviteGroup = this.groupConversations.get(groupId);
-            if (!existingInviteGroup && !isOwn && !(this._pendingInviteJoins && this._pendingInviteJoins.has(groupId))) {
+            if (!existingInviteGroup && !isOwn && !pendingFromSender) {
                 await this._fetchShownProfile(senderPubkey);
                 if (typeof this.isPersonHidden === 'function' && this.isPersonHidden(senderPubkey)) return;
             }
             if (existingInviteGroup) {
                 if (existingInviteGroup.genesisOwner && inviteGenesis === true
                     && inviteGOwner !== existingInviteGroup.genesisOwner) return;
+                const pendingJoin = typeof this._gtPendingJoins === 'function' && !!this._gtPendingJoins()[groupId];
                 const inviteFromOwner = existingInviteGroup.createdBy
                     ? existingInviteGroup.createdBy === senderPubkey
-                    : (inviteGenesis === true || (inviteGenesis === null && this._isGroupBareShell(existingInviteGroup)));
+                    : (inviteGenesis === true || (inviteGenesis === null && this._isGroupBareShell(existingInviteGroup)
+                        && (isOwn || !pendingJoin || pendingFromSender)));
                 if (!inviteFromOwner) return;
             }
             inviteForKnownGroup = !!existingInviteGroup && !this.leftGroups.has(groupId);
@@ -1469,9 +1516,9 @@ Object.assign(NYM.prototype, {
                 try { localStorage.setItem('nym_left_group_times', JSON.stringify(Object.fromEntries(this.leftGroupTimes || new Map()))); } catch { }
                 this._debouncedNostrSettingsSave();
             }
-            const inviteAvatar = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'avatar' && t[1])?.[1] || null;
-            const inviteBanner = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'banner' && t[1])?.[1] || null;
-            const inviteDesc = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'description' && t[1])?.[1] || null;
+            const inviteAvatar = GT.guardUrl((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'avatar' && t[1])?.[1]) || null;
+            const inviteBanner = GT.guardUrl((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'banner' && t[1])?.[1]) || null;
+            const inviteDesc = GT.guardDescription((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'description' && t[1])?.[1]) || null;
             const inviteAllowInvTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'allow_invites');
             const inviteAllowInvites = inviteAllowInvTag ? inviteAllowInvTag[1] !== '0' : undefined;
             const inviteEnabledTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'invite_enabled');
@@ -1487,7 +1534,7 @@ Object.assign(NYM.prototype, {
                     groupName,
                     inviteMembers,
                     (rumor.created_at || Math.floor(Date.now() / 1000)) * 1000,
-                    { memberAt: Math.min(Math.floor(rumor.created_at || 0), Math.floor(Date.now() / 1000)), createdBy: senderPubkey, mods: inviteMods, admins: inviteAdmins,
+                    { memberAt: Math.min(Math.floor(rumor.created_at || 0), Math.floor(Date.now() / 1000)), createdBy: senderPubkey, sender: senderPubkey, mods: [], admins: [],
                       genesisOwner: inviteGenesis === true ? inviteGOwner : null,
                       genesisNonce: inviteGenesis === true ? inviteGNonce : null,
                       avatar: inviteAvatar, banner: inviteBanner, description: inviteDesc, allowMemberInvites: inviteAllowInvites, inviteEnabled, inviteEpoch, shareHistory: inviteShareHistory }
@@ -1498,11 +1545,16 @@ Object.assign(NYM.prototype, {
                 grp.createdBy = senderPubkey;
             }
             if (grp && !existingInviteGroup && !grp.joinedVia) grp.joinedVia = senderPubkey;
-            if (grp && inviteMods.length > 0 && (!Array.isArray(grp.mods) || grp.mods.length === 0)) {
-                grp.mods = [...inviteMods];
+            if (grp && existingInviteGroup) {
+                const inviteBanned = new Set(Array.isArray(grp.banned) ? grp.banned : []);
+                this._gcMerge(grp, inviteMembers.filter(pk => !inviteBanned.has(pk)), Math.min(Math.floor(rumor.created_at || 0), Math.floor(Date.now() / 1000)));
             }
-            if (grp && inviteAdmins.length > 0 && (!Array.isArray(grp.admins) || grp.admins.length === 0)) {
-                grp.admins = [...inviteAdmins];
+            const inviteRoles = grp ? GT.guardRoles(grp.createdBy, grp.members, inviteAdmins, inviteMods) : null;
+            if (grp && inviteRoles.mods.length > 0 && (!Array.isArray(grp.mods) || grp.mods.length === 0)) {
+                grp.mods = inviteRoles.mods;
+            }
+            if (grp && inviteRoles.admins.length > 0 && (!Array.isArray(grp.admins) || grp.admins.length === 0)) {
+                grp.admins = inviteRoles.admins;
             }
             const inviteMetaFresh = !existingInviteGroup || !((existingInviteGroup.metaUpdatedAt || 0) > Math.floor(rumor.created_at || 0));
             if (grp && inviteMetaFresh && inviteAvatar && !grp.avatar) grp.avatar = inviteAvatar;
@@ -1556,7 +1608,7 @@ Object.assign(NYM.prototype, {
         }
 
         if (typeTag && typeTag[1] === 'group-add-member') {
-            if (!isOwn && !this.groupConversations.has(groupId) && !(this._pendingInviteJoins && this._pendingInviteJoins.has(groupId))) {
+            if (!isOwn && !this.groupConversations.has(groupId) && !pendingFromSender) {
                 await this._fetchShownProfile(senderPubkey);
                 if (typeof this.isPersonHidden === 'function' && this.isPersonHidden(senderPubkey)) return;
             }
@@ -1566,26 +1618,20 @@ Object.assign(NYM.prototype, {
                 this._saveLeftGroups();
                 try { localStorage.setItem('nym_left_group_times', JSON.stringify(Object.fromEntries(this.leftGroupTimes || new Map()))); } catch { }
             }
-            const memberPubkeys = (rumor.tags || [])
-                .filter(t => Array.isArray(t) && t[0] === 'p' && t[1])
-                .map(t => t[1]);
+            const memberPubkeys = GT.pkTags(rumor.tags, 'p');
             const ownerTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'owner' && t[1]);
-            const addMods = (rumor.tags || [])
-                .filter(t => Array.isArray(t) && t[0] === 'mod' && t[1])
-                .map(t => t[1]);
-            const addAdmins = (rumor.tags || [])
-                .filter(t => Array.isArray(t) && t[0] === 'admin' && t[1])
-                .map(t => t[1]);
-            const claimedOwner = ownerTag ? ownerTag[1] : null;
-            const addAvatar = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'avatar' && t[1])?.[1] || null;
-            const addBanner = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'banner' && t[1])?.[1] || null;
-            const addDesc = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'description' && t[1])?.[1] || null;
+            const addMods = GT.pkTags(rumor.tags, 'mod');
+            const addAdmins = GT.pkTags(rumor.tags, 'admin');
+            const claimedOwner = ownerTag ? GT.guardPk(ownerTag[1]) : null;
+            const addAvatar = GT.guardUrl((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'avatar' && t[1])?.[1]) || null;
+            const addBanner = GT.guardUrl((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'banner' && t[1])?.[1]) || null;
+            const addDesc = GT.guardDescription((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'description' && t[1])?.[1]) || null;
             const addAllowInvTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'allow_invites');
             const addInviteEnabledTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'invite_enabled');
             const addInviteEpochTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'invite_epoch');
             const addShareHistTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'share_history');
             const existingGroup = this.groupConversations.get(groupId);
-            const addGOwner = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'gowner' && t[1])?.[1] || null;
+            const addGOwner = GT.guardPk((rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'gowner' && t[1])?.[1]);
             const addGNonce = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'gnonce' && t[1])?.[1] || null;
             const addGenesis = this._verifyGroupGenesis(groupId, addGOwner, addGNonce);
             if (addGenesis === false) return;
@@ -1594,17 +1640,23 @@ Object.assign(NYM.prototype, {
             const senderIsClaimedOwner = !!claimedOwner && claimedOwner === senderPubkey
                 && (addGenesis !== true || claimedOwner === addGOwner);
             // Refuse to bootstrap a new group entry from a non-owner, unless joining via an accepted invite link.
-            const joiningViaInvite = !!(this._pendingInviteJoins && this._pendingInviteJoins.has(groupId));
+            const joiningViaInvite = !!pendingFromSender;
             if (!existingGroup && !senderIsClaimedOwner && !joiningViaInvite) return;
-            if (existingGroup && existingGroup.createdBy) {
-                const isOwnerSender = existingGroup.createdBy === senderPubkey;
+            const pendingShell = !!existingGroup && this._isGroupBareShell(existingGroup)
+                && typeof this._gtPendingJoins === 'function' && !!this._gtPendingJoins()[groupId];
+            if (pendingShell && !isOwn && !joiningViaInvite && addGenesis !== true) return;
+            const placeholder = !!existingGroup && this._isGroupBareShell(existingGroup);
+            if (existingGroup && !placeholder) {
+                const isOwnerSender = !!existingGroup.createdBy && existingGroup.createdBy === senderPubkey;
                 const isModSender = this._canModerate(groupId, senderPubkey);
                 const isMemberSender = Array.isArray(existingGroup.members) && existingGroup.members.includes(senderPubkey);
                 const memberInvitesAllowed = existingGroup.allowMemberInvites !== false;
                 if (!isOwnerSender && !isModSender && !(isMemberSender && memberInvitesAllowed)) return;
             }
             const trustBootstrap = existingGroup
-                ? (existingGroup.createdBy ? existingGroup.createdBy === senderPubkey : senderIsClaimedOwner)
+                ? (existingGroup.createdBy ? existingGroup.createdBy === senderPubkey
+                    : (placeholder && (senderIsClaimedOwner || (pendingShell && joiningViaInvite && !!claimedOwner
+                        && (addGenesis !== true || claimedOwner === addGOwner)))))
                 : (senderIsClaimedOwner || joiningViaInvite);
             const bannedSet = existingGroup && Array.isArray(existingGroup.banned)
                 ? new Set(existingGroup.banned) : new Set();
@@ -1630,8 +1682,9 @@ Object.assign(NYM.prototype, {
                     memberAt: addAt,
                     memberAtMap: existingGroup ? undefined : { [this.pubkey]: addAt },
                     createdBy: trustBootstrap ? claimedOwner : undefined,
-                    mods: trustBootstrap ? addMods : [],
-                    admins: trustBootstrap ? addAdmins : [],
+                    sender: senderPubkey,
+                    mods: [],
+                    admins: [],
                     genesisOwner: addGenesis === true ? addGOwner : undefined,
                     genesisNonce: addGenesis === true ? addGNonce : undefined,
                     avatar: addMetaTrusted ? addAvatar : undefined,
@@ -1641,7 +1694,7 @@ Object.assign(NYM.prototype, {
                     inviteEnabled: addMetaTrusted && addInviteEnabledTag ? addInviteEnabledTag[1] === '1' : undefined,
                     inviteEpoch: addMetaTrusted && addInviteEpochTag ? (parseInt(addInviteEpochTag[1], 10) || 0) : undefined,
                     shareHistory: addMetaTrusted && addShareHistTag ? addShareHistTag[1] === '1' : undefined,
-                    nameAuthoritative: addMetaFresh && (trustBootstrap
+                    nameAuthoritative: !!guardedName && addMetaFresh && (trustBootstrap
                         || (!!existingGroup && existingGroup.createdBy === senderPubkey))
                 }
             );
@@ -1656,13 +1709,14 @@ Object.assign(NYM.prototype, {
             if (trustBootstrap && grpAdd && !existingGroup && typeof this._gtApplyMetaTags === 'function') {
                 this._gtApplyMetaTags(grpAdd, rumor, Math.floor(rumor.created_at || 0));
             }
-            if (trustBootstrap && grpAdd && addMods.length > 0 && (!Array.isArray(grpAdd.mods) || grpAdd.mods.length === 0)) {
-                grpAdd.mods = [...addMods];
+            const addRoles = trustBootstrap && grpAdd ? GT.guardRoles(grpAdd.createdBy, grpAdd.members, addAdmins, addMods) : null;
+            if (addRoles && addRoles.mods.length > 0 && (!Array.isArray(grpAdd.mods) || grpAdd.mods.length === 0)) {
+                grpAdd.mods = addRoles.mods;
             }
-            if (trustBootstrap && grpAdd && addAdmins.length > 0 && (!Array.isArray(grpAdd.admins) || grpAdd.admins.length === 0)) {
-                grpAdd.admins = [...addAdmins];
+            if (addRoles && addRoles.admins.length > 0 && (!Array.isArray(grpAdd.admins) || grpAdd.admins.length === 0)) {
+                grpAdd.admins = addRoles.admins;
             }
-            if (joiningViaInvite) this._pendingInviteJoins.delete(groupId);
+            if (joiningViaInvite && this._pendingInviteJoins) this._pendingInviteJoins.delete(groupId);
             if (typeof this._gtDropPendingJoin === 'function') this._gtDropPendingJoin(groupId);
             this._saveGroupConversations();
             this._debouncedNostrSettingsSave();
@@ -1696,7 +1750,8 @@ Object.assign(NYM.prototype, {
         if (typeTag && typeTag[1] === 'group-remove-member') {
             const kickTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'kick' && t[1]);
             if (!kickTag) return;
-            const removedPubkey = kickTag[1];
+            const removedPubkey = GT.guardPk(kickTag[1]);
+            if (!removedPubkey) return;
             const banTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'ban' && t[1] === '1');
             const grpForCheck = this.groupConversations.get(groupId);
             if (grpForCheck) {
@@ -1754,10 +1809,7 @@ Object.assign(NYM.prototype, {
                     this._gcNoteRemoved(grp, removedPubkey, rumor.created_at);
                     if (Array.isArray(grp.mods)) grp.mods = grp.mods.filter(pk => pk !== removedPubkey);
                     if (Array.isArray(grp.admins)) grp.admins = grp.admins.filter(pk => pk !== removedPubkey);
-                    if (banTag) {
-                        if (!Array.isArray(grp.banned)) grp.banned = [];
-                        if (!grp.banned.includes(removedPubkey)) grp.banned.push(removedPubkey);
-                    }
+                    if (banTag) grp.banned = GT.appendBan(grp.banned, removedPubkey);
                     this._appendModLog(grp, { type: 'kick', actor: senderPubkey, target: removedPubkey });
                     this.groupConversations.set(groupId, grp);
                     this._saveGroupConversations();
@@ -1788,7 +1840,8 @@ Object.assign(NYM.prototype, {
         if (typeTag && typeTag[1] === 'group-transfer-owner') {
             const ownerTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'owner' && t[1]);
             if (!ownerTag) return;
-            const newOwner = ownerTag[1];
+            const newOwner = GT.guardPk(ownerTag[1]);
+            if (!newOwner) return;
             const grp = this.groupConversations.get(groupId);
             if (!grp) return;
             if (grp.createdBy !== senderPubkey) return;
@@ -1836,6 +1889,7 @@ Object.assign(NYM.prototype, {
             if (!grp) return;
             if (!this._canModerate(groupId, senderPubkey)) return;
             const targetPkTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'target_pubkey' && t[1]);
+            if (targetPkTag && !GT.guardPk(targetPkTag[1])) return;
             const targetMsg = this._findGroupMessage(groupId, targetMessageId, targetPkTag ? targetPkTag[1] : null);
             if (!targetMsg || !targetMsg.pubkey) return;
             const targetAuthor = targetMsg.pubkey;
@@ -1857,10 +1911,9 @@ Object.assign(NYM.prototype, {
         const grpForRoster = this.groupConversations.get(groupId);
         const rosterBanned = (grpForRoster && Array.isArray(grpForRoster.banned))
             ? new Set(grpForRoster.banned) : null;
-        const memberPubkeys = (rumor.tags || [])
-            .filter(t => Array.isArray(t) && t[0] === 'p' && t[1])
-            .map(t => t[1])
-            .filter(pk => !rosterBanned || !rosterBanned.has(pk));
+        const memberPubkeys = msgType === 'group-invite'
+            ? GT.pkTags(rumor.tags, 'p').filter(pk => !rosterBanned || !rosterBanned.has(pk))
+            : [];
 
         if (!this.pmMessages.has(groupConvKey)) this.pmMessages.set(groupConvKey, []);
         let list = this.pmMessages.get(groupConvKey);
@@ -1983,16 +2036,13 @@ Object.assign(NYM.prototype, {
         if (isOwn) this._applyEarlyReceipt(msg, groupConvKey);
         const groupHidden = !isOwn && ((typeof this.isContentHidden === 'function' && this.isContentHidden(msg)) || !!msg.slowHeld);
 
-        const rosterFromSender = isOwn || !grpForRoster
-            || (!grpForRoster.createdBy && grpForRoster.members.filter(pk => pk !== this.pubkey).length === 0)
-            || grpForRoster.members.includes(senderPubkey);
         const touchesGroup = !blockedMember && !(groupHidden && !grpForRoster);
         const staleBootstrap = (msgType === 'group-invite' || msgType === 'group-add-member')
             && !!grpForRoster && (grpForRoster.metaUpdatedAt || 0) > Math.floor(rumor.created_at || 0);
         if (touchesGroup) {
-            this.addGroupConversation(groupId, groupName, rosterFromSender ? memberPubkeys : [], groupHidden ? 0 : tsSec * 1000, {
+            this.addGroupConversation(groupId, groupName, memberPubkeys, groupHidden ? 0 : tsSec * 1000, {
                 memberAt: tsSec,
-                nameAuthoritative: !staleBootstrap && !!grpForRoster && grpForRoster.createdBy === senderPubkey,
+                nameAuthoritative: !!guardedName && !staleBootstrap && !!grpForRoster && grpForRoster.createdBy === senderPubkey,
                 nameBy: senderPubkey
             });
         }
@@ -2195,8 +2245,6 @@ Object.assign(NYM.prototype, {
             this.displaySystemMessage(this.uiText(`This group is full ({MAX_GROUP_MEMBERS} members max).`, { MAX_GROUP_MEMBERS: this.MAX_GROUP_MEMBERS }));
             return false;
         }
-        if (!this._gcLocalAdds) this._gcLocalAdds = new Set();
-        this._gcLocalAdds.add(groupId + ':' + newMemberPubkey);
         this.groupConversations.set(groupId, group);
         if (typeof this._gnMark === 'function') this._gnMark(groupId, [newMemberPubkey], addAt);
 
@@ -3532,18 +3580,25 @@ Object.assign(NYM.prototype, {
         const inviteEpochTag = tag('invite_epoch');
         const shareHistTag = tag('share_history');
         const metaBefore = this._groupMetaSnapshot(grp);
+        const T = window.NymGroupTools;
+        const guarded = {
+            name: subjectTag ? T.guardName(subjectTag[1]) : null,
+            avatar: avatarTag ? T.guardUrl(avatarTag[1]) : null,
+            banner: bannerTag ? T.guardUrl(bannerTag[1]) : null,
+            description: descTag ? T.guardDescription(descTag[1]) : null
+        };
         let changed = false;
-        if (subjectTag && subjectTag[1] && subjectTag[1] !== grp.name) { grp.name = subjectTag[1]; changed = true; }
-        if (bannerTag) {
-            const newBanner = bannerTag[1] || null;
+        if (guarded.name && guarded.name !== grp.name) { grp.name = guarded.name; changed = true; }
+        if (guarded.banner !== null) {
+            const newBanner = guarded.banner || null;
             if (newBanner !== (grp.banner || null)) { grp.banner = newBanner; changed = true; }
         }
-        if (avatarTag) {
-            const newAvatar = avatarTag[1] || null;
+        if (guarded.avatar !== null) {
+            const newAvatar = guarded.avatar || null;
             if (newAvatar !== (grp.avatar || null)) { grp.avatar = newAvatar; changed = true; }
         }
-        if (descTag) {
-            const newDesc = descTag[1] || null;
+        if (guarded.description !== null) {
+            const newDesc = guarded.description || null;
             if (newDesc !== (grp.description || null)) { grp.description = newDesc; changed = true; }
         }
         if (allowInvTag) {
@@ -3564,8 +3619,9 @@ Object.assign(NYM.prototype, {
         }
         if (typeof this._gtApplyMetaTags === 'function' && this._gtApplyMetaTags(grp, rumor, metaTs)) changed = true;
         let confirmed = false;
-        for (const [f, t] of [['name', subjectTag], ['avatar', avatarTag], ['banner', bannerTag], ['description', descTag]]) {
-            if (deliberate === true && t && t[1] && metaBefore[f] && t[1] === metaBefore[f] && this._confirmGroupMetaBy(grp, f, senderPubkey)) confirmed = true;
+        for (const f of ['name', 'avatar', 'banner', 'description']) {
+            const v = guarded[f];
+            if (deliberate === true && v && metaBefore[f] && v === metaBefore[f] && this._confirmGroupMetaBy(grp, f, senderPubkey)) confirmed = true;
         }
         if (confirmed && !changed) {
             this.groupConversations.set(groupId, grp);
@@ -3586,12 +3642,12 @@ Object.assign(NYM.prototype, {
 
     // Single-line: strip control chars, collapse whitespace, cap at 2x nickname length.
     sanitizeGroupName(name) {
-        return (name || '').replace(/[\x00-\x1F\x7F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+        return window.NymGroupTools.guardName(String(name || '')) || '';
     },
 
     // Multi-line: keep newlines, strip other control chars, cap at user-bio length.
     sanitizeGroupDescription(description) {
-        return (description || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 150);
+        return window.NymGroupTools.guardDescription(String(description || '')) || '';
     },
 
     async setGroupName(groupId, name) {
@@ -3879,7 +3935,7 @@ Object.assign(NYM.prototype, {
             const map = opts.memberAtMap && typeof opts.memberAtMap === 'object' ? opts.memberAtMap : null;
             const shell = { members: [], memberAt: {}, banned: Array.isArray(opts.banned) ? opts.banned : [] };
             for (const pk of allMembers) shell.memberAt[pk] = map ? this._gcSec(map[pk]) : baseAt;
-            const newDropped = this._gcCapApply(shell, allMembers);
+            this._gcCapApply(shell, allMembers, { owner: opts.createdBy, sender: opts.sender });
             allMembers = shell.members;
             this.groupConversations.set(groupId, {
                 name,
@@ -3927,16 +3983,16 @@ Object.assign(NYM.prototype, {
                 }
             }
             this.updateViewMoreButton('pmList');
-            this._gcHandleDropped(groupId, newDropped);
-            return newDropped;
+            return [];
         } else {
             const capped = {
                 members: Array.isArray(existing.members) ? existing.members.slice() : [],
                 memberAt: { ...(existing.memberAt || {}) },
+                memberClaimAt: { ...(existing.memberClaimAt || {}) },
                 memberRemovedAt: existing.memberRemovedAt || {},
                 banned: Array.isArray(existing.banned) ? existing.banned : []
             };
-            const mergeDropped = this._gcMerge(capped, allMembers, baseAt);
+            this._gcMerge(capped, allMembers, baseAt);
             const next = {
                 ...existing,
                 name: opts.nameAuthoritative === false
@@ -3944,6 +4000,7 @@ Object.assign(NYM.prototype, {
                     : (name || existing.name),
                 members: capped.members,
                 memberAt: capped.memberAt,
+                memberClaimAt: capped.memberClaimAt,
                 lastMessageTime: Math.max(existing.lastMessageTime || 0, timestamp),
                 admins: Array.isArray(existing.admins) ? existing.admins : [],
                 mods: Array.isArray(existing.mods) ? existing.mods : [],
@@ -3961,15 +4018,9 @@ Object.assign(NYM.prototype, {
             if (opts.inviteEnabled !== undefined) next.inviteEnabled = opts.inviteEnabled;
             if (opts.inviteEpoch !== undefined) next.inviteEpoch = opts.inviteEpoch;
             if (opts.shareHistory !== undefined) next.shareHistory = opts.shareHistory;
-            if (mergeDropped.length) {
-                const keep = new Set(next.members);
-                next.mods = next.mods.filter(pk => keep.has(pk));
-                next.admins = next.admins.filter(pk => keep.has(pk));
-            }
             this.groupConversations.set(groupId, next);
             this.updateGroupConversationUI(groupId);
-            this._gcHandleDropped(groupId, mergeDropped);
-            return mergeDropped;
+            return [];
         }
     },
 
@@ -4168,8 +4219,8 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _computeWaterfallReaders(messages, readersStore, idOf, tsOf) {
-        const latestReadByReader = new Map(); // pubkey -> messageId
+    _computeWaterfallReaders(messages, readersStore, idOf, tsOf, scopeOf) {
+        const latestReadByReader = new Map();
         const ownMessages = (messages || [])
             .filter(m => m.isOwn && idOf(m) && readersStore.has(idOf(m)))
             .sort((a, b) => tsOf(b) - tsOf(a)); // newest first
@@ -4177,14 +4228,16 @@ Object.assign(NYM.prototype, {
         for (const msg of ownMessages) {
             const readers = readersStore.get(idOf(msg));
             if (!readers) continue;
+            const scope = scopeOf ? scopeOf(msg) : '';
             for (const [pk] of readers) {
                 if (this._readerHidden(pk, readers.get(pk))) continue;
-                if (!latestReadByReader.has(pk)) latestReadByReader.set(pk, idOf(msg));
+                const slot = scope ? `${pk}|${scope}` : pk;
+                if (!latestReadByReader.has(slot)) latestReadByReader.set(slot, [pk, idOf(msg)]);
             }
         }
 
         const displayReaders = new Map(); // messageId -> Map(pk -> nym)
-        for (const [pk, msgId] of latestReadByReader) {
+        for (const [pk, msgId] of latestReadByReader.values()) {
             if (!displayReaders.has(msgId)) displayReaders.set(msgId, new Map());
             const readers = readersStore.get(msgId);
             const name = this.resolveDisplayNym(pk, (readers && readers.get(pk)) || '');
@@ -4309,7 +4362,7 @@ Object.assign(NYM.prototype, {
         }
 
         const displayReaders = this._computeWaterfallReaders(
-            messages, this.channelMessageReaders, m => m.id, m => (m.created_at || 0));
+            messages, this.channelMessageReaders, m => m.id, m => (m.created_at || 0), this._channelReaderScope(messages));
 
         for (const msg of messages) {
             if (!msg.isOwn || !msg.id || !this.channelMessageReaders.has(msg.id)) continue;
@@ -4322,6 +4375,17 @@ Object.assign(NYM.prototype, {
                 }
             }
         }
+    },
+
+    _channelReaderScope(messages) {
+        if (typeof this.threadsEnabled !== 'function' || !this.threadsEnabled()) return null;
+        const held = new Map();
+        return (m) => {
+            const root = m.threadRoot;
+            if (!root || root === m.id) return '';
+            if (!held.has(root)) held.set(root, (messages || []).some(x => x && x.id === root));
+            return held.get(root) ? root : '';
+        };
     },
 
     _updateSingleChannelReaders(messageId) {
@@ -4355,7 +4419,7 @@ Object.assign(NYM.prototype, {
         const messages = storageKey ? this.messages.get(storageKey) : null;
         if (!messages) return this.channelMessageReaders.get(messageId) || null;
         const displayReaders = this._computeWaterfallReaders(
-            messages, this.channelMessageReaders, m => m.id, m => (m.created_at || 0));
+            messages, this.channelMessageReaders, m => m.id, m => (m.created_at || 0), this._channelReaderScope(messages));
         return displayReaders.get(messageId) || null;
     },
 
