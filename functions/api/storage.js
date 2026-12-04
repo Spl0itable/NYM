@@ -1216,7 +1216,7 @@ function archivedBridgeRow(row) {
 async function spamAwareActivityRows(db, innerWhere, binds, limit, flagged) {
   var lim = limit ? (" LIMIT " + limit) : "";
   var cut = activityFlaggedClause(flagged);
-  var where = innerWhere + cut.sql;
+  var where = innerWhere + cut.sql + " AND json NOT LIKE '%\"content\":\"[react:%]\"%'";
   var allBinds = binds.concat(cut.binds);
   var spamSql = "SELECT channel, age, COUNT(*) AS c, MAX(mx) AS mx FROM (" +
     "SELECT channel, CAST((? - created_at) / 3600 AS INTEGER) AS age, created_at AS mx, " +

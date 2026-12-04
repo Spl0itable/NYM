@@ -81,6 +81,9 @@ class Message {
     this.pqCoverage,
     this.bitchatMessageId,
     this.nymMessageId,
+    this.meshAlias,
+    this.rumorId,
+    this.bitchatMid,
     this.threadRoot,
     this.replyTo,
     this.anchorAt,
@@ -171,6 +174,12 @@ class Message {
   ({int pq, int total})? pqCoverage;
   String? bitchatMessageId;
   String? nymMessageId;
+
+  String? meshAlias;
+
+  String? rumorId;
+
+  String? bitchatMid;
 
   /// Thread root, via NIP-10 `e` root tag for channels or `nymthread` for PMs/groups; null at top level.
   String? threadRoot;
@@ -286,6 +295,9 @@ class Message {
         if (pqCoverage != null) 'pqCoverTotal': pqCoverage!.total,
         'bitchatMessageId': bitchatMessageId,
         'nymMessageId': nymMessageId,
+        if (meshAlias != null) 'meshAlias': meshAlias,
+        if (rumorId != null) 'rumorId': rumorId,
+        if (bitchatMid != null) 'bitchatMid': bitchatMid,
         'threadRoot': threadRoot,
         if (replyTo != null) 'replyTo': replyTo,
         if (anchorAt != null) '_anchorAt': anchorAt,
@@ -385,6 +397,9 @@ class Message {
           : null,
       bitchatMessageId: j['bitchatMessageId'] as String?,
       nymMessageId: j['nymMessageId'] as String?,
+      meshAlias: j['meshAlias'] is String ? j['meshAlias'] as String : null,
+      rumorId: j['rumorId'] is String ? j['rumorId'] as String : null,
+      bitchatMid: j['bitchatMid'] is String ? j['bitchatMid'] as String : null,
       threadRoot: j['threadRoot'] as String?,
       replyTo: j['replyTo'] as String?,
       anchorAt: (j['_anchorAt'] as num?)?.toInt(),

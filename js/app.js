@@ -4533,6 +4533,7 @@ async function clearLocalStorageCache() {
         if (nym.messages && typeof nym.messages.clear === 'function') nym.messages.clear();
         if (nym.pmMessages && typeof nym.pmMessages.clear === 'function') nym.pmMessages.clear();
         if (nym.reactions && typeof nym.reactions.clear === 'function') nym.reactions.clear();
+        if (nym._bitchatRx && typeof nym._bitchatRx.clear === 'function') nym._bitchatRx.clear();
         if (nym.userBios && typeof nym.userBios.clear === 'function') nym.userBios.clear();
         if (nym.channelDOMCache && typeof nym.channelDOMCache.clear === 'function') nym.channelDOMCache.clear();
         if (nym.processedPMEventIds && typeof nym.processedPMEventIds.clear === 'function') nym.processedPMEventIds.clear();
@@ -4796,7 +4797,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1123;
+const NYMCHAT_BUILD = 1126;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);

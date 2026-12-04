@@ -145,6 +145,10 @@ class StorageKeys {
   static const lightningAddress = 'nym_lightning_address';
   static String lightningAddressFor(String pubkey) =>
       'nym_lightning_address_$pubkey';
+  static String bitchatReactSentFor(String pubkey) =>
+      'nym_bitchat_react_sent_$pubkey';
+  static String bitchatReactTxFor(String pubkey) =>
+      'nym_bitchat_react_tx_$pubkey';
   static const customNick = 'nym_custom_nick';
 
   // Channels / lists

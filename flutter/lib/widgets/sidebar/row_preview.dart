@@ -143,12 +143,14 @@ Widget rowPreviewLine(BuildContext context, String text, String kind,
     [List<List<int>> dim = const [],
     List<int>? sender,
     int? bodyAt,
-    Color? senderColor]) {
+    Color? senderColor,
+    double textSize = 15]) {
   final c = context.nym;
+  final size = textSize - 3;
   final style = TextStyle(
       color: c.textDim,
-      fontSize: NymType.sm,
-      height: kSidebarSubLine / NymType.sm);
+      fontSize: size,
+      height: math.max(kSidebarSubLine, size * 1.3) / size);
   final suffix = nymSuffixStyle(style, contrast: context.highContrast);
   final nameStyle =
       senderColor == null ? style : style.copyWith(color: senderColor);

@@ -116,6 +116,8 @@ class MeshReactionEvent {
     required this.isRemove,
     required this.reactorNick,
     required this.isDirect,
+    this.toggle = false,
+    this.packetId = '',
   });
 
   final String senderPeerID;
@@ -127,6 +129,8 @@ class MeshReactionEvent {
   final String reactorNick;
 
   final bool isDirect;
+  final bool toggle;
+  final String packetId;
 }
 
 class MeshReceipt {

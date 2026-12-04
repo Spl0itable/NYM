@@ -2803,7 +2803,7 @@ class _GroupListItem extends ConsumerWidget {
                     if (preview.text.isNotEmpty)
                       rowPreviewLine(context, preview.text, 'group',
                           preview.dim, preview.sender, preview.bodyAt,
-                          senderColor),
+                          senderColor, textSize),
                     ],
                     ),
                   ),

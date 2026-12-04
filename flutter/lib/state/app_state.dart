@@ -71,6 +71,7 @@ import '../models/group.dart';
 import '../models/message.dart';
 import '../models/nostr_event.dart';
 import '../models/pm_conversation.dart';
+import '../core/crypto/bitchat_react.dart';
 import '../core/crypto/pow.dart' show validatedPowBits;
 import '../features/messages/cross_content_flood.dart';
 import '../models/poll.dart';
@@ -1965,6 +1966,10 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _leftGroups.clear();
     _leftGroupTimes.clear();
     _reactors.clear();
+    _bitchatRx.clear();
+    _bitchatRxIds.clear();
+    _bitchatRxCap.clear();
+    _bitchatRxOrphans.clear();
     _dirtyReactionIds.clear();
     _droppedReactionIds.clear();
     _reactionLastAction.clear();
@@ -2011,6 +2016,10 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _leftGroups.clear();
     _leftGroupTimes.clear();
     _reactors.clear();
+    _bitchatRx.clear();
+    _bitchatRxIds.clear();
+    _bitchatRxCap.clear();
+    _bitchatRxOrphans.clear();
     _dirtyReactionIds.clear();
     _droppedReactionIds.clear();
     _reactionLastAction.clear();
@@ -2164,6 +2173,11 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   /// messageId → emoji → reactor pubkey → nym; [AppState.reactions] is derived from this.
   final Map<String, Map<String, Map<String, String>>> _reactors = {};
+
+  final Map<String, Map<String, Map<String, _BitchatRxEntry>>> _bitchatRx = {};
+  final Set<String> _bitchatRxIds = {};
+  final Map<String, int> _bitchatRxCap = {};
+  final Map<String, List<_BitchatRxPending>> _bitchatRxOrphans = {};
 
   /// `messageId:emoji:pubkey` → last action ts (sec); latest action wins on out-of-order delivery.
   final Map<String, int> _reactionLastAction = {};
@@ -2678,7 +2692,8 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
     if (hits.isNotEmpty) onDeletedIdsChanged?.call();
     var changed = hits.isNotEmpty;
-    if (_reactors.remove(id) != null) {
+    final hadBitchat = _bitchatRx.remove(id) != null;
+    if (_reactors.remove(id) != null || hadBitchat) {
       _markReactionDirty(id);
       changed = true;
     }
@@ -2745,6 +2760,10 @@ class AppStateNotifier extends StateNotifier<AppState> {
         state.isAutoMuted(e.pubkey)) {
       return;
     }
+    if (isBitchatChannelControl(e)) {
+      _ingestBitchatChannelReaction(e);
+      return;
+    }
     if (clientGates &&
         e.pubkey != state.selfPubkey &&
         !state.friends.contains(e.pubkey) &&
@@ -2776,6 +2795,9 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
     final m = EventMapper.channelMessage(e, selfPubkey: state.selfPubkey);
     if (m != null) {
+      if (meshReplayId != null && meshReplayId.isNotEmpty) {
+        m.meshAlias = meshReplayId;
+      }
       _iosBotReply(m);
       final asker = botAskerOf(e);
       if (asker.isNotEmpty) m.people = asker;
@@ -2860,6 +2882,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
 
     _insertMessageSorted(key, list, m);
+    if (_bitchatRxOrphans.isNotEmpty) _bitchatRxRetry(key, m);
     var trimmed = 0;
     // Mid-batch the list isn't sorted yet, so defer the trim to [_flushDirtySorts].
     if (_batchDepth > 0) {
@@ -3203,6 +3226,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     final last = _reactionLastAction[actionKey];
     if (last != null && last > r.ts) return;
     _reactionLastAction[actionKey] = r.ts;
+    _bitchatRxYield(canonicalId, r.emoji, r.reactor, r.ts);
     if (_reactionLastAction.length > 5000) {
       final entries = _reactionLastAction.entries.toList();
       _reactionLastAction
@@ -3257,6 +3281,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _reactionDeltaOn = on;
     if (on) {
       _dirtyReactionIds.addAll(_reactors.keys);
+      _dirtyReactionIds.addAll(_bitchatRx.keys);
     } else {
       _dirtyReactionIds.clear();
       _droppedReactionIds.clear();
@@ -3293,14 +3318,14 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   List<dynamic>? _reactionEntriesOf(String messageId) {
     final byEmoji = _reactors[messageId];
-    if (byEmoji == null) return null;
     final entries = <dynamic>[];
-    byEmoji.forEach((emoji, reactors) {
+    byEmoji?.forEach((emoji, reactors) {
       entries.add([
         emoji,
         reactors.entries.map((e) => [e.key, e.value]).toList(),
       ]);
     });
+    entries.addAll(_bitchatRxEntriesOf(messageId));
     return entries.isEmpty ? null : entries;
   }
 
@@ -3426,8 +3451,236 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _recomputeReactionTally(newId);
   }
 
+  bool isBitchatChannelControl(NostrEvent e) {
+    if (e.kind != EventKind.geoChannel) return false;
+    final key = EventMapper.channelKeyOf(e);
+    return key != null && key != '#mesh' && BitchatReact.parse(e.content) != null;
+  }
+
+  bool _bitchatRxBlocked(String pubkey) =>
+      (pubkey != state.selfPubkey && state.blockedUsers.contains(pubkey)) ||
+      state.isAutoMuted(pubkey) ||
+      !passesVerifiedFilter(pubkey,
+          selfPubkey: state.selfPubkey, friends: state.friends);
+
+  void _ingestBitchatChannelReaction(NostrEvent e) {
+    final rx = BitchatReact.parse(e.content);
+    final key = EventMapper.channelKeyOf(e);
+    if (rx == null || key == null) return;
+    if (e.tags.any((t) => t.isNotEmpty && t[0] == 'ms')) return;
+    if (_bitchatRxBlocked(e.pubkey)) return;
+    if (!BitchatReact.isStrictReactionEmoji(rx.emoji)) return;
+    _bitchatRxTake(_BitchatRxPending(
+      id: e.id,
+      pubkey: e.pubkey,
+      createdAt: e.createdAt,
+      shortId: rx.shortId,
+      emoji: rx.emoji,
+      key: key,
+      nym: getNymFromPubkey(e.tagValue('n') ?? 'nym', e.pubkey),
+    ));
+  }
+
+  void _bitchatRxFromRow(String key, Message m) {
+    final rx = BitchatReact.parse(m.content);
+    if (rx == null || m.id.isEmpty || _bitchatRxBlocked(m.pubkey)) return;
+    if (!BitchatReact.isStrictReactionEmoji(rx.emoji)) return;
+    _bitchatRxTake(_BitchatRxPending(
+      id: m.id,
+      pubkey: m.pubkey,
+      createdAt: m.createdAt,
+      shortId: rx.shortId,
+      emoji: rx.emoji,
+      key: key,
+      nym: m.author,
+      quiet: true,
+    ));
+  }
+
+  bool _bitchatRxRowKey(String key) =>
+      key.length > 1 &&
+      key.startsWith('#') &&
+      key != '#mesh' &&
+      isValidGeohash(key.substring(1));
+
+  void _bitchatRxTake(_BitchatRxPending rx) {
+    if (_bitchatRxIds.contains(rx.id)) return;
+    final capKey = '${rx.pubkey}|${rx.key}|${rx.createdAt ~/ 60}';
+    final used = _bitchatRxCap[capKey] ?? 0;
+    if (used >= 30) return;
+    _bitchatRxCap[capKey] = used + 1;
+    if (_bitchatRxCap.length > 5000) {
+      final keep = _bitchatRxCap.entries.toList().sublist(_bitchatRxCap.length - 4000);
+      _bitchatRxCap
+        ..clear()
+        ..addEntries(keep);
+    }
+    _bitchatRxIds.add(rx.id);
+    if (_bitchatRxIds.length > 20000) {
+      final keep = _bitchatRxIds.toList().sublist(_bitchatRxIds.length - 15000);
+      _bitchatRxIds
+        ..clear()
+        ..addAll(keep);
+    }
+    if (_bitchatRxApply(rx)) return;
+    final list = _bitchatRxOrphans.putIfAbsent(rx.key, () => <_BitchatRxPending>[]);
+    rx.at = DateTime.now().millisecondsSinceEpoch;
+    list.add(rx);
+    if (list.length > 200) list.removeRange(0, list.length - 200);
+  }
+
+  Message? _bitchatRxTarget(String key, String shortId) {
+    Message? best;
+    for (final m in state.messages[key] ?? const <Message>[]) {
+      if (m.id.isEmpty || !_bitchatRxHit(m, key, shortId)) continue;
+      if (best == null ||
+          m.createdAt > best.createdAt ||
+          (m.createdAt == best.createdAt && m.seq > best.seq)) {
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  bool _bitchatRxApply(_BitchatRxPending rx) {
+    final target = _bitchatRxTarget(rx.key, rx.shortId);
+    if (target == null) return false;
+    final entry = _bitchatRx
+        .putIfAbsent(target.id, () => {})
+        .putIfAbsent(rx.emoji, () => {})
+        .putIfAbsent(rx.pubkey, () => _BitchatRxEntry(rx.nym));
+    if (rx.nym.isNotEmpty) entry.nym = rx.nym;
+    if (!entry.ids.add(rx.id)) return true;
+    _droppedReactionIds.remove(target.id);
+    _recomputeReactionTally(target.id);
+    _markReactionDirty(target.id);
+    _usersKept(() => _scheduleEmitFor(rx.key));
+    if (!rx.quiet &&
+        entry.ids.length.isOdd &&
+        !state.isPersonHidden(rx.pubkey, rx.nym)) {
+      onBitchatReactionOn?.call(rx.id, rx.pubkey, target, rx.emoji, rx.createdAt, rx.key);
+    }
+    return true;
+  }
+
+  void Function(String eventId, String reactorPubkey, Message target,
+      String emoji, int createdAt, String key)? onBitchatReactionOn;
+
+  String? bitchatMirrorChannel(String messageId) {
+    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(messageId)) return null;
+    for (final entry in state.messages.entries) {
+      if (!_bitchatRxRowKey(entry.key)) continue;
+      if (entry.value.any((m) => m.id == messageId)) {
+        return entry.key.substring(1);
+      }
+    }
+    return null;
+  }
+
+  bool _bitchatRxHit(Message m, String key, String shortId) {
+    final ids = key == '#mesh'
+        ? <String?>[m.id, m.meshAlias]
+        : key.startsWith('pm-')
+            ? <String?>[m.bitchatMessageId, m.nymMessageId, m.rumorId, m.bitchatMid, m.id]
+            : <String?>[m.id];
+    for (final id in ids) {
+      if (id != null && id.isNotEmpty && BitchatReact.matches(id, shortId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _bitchatRxYield(String messageId, String emoji, String pubkey, int ts) {
+    final entry = _bitchatRx[messageId]?[emoji]?[pubkey];
+    if (entry == null || entry.ids.length.isEven) return;
+    entry.ids.add('nip25:$ts');
+  }
+
+  void takeBitchatReaction({
+    required String id,
+    required String pubkey,
+    required int createdAt,
+    required String shortId,
+    required String emoji,
+    required String key,
+    String nym = '',
+    bool quiet = false,
+  }) {
+    if (id.isEmpty || pubkey.isEmpty || key.isEmpty) return;
+    if (pubkey != state.selfPubkey && state.blockedUsers.contains(pubkey)) return;
+    if (!BitchatReact.isStrictReactionEmoji(emoji)) return;
+    _bitchatRxTake(_BitchatRxPending(
+      id: id,
+      pubkey: pubkey,
+      createdAt: createdAt,
+      shortId: shortId,
+      emoji: emoji,
+      key: key,
+      nym: nym,
+      quiet: quiet,
+    ));
+  }
+
+  void _bitchatRxRetry(String key, Message m) {
+    final list = _bitchatRxOrphans[key];
+    if (list == null || m.id.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    list.removeWhere((rx) =>
+        now - rx.at > 15 * 60 * 1000 ||
+        (_bitchatRxHit(m, key, rx.shortId) && _bitchatRxApply(rx)));
+    if (list.isEmpty) _bitchatRxOrphans.remove(key);
+  }
+
+  Map<String, Map<String, String>>? _reactionsUnion(String messageId) {
+    final a = _reactors[messageId];
+    final b = _bitchatRx[messageId];
+    if (b == null) return a;
+    final out = <String, Map<String, String>>{};
+    a?.forEach((emoji, reactors) => out[emoji] = Map.of(reactors));
+    b.forEach((emoji, byPk) {
+      byPk.forEach((pk, entry) {
+        if (entry.ids.length.isEven) return;
+        if (pk != state.selfPubkey && state.blockedUsers.contains(pk)) return;
+        out.putIfAbsent(emoji, () => {}).putIfAbsent(
+            pk, () => entry.nym.isNotEmpty ? entry.nym : _nymForPubkey(pk));
+      });
+    });
+    return out;
+  }
+
+  List<dynamic> _bitchatRxEntriesOf(String messageId) {
+    final out = <dynamic>[];
+    _bitchatRx[messageId]?.forEach((emoji, byPk) {
+      final rows = [
+        for (final e in byPk.entries)
+          if (e.value.ids.isNotEmpty) [e.key, e.value.nym, e.value.ids.toList()],
+      ];
+      if (rows.isNotEmpty) out.add({'bitchat': emoji, 'r': rows});
+    });
+    return out;
+  }
+
+  void _bitchatRxRestore(String messageId, Map<dynamic, dynamic> saved) {
+    final emoji = saved['bitchat'];
+    final rows = saved['r'];
+    if (emoji is! String || rows is! List || !BitchatReact.isStrictReactionEmoji(emoji)) return;
+    for (final row in rows) {
+      if (row is! List || row.length < 3 || row[0] is! String || row[2] is! List) continue;
+      final entry = _bitchatRx
+          .putIfAbsent(messageId, () => {})
+          .putIfAbsent(emoji, () => {})
+          .putIfAbsent(row[0] as String, () => _BitchatRxEntry(row[1] is String ? row[1] as String : ''));
+      for (final id in row[2] as List) {
+        if (id is! String) continue;
+        entry.ids.add(id);
+        _bitchatRxIds.add(id);
+      }
+    }
+  }
+
   void _recomputeReactionTally(String messageId) {
-    final byEmoji = _reactors[messageId];
+    final byEmoji = _reactionsUnion(messageId);
     if (byEmoji == null || byEmoji.isEmpty) {
       state.reactions.remove(messageId);
       return;
@@ -3804,6 +4057,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     m.seq = _nextIngestSeq();
 
     _insertMessageSorted(key, list, m);
+    if (_bitchatRxOrphans.isNotEmpty) _bitchatRxRetry(key, m);
     _adoptBotThreadOrphans(key, list, m);
     if (!m.isOwn) _capBlockedSender(key, list, m.pubkey);
 
@@ -3988,6 +4242,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
 
     _insertMessageSorted(channelKey, list, m);
+    if (_bitchatRxOrphans.isNotEmpty) _bitchatRxRetry(channelKey, m);
     final trimmed = _capChannelHistory(list, key: channelKey);
 
     if (!m.isOwn) {
@@ -5469,7 +5724,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
         }
       }
     });
-    for (final id in _reactors.keys.toList()) {
+    for (final id in {..._reactors.keys, ..._bitchatRx.keys}) {
       _recomputeReactionTally(id);
     }
     onContentFiltersChanged?.call();
@@ -6070,7 +6325,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   /// Real reactor nyms for [messageId] / [emoji].
   List<String> reactorNyms(String messageId, String emoji) {
-    final byEmoji = _reactors[messageId];
+    final byEmoji = _reactionsUnion(messageId);
     if (byEmoji == null) return const [];
     final reactors = byEmoji[emoji];
     if (reactors == null) return const [];
@@ -6078,7 +6333,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   }
 
   Map<String, String>? reactorsFor(String messageId, String emoji) {
-    final all = _reactors[messageId]?[emoji];
+    final all = _reactionsUnion(messageId)?[emoji];
     if (all == null) return null;
     return {
       for (final e in all.entries)
@@ -6416,7 +6671,19 @@ class AppStateNotifier extends StateNotifier<AppState> {
     var lastTs = 0;
     final isChannelKey = !key.startsWith('pm-') && !key.startsWith('group-');
     final fresh = <Message>[];
+    final rxKey = isChannelKey && _bitchatRxRowKey(key);
+    final rxRows = <Message>[];
+    final pmRxKey = key.startsWith('pm-');
+    final pmRxRows = <Message>[];
     for (final m in msgs) {
+      if (rxKey && BitchatReact.parse(m.content) != null) {
+        rxRows.add(m);
+        continue;
+      }
+      if (pmRxKey && !m.isOwn && BitchatReact.parse(m.content) != null) {
+        pmRxRows.add(m);
+        continue;
+      }
       if (m.id.isNotEmpty && !_seenIds.add(m.id)) {
         if (_mergeCachedEdit(m)) healed = true;
         continue;
@@ -6440,6 +6707,22 @@ class AppStateNotifier extends StateNotifier<AppState> {
       }
     }
     if (added) list.sort(compareMessages);
+    for (final m in rxRows) {
+      _bitchatRxFromRow(key, m);
+    }
+    for (final m in pmRxRows) {
+      final rx = BitchatReact.parse(m.content);
+      if (rx == null || m.id.isEmpty) continue;
+      takeBitchatReaction(
+        id: 'dm:${m.id.toUpperCase()}',
+        pubkey: m.pubkey,
+        createdAt: m.createdAt,
+        shortId: rx.shortId,
+        emoji: rx.emoji,
+        key: key,
+        quiet: true,
+      );
+    }
     if (added && key.startsWith('pm-')) pruneForeignBotThreads(key);
     // Apply the live retention cap to hydrated channels too.
     if (isChannelKey) _capChannelHistory(list);
@@ -6582,6 +6865,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
       var dirty = _reactors.containsKey(messageId);
       final byEmoji = _reactors.putIfAbsent(messageId, () => {});
       for (final e in entries) {
+        if (e is Map) _bitchatRxRestore(messageId, e);
         if (e is! List || e.length < 2) continue;
         final emoji = e[0].toString();
         final reactors = e[1];
@@ -6618,6 +6902,12 @@ class AppStateNotifier extends StateNotifier<AppState> {
           reactors.entries.map((e) => [e.key, e.value]).toList(),
         ]);
       });
+      entries.addAll(_bitchatRxEntriesOf(messageId));
+      if (entries.isNotEmpty) out[messageId] = entries;
+    });
+    _bitchatRx.forEach((messageId, _) {
+      if (out.containsKey(messageId) || _reactors.containsKey(messageId)) return;
+      final entries = _bitchatRxEntriesOf(messageId);
       if (entries.isNotEmpty) out[messageId] = entries;
     });
     return out;
@@ -7080,6 +7370,16 @@ class AppStateNotifier extends StateNotifier<AppState> {
       list[idx].pqRoot = true;
       onPmMessageIngested?.call(e.key);
       _scheduleEmit();
+      return;
+    }
+  }
+
+  void markOwnRumorId(String nymMessageId, String rumorId) {
+    for (final list in state.messages.values) {
+      final idx =
+          list.indexWhere((m) => m.isOwn && m.nymMessageId == nymMessageId);
+      if (idx < 0) continue;
+      list[idx].rumorId = rumorId;
       return;
     }
   }
@@ -9837,3 +10137,31 @@ final liveCustomEmojiProvider =
     StateNotifierProvider<LiveCustomEmojiNotifier, CustomEmojiState>(
   (ref) => LiveCustomEmojiNotifier(ref),
 );
+
+class _BitchatRxEntry {
+  _BitchatRxEntry(this.nym);
+  final Set<String> ids = <String>{};
+  String nym;
+}
+
+class _BitchatRxPending {
+  _BitchatRxPending({
+    required this.id,
+    required this.pubkey,
+    required this.createdAt,
+    required this.shortId,
+    required this.emoji,
+    required this.key,
+    required this.nym,
+    this.quiet = false,
+  });
+  final String id;
+  final String pubkey;
+  final int createdAt;
+  final String shortId;
+  final String emoji;
+  final String key;
+  final String nym;
+  final bool quiet;
+  int at = 0;
+}

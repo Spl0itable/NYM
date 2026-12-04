@@ -8,6 +8,7 @@ import '../../core/theme/nym_metrics.dart';
 import '../../models/message.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
+import '../../state/settings_provider.dart';
 import '../i18n/i18n.dart';
 import '../polls/poll_card.dart';
 import 'dm_polls.dart';
@@ -30,6 +31,8 @@ class DmPollCard extends ConsumerWidget {
     final v = svc.viewFor(message);
     if (v == null) return const SizedBox.shrink();
     final c = context.nym;
+    final textSize =
+        ref.watch(settingsProvider.select((s) => s.textSize)).toDouble();
     final poll = svc.asPoll(message, v);
     final t = v.tally;
     final header = Row(
@@ -84,7 +87,7 @@ class DmPollCard extends ConsumerWidget {
                 v.poll.question,
                 style: TextStyle(
                   color: c.textBright,
-                  fontSize: 15,
+                  fontSize: textSize,
                   fontWeight: FontWeight.w600,
                   height: 1.4,
                 ),
@@ -97,6 +100,7 @@ class DmPollCard extends ConsumerWidget {
                 poll: poll,
                 option: poll.options[i],
                 total: t.total,
+                fontSize: textSize,
                 selected: v.mine == i,
                 avatarFor: (pk) => users[pk]?.profile?.picture,
                 onTap: v.canVote ? () => unawaited(svc.vote(v.pollId, i)) : null,

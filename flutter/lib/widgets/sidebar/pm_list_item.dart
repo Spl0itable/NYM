@@ -185,7 +185,8 @@ class PMListItem extends ConsumerWidget {
                     ),
                     if (preview.text.isNotEmpty)
                       rowPreviewLine(context, preview.text, 'pm',
-                          preview.dim, preview.sender, preview.bodyAt),
+                          preview.dim, preview.sender, preview.bodyAt, null,
+                          textSize),
                     ],
                     ),
                   ),

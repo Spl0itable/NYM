@@ -87,6 +87,7 @@
                 },
                 onPublicMessage: (m) => this._onMeshPublicMessage(m),
                 onPrivateMessage: (m) => this._onMeshPrivateMessage(m),
+                onReaction: (r) => this._onMeshLegacyReaction(r),
                 onRouteLink: (l) => this._onMeshRouteLink(l),
                 onNymShare: (m) => { if (typeof this._nearbyReceive === 'function') this._nearbyReceive(m); },
                 acksPrivateMessage: (m) => this._meshAcksPrivate(m),
@@ -277,18 +278,32 @@
         },
 
         // inbound 
-        _onMeshPublicMessage(m) {
+        async _onMeshPublicMessage(m) {
             const channel = this.sanitizeChannelName(m.channel || '') || MESH_CHANNEL;
             if (typeof this.isChannelBlocked === 'function' && this.isChannelBlocked(channel, channel)) return;
             const seconds = Math.floor((m.timestampMs || Date.now()) / 1000);
             const pubkey = m.senderNostrPubkey || ('mesh:' + m.senderPeerID);
-            // The sender's outbox later republishes with a `['nymmesh', id]` tag; remembering the id drops that copy.
-            if (m.id) {
-                if (!this._meshReplayIds) this._meshReplayIds = new Set();
-                this._meshReplayIds.add(m.id);
+            let stableId = null;
+            if (!m.channel && !m.id && !m.meshFile && Number.isFinite(m.timestampMs) && window.BitchatReact) {
+                try { stableId = await window.BitchatReact.meshStableId(m.senderPeerID, m.timestampMs, m.content || ''); } catch (_) { stableId = null; }
             }
-            this.displayMessage({
-                id: 'mesh-' + m.senderPeerID + '-' + (m.timestampMs || Date.now()) + '-' + (this._msgSeq || 0),
+            const BR = window.BitchatReact;
+            const rxParsed = !m.channel && !m.meshFile && BR ? BR.parse(m.content || '') : null;
+            if (rxParsed) {
+                if (BR.isStrictReactionEmoji(rxParsed.emoji) && !(this.blockedUsers && this.blockedUsers.has(pubkey))) {
+                    this._bitchatRxTake({ id: 'mesh:' + (stableId || (m.senderPeerID + '-' + m.timestampMs)), pubkey, created_at: seconds, shortId: rxParsed.shortId, emoji: rxParsed.emoji, key: '#' + MESH_CHANNEL, nym: m.senderNickname || '' });
+                }
+                return;
+            }
+            const replayId = m.id || stableId;
+            // The sender's outbox later republishes with a `['nymmesh', id]` tag; remembering the id drops that copy.
+            if (replayId) {
+                if (!this._meshReplayIds) this._meshReplayIds = new Set();
+                this._meshReplayIds.add(replayId);
+            }
+            const row = {
+                id: stableId ? 'mesh-' + stableId : 'mesh-' + m.senderPeerID + '-' + (m.timestampMs || Date.now()) + '-' + (this._msgSeq || 0),
+                ...(stableId ? { nymMessageId: stableId } : {}),
                 author: m.senderNickname,
                 pubkey,
                 content: m.content,
@@ -302,7 +317,35 @@
                 isMesh: true,
                 isPM: false,
                 meshFile: m.meshFile || null,
-            });
+            };
+            this.displayMessage(row);
+            if (channel === MESH_CHANNEL && this._bitchatRxOrphans && this._bitchatRxOrphans.size) this._bitchatRxRetry('#' + MESH_CHANNEL, row);
+        },
+
+        _onMeshLegacyReaction(r) {
+            if (!r || typeof r.targetId !== 'string' || !r.targetId || typeof r.emoji !== 'string' || !r.emoji) return;
+            const list = this.messages && this.messages.get('#' + MESH_CHANNEL);
+            const row = Array.isArray(list) ? list.find((x) => x && (x.id === r.targetId || x.nymMessageId === r.targetId || x.meshAlias === r.targetId)) : null;
+            if (!row) return;
+            const pubkey = r.senderNostrPubkey || ('mesh:' + r.senderPeerID);
+            if (pubkey === this.pubkey || (this.blockedUsers && this.blockedUsers.has(pubkey))) return;
+            if (typeof this.isValidReactionEmoji === 'function' && !this.isValidReactionEmoji(r.emoji)) return;
+            const id = row.id;
+            if (!this.reactions.has(id)) this.reactions.set(id, new Map());
+            const byEmoji = this.reactions.get(id);
+            if (r.isRemove) {
+                const reactors = byEmoji.get(r.emoji);
+                if (reactors) {
+                    reactors.delete(pubkey);
+                    if (!reactors.size) byEmoji.delete(r.emoji);
+                }
+                if (!byEmoji.size) this.reactions.delete(id);
+            } else {
+                if (!byEmoji.has(r.emoji)) byEmoji.set(r.emoji, new Map());
+                byEmoji.get(r.emoji).set(pubkey, r.reactorNick || this.getNymFromPubkey(pubkey));
+            }
+            if (typeof this.persistReactions === 'function') this.persistReactions(id);
+            if (typeof this.updateMessageReactions === 'function') this.updateMessageReactions(id);
         },
 
         _meshSenderKey(m) {
@@ -346,12 +389,21 @@
             const ms = m.timestampMs || Date.now();
             const pubkey = this._meshSenderKey(m);
             const meshOnly = /^mesh:/.test(pubkey);
+            const BR = window.BitchatReact;
+            const rxParsed = BR ? BR.parse(m.content || '') : null;
 
             if (this.blockedUsers && this.blockedUsers.has(pubkey)) return;
             const accept = this.settings && this.settings.acceptPMs;
             if (accept && accept !== 'enabled') {
                 if (accept === 'disabled') return;
                 if (accept === 'friends' && !(typeof this.isFriend === 'function' && this.isFriend(pubkey))) return;
+            }
+
+            if (rxParsed) {
+                if (BR.isStrictReactionEmoji(rxParsed.emoji)) {
+                    this._bitchatRxTake({ id: 'dm:' + String(m.messageId || (m.senderPeerID + '-' + ms)).toUpperCase(), pubkey, created_at: seconds, shortId: rxParsed.shortId, emoji: rxParsed.emoji, key: this.getPMConversationKey(pubkey), nym: '' });
+                }
+                return;
             }
 
             const conversationKey = this.getPMConversationKey(pubkey);
@@ -550,6 +602,7 @@
                 isPM: false,
                 _optimistic: true,
                 _storageKey: `#${channel}`,
+                ...(meshId ? { meshAlias: meshId } : {}),
             });
             // Only offline sends are queued; `#mesh` is a real kind-20000 channel, so it queues too.
             if (this.connected) return;

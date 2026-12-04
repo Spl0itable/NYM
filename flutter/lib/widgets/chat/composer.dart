@@ -4272,6 +4272,8 @@ class _QuotePreviewChip extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
+    final size =
+        ref.watch(settingsProvider.select((s) => s.textSize)).toDouble() - 3;
     final split = splitNymSuffix(author);
     final base = split.base;
     final suffix = split.suffix;
@@ -4309,7 +4311,7 @@ class _QuotePreviewChip extends ConsumerWidget {
                   suffix: suffix,
                   style: TextStyle(
                       color: c.primary,
-                      fontSize: 12,
+                      fontSize: size,
                       fontWeight: FontWeight.w600),
                 ),
               ),
@@ -4327,7 +4329,7 @@ class _QuotePreviewChip extends ConsumerWidget {
             text: text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: c.textDim, fontSize: 12),
+            style: TextStyle(color: c.textDim, fontSize: size),
           ),
         ],
       ),
@@ -4335,7 +4337,7 @@ class _QuotePreviewChip extends ConsumerWidget {
   }
 }
 
-class _EditPreviewChip extends StatelessWidget {
+class _EditPreviewChip extends ConsumerWidget {
   const _EditPreviewChip({
     required this.text,
     required this.onClose,
@@ -4349,8 +4351,10 @@ class _EditPreviewChip extends StatelessWidget {
   final bool squareTop;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
+    final size =
+        ref.watch(settingsProvider.select((s) => s.textSize)).toDouble() - 3;
     return _PreviewChip(
       barColor: amber,
       onClose: onClose,
@@ -4364,15 +4368,15 @@ class _EditPreviewChip extends StatelessWidget {
             tr('Editing message'),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-                color: amber, fontSize: 12, fontWeight: FontWeight.w600),
+            style: TextStyle(
+                color: amber, fontSize: size, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 2),
           Text(
             text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: c.textDim, fontSize: 12),
+            style: TextStyle(color: c.textDim, fontSize: size),
           ),
         ],
       ),

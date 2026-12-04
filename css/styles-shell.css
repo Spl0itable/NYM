@@ -695,8 +695,8 @@ body.a11y-targets .sidebar-newfolder-btn {
     display: flex;
     align-items: baseline;
     margin-top: 1px;
-    font-size: 0.72rem;
-    line-height: var(--sb-sub-lh);
+    font-size: calc(0.72rem + var(--user-text-size) - 15px);
+    line-height: max(var(--sb-sub-lh), 1.3em);
     color: var(--text-dim);
     white-space: nowrap;
     overflow: hidden;
@@ -738,8 +738,8 @@ body.a11y-targets .sidebar-newfolder-btn {
     order: 1;
     flex: none;
     padding: 0 0.35em;
-    font-size: 0.72rem;
-    line-height: var(--sb-sub-lh);
+    font-size: calc(0.72rem + var(--user-text-size) - 15px);
+    line-height: max(var(--sb-sub-lh), 1.3em);
     color: var(--text-dim);
 }
 
@@ -1785,8 +1785,8 @@ html.nym-acct-frozen .acct-switch-overlay {
 .row-preview {
     display: none;
     margin-top: 1px;
-    font-size: var(--fs-sm);
-    line-height: var(--sb-sub-lh);
+    font-size: calc(var(--user-text-size) - 3px);
+    line-height: max(var(--sb-sub-lh), 1.3em);
     color: var(--text-dim);
     white-space: nowrap;
     overflow: hidden;
@@ -2650,15 +2650,15 @@ body.a11y-targets .ps-row {
 .ps-line {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: var(--fs-sm);
+    font-size: calc(var(--user-text-size) - 3px);
     line-height: 1.4;
     display: block;
     overflow-wrap: anywhere;
 }
 
 .ps-text {
-    font-size: var(--fs-sm);
-    line-height: var(--sb-sub-lh);
+    font-size: inherit;
+    line-height: max(var(--sb-sub-lh), 1.3em);
     font-weight: 400;
     font-style: normal;
 }

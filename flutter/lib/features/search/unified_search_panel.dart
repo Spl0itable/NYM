@@ -425,6 +425,8 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
     final settings = ref.watch(settingsProvider);
     final result = _search(app, lockRev);
     final q = result.query;
+    final nameSize = settings.textSize - 1.0;
+    final metaSize = settings.textSize - 3.0;
     final rows = <_Row>[];
     final children = <Widget>[];
 
@@ -583,7 +585,7 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
             child: _Highlighted(
               text: e.q,
               tokens: q.isEmpty ? const [] : [q.text],
-              style: TextStyle(color: c.text, fontSize: 14),
+              style: TextStyle(color: c.text, fontSize: nameSize),
               hit: TextStyle(
                   color: c.primary,
                   fontWeight: FontWeight.w700,
@@ -651,7 +653,7 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                 child: _Highlighted(
                   text: label,
                   tokens: q.nameTokens,
-                  style: TextStyle(color: c.text, fontSize: 14),
+                  style: TextStyle(color: c.text, fontSize: nameSize),
                   hit: TextStyle(
                       color: c.primary,
                       fontWeight: FontWeight.w700,
@@ -686,7 +688,7 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(label,
-                    style: TextStyle(color: c.primary, fontSize: 14)),
+                    style: TextStyle(color: c.primary, fontSize: nameSize)),
               ),
             ]),
           ));
@@ -716,7 +718,7 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                   base: it.nym,
                   pubkey: it.pubkey,
                   tokens: q.nameTokens,
-                  style: TextStyle(color: c.text, fontSize: 14),
+                  style: TextStyle(color: c.text, fontSize: nameSize),
                   hit: TextStyle(
                       color: c.primary,
                       fontWeight: FontWeight.w700,
@@ -777,17 +779,18 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                         tokens: const [],
                         style: TextStyle(
                             color: c.secondary,
-                            fontSize: 12,
+                            fontSize: metaSize,
                             fontWeight: FontWeight.w600),
                         hit: const TextStyle()),
                   ),
                   Text('  ·  ',
-                      style: TextStyle(color: c.textDim, fontSize: 12)),
+                      style: TextStyle(color: c.textDim, fontSize: metaSize)),
                   Flexible(
                     child: NymFitText(chat,
-                        style: TextStyle(color: c.textDim, fontSize: 12),
+                        style: TextStyle(color: c.textDim, fontSize: metaSize),
                         span: (l) => nymTextSpan(context, l,
-                            style: TextStyle(color: c.textDim, fontSize: 12))),
+                            style: TextStyle(
+                                color: c.textDim, fontSize: metaSize))),
                   ),
                   const SizedBox(width: 8),
                   Flexible(
@@ -803,7 +806,10 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                   ranges: snip.ranges,
                   dim: mentionSuffixRanges(snip.text),
                   maxLines: 3,
-                  style: TextStyle(color: c.text, fontSize: 13, height: 1.3),
+                  style: TextStyle(
+                      color: c.text,
+                      fontSize: settings.textSize - 2.0,
+                      height: 1.3),
                   hit: TextStyle(
                       color: c.primary,
                       fontWeight: FontWeight.w700,

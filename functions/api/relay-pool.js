@@ -9,6 +9,7 @@ import { closestRelayUrls, loadGeoDirectory } from './_georelays.js';
 import { filterSet, frameHit, eventHit, noteReport, packHit, reportEventIds, reportIdsCheckable, reportTargetsArchived } from './_filters.js';
 import { spamEngine, ioReserve, reviewSpamReport, hiddenEventIds, badgeGateRefuses, badgeTierFor, nymbotPubkeys, nymbotWhoHereReply } from './_spam.js';
 import { outboundGate } from './_outbound.js';
+import { parse as parseBitchatReaction } from './_bitchat-react.js';
 
 function bytesHex(b) {
   let out = '';
@@ -1473,6 +1474,19 @@ export async function onRequest(context) {
     return false;
   }
 
+  const reactionCaps = new Map();
+  const REACTION_CAP_PER_MIN = 30;
+
+  function reactionCapTake(pubkey, now) {
+    let bucket = reactionCaps.get(pubkey);
+    if (!bucket) {
+      bucket = new TokenBucket(REACTION_CAP_PER_MIN, REACTION_CAP_PER_MIN, now);
+      reactionCaps.set(pubkey, bucket);
+      if (reactionCaps.size > CONTENT_FLOOD_MAX_KEYS) reactionCaps.delete(reactionCaps.keys().next().value);
+    }
+    return bucket.take(1, now);
+  }
+
   function isContentFlooding(pubkey, now) {
     const entry = contentFloodTracking.get(pubkey);
     if (!entry) return false;
@@ -1660,7 +1674,9 @@ export async function onRequest(context) {
       }
       if (pubkey && content) {
         if (isContentFlooding(pubkey, now)) return true;
-        if (observe !== false) trackContentFlood(pubkey, content, now);
+        if (parseBitchatReaction(content)) {
+          if (observe !== false && !reactionCapTake(pubkey, now)) return true;
+        } else if (observe !== false) trackContentFlood(pubkey, content, now);
       }
     } else if (content) {
       signals.score = contentSpamScore(content);

@@ -4008,7 +4008,7 @@ body.chat-bubbles .message-author {
     display: flex;
     align-items: center;
     min-width: unset;
-    font-size: 11px;
+    font-size: calc(var(--user-text-size) - 4px);
     margin-bottom: 2px;
     flex-basis: 100%;
 }
@@ -5008,7 +5008,7 @@ body.a11y-contrast.light-mode {
 }
 
 .poll-question {
-    font-size: 15px;
+    font-size: var(--user-text-size);
     font-weight: 600;
     color: var(--text-bright);
     margin-bottom: 14px;
@@ -5066,7 +5066,7 @@ body.a11y-contrast.light-mode {
 
 .poll-option-text {
     color: var(--text);
-    font-size: 13px;
+    font-size: calc(var(--user-text-size) - 2px);
 }
 
 .poll-option-pct {
@@ -7385,7 +7385,7 @@ body.chat-bubbles .message-content {
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text);
-    font-size: 14px;
+    font-size: calc(var(--user-text-size) - 1px);
 }
 
 .us-join {
@@ -7413,7 +7413,7 @@ body.chat-bubbles .message-content {
     display: flex;
     align-items: baseline;
     gap: 6px;
-    font-size: 12px;
+    font-size: calc(var(--user-text-size) - 3px);
     color: var(--text-dim);
     min-width: 0;
 }
@@ -7442,7 +7442,7 @@ body.chat-bubbles .message-content {
 
 .us-snippet {
     margin-top: 3px;
-    font-size: 13px;
+    font-size: calc(var(--user-text-size) - 2px);
     line-height: 1.35;
     color: var(--text);
     word-break: break-word;

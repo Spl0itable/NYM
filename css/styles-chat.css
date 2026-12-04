@@ -2430,7 +2430,7 @@ body.chat-bubbles .read-more-btn {
 }
 
 .quote-preview-author {
-    font-size: 12px;
+    font-size: calc(var(--user-text-size) - 3px);
     font-weight: 600;
     color: var(--primary);
     white-space: nowrap;
@@ -2439,7 +2439,7 @@ body.chat-bubbles .read-more-btn {
 }
 
 .quote-preview-text {
-    font-size: 12px;
+    font-size: calc(var(--user-text-size) - 3px);
     color: var(--text-dim);
     white-space: nowrap;
     overflow: hidden;
@@ -2503,7 +2503,7 @@ body.chat-bubbles .read-more-btn {
 }
 
 .edit-preview-label {
-    font-size: 12px;
+    font-size: calc(var(--user-text-size) - 3px);
     font-weight: 600;
     color: #f0ad4e;
     white-space: nowrap;
@@ -2512,7 +2512,7 @@ body.chat-bubbles .read-more-btn {
 }
 
 .edit-preview-text {
-    font-size: 12px;
+    font-size: calc(var(--user-text-size) - 3px);
     color: var(--text-dim);
     white-space: nowrap;
     overflow: hidden;

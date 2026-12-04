@@ -14,6 +14,19 @@ import '../nymbot/long_text.dart';
 
 /// Socket-free NIP-17 PM logic: rumor construction, rumor-to-[Message] mapping, receipt and typing parsing.
 class PmLogic {
+  static String bitchatTargetId(Message m) {
+    final bc = m.bitchatMessageId;
+    if (bc != null && bc.isNotEmpty) return bc;
+    if (m.viaMesh && m.id.isNotEmpty) return m.id;
+    final mid = m.bitchatMid;
+    if (mid != null && mid.isNotEmpty) return mid;
+    final rid = m.rumorId;
+    if (rid != null && rid.isNotEmpty) return rid;
+    final nid = m.nymMessageId;
+    if (nid != null && nid.isNotEmpty) return nid;
+    return m.id;
+  }
+
   PmLogic._();
 
   static final Random _rng = Random.secure();
@@ -193,6 +206,17 @@ class PmLogic {
         : senderPubkey;
     final nymMessageId = _tagValue(tags, 'x');
     final ms = int.tryParse(_tagValue(tags, 'ms') ?? '') ?? 0;
+    final rawRumorId = rumor['id'];
+    final createdAtForId = (rumor['created_at'] as num?)?.toInt() ?? 0;
+    final rumorId = rawRumorId is String && rawRumorId.length == 64
+        ? rawRumorId
+        : UnsignedEvent(
+            pubkey: senderPubkey,
+            createdAt: createdAtForId,
+            kind: EventKind.dmRumor,
+            tags: tags,
+            content: raw,
+          ).computeId();
     // Thread reply marker: the root's shared nymMessageId.
     final threadRoot = _tagValue(tags, 'nymthread');
 
@@ -225,6 +249,8 @@ class PmLogic {
       conversationPubkey: peer,
       eventKind: EventKind.giftWrap,
       nymMessageId: nymMessageId,
+      rumorId: rumorId,
+      bitchatMid: _tagValue(tags, 'bitchat-mid'),
       threadRoot: threadRoot,
       replyTo: senderPubkey == selfPubkey ? null : botReplyToFromTags(tags),
       senderVerified: senderVerified,

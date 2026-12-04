@@ -109,7 +109,7 @@ class ChannelListItem extends ConsumerWidget {
           nameText,
         if (preview.text.isNotEmpty)
           rowPreviewLine(context, preview.text, 'channel', preview.dim,
-              preview.sender, preview.bodyAt)
+              preview.sender, preview.bodyAt, null, textSize)
         else if (!entry.isGeohash)
           _ChannelLocationLine(
             geohash: entry.geohashKey,

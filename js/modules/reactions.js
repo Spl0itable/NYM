@@ -320,6 +320,7 @@ Object.assign(NYM.prototype, {
             return;
         }
         this.reactionLastAction.set(actionKey, { action: isRemoval ? 'remove' : 'add', ts: eventTs });
+        this._bitchatRxYield(messageId, reactionContent, event.pubkey, event.id);
 
         if (this.reactionLastAction.size > 5000) {
             const entries = Array.from(this.reactionLastAction.entries());
@@ -479,8 +480,433 @@ Object.assign(NYM.prototype, {
         return ch ? { sourceType: 'geohash', sourceChannel: ch, sourceGeohash: ch } : null;
     },
 
+    _ingestBitchatReaction(event, geohash, nym) {
+        const BR = window.BitchatReact;
+        const parsed = BR && BR.parse(event.content);
+        if (!parsed || !geohash) return;
+        if (event.tags.some((t) => Array.isArray(t) && t[0] === 'ms')) return;
+        if (this._bitchatRxBlocked(event.pubkey)) return;
+        if (!BR.isStrictReactionEmoji(parsed.emoji)) return;
+        this._bitchatRxTake({ id: event.id, pubkey: event.pubkey, created_at: event.created_at, shortId: parsed.shortId, emoji: parsed.emoji, key: '#' + geohash, nym: nym || '' });
+    },
+
+    _bitchatRxBlocked(pubkey) {
+        if (pubkey !== this.pubkey && this.blockedUsers && this.blockedUsers.has(pubkey)) return true;
+        if (typeof this.isAutoMuted === 'function' && this.isAutoMuted(pubkey)) return true;
+        return typeof this.passesAppVerifiedFilter === 'function' && !this.passesAppVerifiedFilter(pubkey);
+    },
+
+    _bitchatRxRowKey(key) {
+        return typeof key === 'string' && key.length > 1 && key[0] === '#' && key !== '#mesh' && this.isValidGeohash(key.slice(1));
+    },
+
+    _bitchatRxFromRow(row) {
+        const BR = window.BitchatReact;
+        const parsed = BR && row && BR.parse(row.content);
+        if (!parsed || !row.id || typeof row.pubkey !== 'string' || this._bitchatRxBlocked(row.pubkey)) return;
+        if (!BR.isStrictReactionEmoji(parsed.emoji)) return;
+        this._bitchatRxTake({ id: row.id, pubkey: row.pubkey, created_at: row.created_at || 0, shortId: parsed.shortId, emoji: parsed.emoji, key: row.key, nym: row.author || '', quiet: true });
+    },
+
+    _bitchatRxTake(rx) {
+        if (!this._bitchatRxIds) this._bitchatRxIds = new Set();
+        if (this._bitchatRxIds.has(rx.id)) return;
+        if (!this._bitchatRxCap) this._bitchatRxCap = new Map();
+        const capKey = rx.pubkey + '|' + rx.key + '|' + Math.floor((rx.created_at || 0) / 60);
+        const used = this._bitchatRxCap.get(capKey) || 0;
+        if (used >= 30) return;
+        this._bitchatRxCap.set(capKey, used + 1);
+        if (this._bitchatRxCap.size > 5000) this._bitchatRxCap = new Map(Array.from(this._bitchatRxCap).slice(-4000));
+        this._bitchatRxIds.add(rx.id);
+        if (this._bitchatRxIds.size > 20000) this._bitchatRxIds = new Set(Array.from(this._bitchatRxIds).slice(-15000));
+        if (this._bitchatRxApply(rx)) return;
+        if (!this._bitchatRxOrphans) this._bitchatRxOrphans = new Map();
+        const list = this._bitchatRxOrphans.get(rx.key) || [];
+        rx.at = Date.now();
+        list.push(rx);
+        if (list.length > 200) list.splice(0, list.length - 200);
+        this._bitchatRxOrphans.set(rx.key, list);
+    },
+
+    _bitchatRxTarget(key, shortId) {
+        const list = this._bitchatRxPmKey(key) ? this.pmMessages && this.pmMessages.get(key) : this.messages && this.messages.get(key);
+        if (!Array.isArray(list)) return null;
+        let best = null;
+        for (const m of list) {
+            if (!m || typeof m.id !== 'string' || !this._bitchatRxHit(m, key, shortId)) continue;
+            const t = m.created_at || 0;
+            const bt = best ? (best.created_at || 0) : -1;
+            if (!best || t > bt || (t === bt && (m._seq || 0) > (best._seq || 0))) best = m;
+        }
+        return best;
+    },
+
+    _bitchatRxApply(rx) {
+        const target = this._bitchatRxTarget(rx.key, rx.shortId);
+        if (!target) return false;
+        const rid = this._bitchatRxKeyOf(target);
+        if (!this._bitchatRx) this._bitchatRx = new Map();
+        let byEmoji = this._bitchatRx.get(rid);
+        if (!byEmoji) { byEmoji = new Map(); this._bitchatRx.set(rid, byEmoji); }
+        let byPk = byEmoji.get(rx.emoji);
+        if (!byPk) { byPk = new Map(); byEmoji.set(rx.emoji, byPk); }
+        let entry = byPk.get(rx.pubkey);
+        if (!entry) { entry = { ids: new Set(), nym: '' }; byPk.set(rx.pubkey, entry); }
+        if (rx.nym) entry.nym = rx.nym;
+        if (entry.ids.has(rx.id)) return true;
+        entry.ids.add(rx.id);
+        if (typeof this.persistReactions === 'function') this.persistReactions(rid);
+        if (!this.updateMessageReactions(rid) && this.channelDOMCache) this.channelDOMCache.delete(rx.key);
+        if (!rx.quiet && entry.ids.size % 2 === 1) this._bitchatRxNotify(rx, target);
+        return true;
+    },
+
+    _bitchatRxNotify(rx, target) {
+        if (!target || !(target.isOwn || target.pubkey === this.pubkey) || rx.pubkey === this.pubkey) return;
+        if (typeof this.isPersonHidden === 'function' && this.isPersonHidden(rx.pubkey, rx.nym)) return;
+        if (typeof this._emojiStringBlocked === 'function' && this._emojiStringBlocked(rx.emoji)) return;
+        const pm = this._bitchatRxPmKey(rx.key);
+        const gh = rx.key.slice(1);
+        const source = pm
+            ? { sourceType: 'pm', sourcePubkey: typeof this._pmPeerOfKey === 'function' ? this._pmPeerOfKey(rx.key) : rx.pubkey }
+            : { sourceType: 'geohash', sourceChannel: gh, sourceGeohash: gh };
+        const channelInfo = { type: 'reaction', id: rx.id, eventId: rx.id, stableId: true, pubkey: rx.pubkey, messageId: this._bitchatRxKeyOf(target), ...source };
+        let preview = String(target.content || '').split('\n').filter((l) => !l.startsWith('>')).join(' ').trim();
+        if (preview && window.NymFormat && typeof window.NymFormat.stripForPreview === 'function') preview = window.NymFormat.stripForPreview(preview);
+        if (preview && preview.length > 80) preview = preview.slice(0, 80) + '…';
+        const body = preview ? `reacted ${rx.emoji} to: "${preview}"` : `reacted ${rx.emoji} to your message`;
+        const known = this.users && typeof this.users.has === 'function' && this.users.has(rx.pubkey);
+        const reactorNym = (!known && rx.nym && typeof this.getPubkeySuffix === 'function') ? `${rx.nym}#${this.getPubkeySuffix(rx.pubkey)}` : this.getNymFromPubkey(rx.pubkey);
+        const at = (rx.created_at || 0) * 1000;
+        if (Date.now() - at > 10000) this._addNotificationToHistory(reactorNym, body, channelInfo, at);
+        else this.showNotification(reactorNym, body, channelInfo, at);
+    },
+
+    _bitchatMirrorChannel(messageId) {
+        if (typeof messageId !== 'string' || !/^[0-9a-f]{64}$/i.test(messageId) || !this.messages) return '';
+        for (const [key, list] of this.messages) {
+            if (!this._bitchatRxRowKey(key) || !Array.isArray(list)) continue;
+            if (list.some((m) => m && m.id === messageId && !m.isPM)) return key.slice(1);
+        }
+        return '';
+    },
+
+    _bitchatSentKey() {
+        return this.pubkey ? `nym_bitchat_react_sent_${this.pubkey}` : '';
+    },
+
+    _bitchatSentLoad() {
+        const out = new Map();
+        const key = this._bitchatSentKey();
+        if (!key) return out;
+        try {
+            const rows = JSON.parse(localStorage.getItem(key) || '[]');
+            const floor = Math.floor(Date.now() / 1000) - 86400;
+            if (Array.isArray(rows)) for (const r of rows) if (Array.isArray(r) && typeof r[0] === 'string' && typeof r[1] === 'number' && r[1] >= floor) out.set(r[0], r[1]);
+        } catch (_) { }
+        return out;
+    },
+
+    _bitchatSentSave(map) {
+        const key = this._bitchatSentKey();
+        if (!key) return;
+        try {
+            const rows = Array.from(map.entries()).slice(-500);
+            if (rows.length) localStorage.setItem(key, JSON.stringify(rows));
+            else localStorage.removeItem(key);
+        } catch (_) { }
+    },
+
+    _bitchatMirrorAllowed(entry, nowMs) {
+        let t = this._bitchatMirrorThrottle;
+        if (!t || t.pk !== this.pubkey) t = this._bitchatMirrorThrottle = { pk: this.pubkey, perKey: new Map(), recent: [] };
+        t.recent = t.recent.filter((at) => nowMs - at < 60000);
+        const mine = (t.perKey.get(entry) || []).filter((at) => nowMs - at < 600000);
+        if (mine.length) t.perKey.set(entry, mine); else t.perKey.delete(entry);
+        return t.recent.length < 4 && mine.length < 2;
+    },
+
+    _bitchatMirrorNote(entry, nowMs) {
+        const t = this._bitchatMirrorThrottle;
+        if (!t) return;
+        t.recent.push(nowMs);
+        const mine = t.perKey.get(entry) || [];
+        mine.push(nowMs);
+        t.perKey.set(entry, mine);
+        if (t.perKey.size > 500) t.perKey.delete(t.perKey.keys().next().value);
+    },
+
+    _bitchatMirrorQueueSend(messageId, emoji, removal) {
+        const run = () => this._bitchatMirror(messageId, emoji, removal).catch(() => false);
+        this._bitchatMirrorQueue = (this._bitchatMirrorQueue || Promise.resolve()).then(run, run);
+        return this._bitchatMirrorQueue;
+    },
+
+    async _bitchatMirror(messageId, emoji, removal) {
+        const BR = window.BitchatReact;
+        if (!BR || !this.pubkey) return false;
+        const e = emoji === '+' ? '\u2764\uFE0F' : emoji;
+        if (!BR.isStrictReactionEmoji(e)) return false;
+        const gh = this._bitchatMirrorChannel(messageId);
+        if (!gh) return false;
+        const claim = this._claimChannelKey();
+        const entry = messageId + '|' + e;
+        const sent = this._bitchatSentLoad();
+        if (removal !== sent.has(entry)) return false;
+        const nowMs = Date.now();
+        if (!this._bitchatMirrorAllowed(entry, nowMs)) return false;
+        const nowSec = Math.floor(nowMs / 1000);
+        const createdAt = removal ? Math.max(nowSec, (sent.get(entry) || 0) + 1) : nowSec;
+        if (typeof this.awaitAttestBadge === 'function') {
+            try { await this.awaitAttestBadge(); } catch (_) { }
+        }
+        if (!this._claimHolds(claim)) return false;
+        const ev = await this.publishMessage(BR.encode(messageId, e), gh, gh, null, null, { buildOnly: true, quiet: true, claim, createdAt, extraTags: [['expiration', String(createdAt + 86400)]] });
+        if (!ev || !ev.sig) return false;
+        this._bitchatMirrorNote(entry, nowMs);
+        if (this.processedMessageEventIds) this.processedMessageEventIds.add(ev.id);
+        this.sendToRelay(['EVENT', ev]);
+        this.ensureGeoRelayDelivery(ev, gh);
+        const fresh = this._bitchatSentLoad();
+        if (removal) fresh.delete(entry); else fresh.set(entry, createdAt);
+        this._bitchatSentSave(fresh);
+        return true;
+    },
+
+    _bitchatRxRetry(key, message) {
+        const list = this._bitchatRxOrphans && this._bitchatRxOrphans.get(key);
+        if (!list || !message || typeof message.id !== 'string') return;
+        const BR = window.BitchatReact;
+        const now = Date.now();
+        const keep = [];
+        for (const rx of list) {
+            if (now - rx.at > 15 * 60 * 1000) continue;
+            if (this._bitchatRxHit(message, key, rx.shortId) && this._bitchatRxApply(rx)) continue;
+            keep.push(rx);
+        }
+        if (keep.length) this._bitchatRxOrphans.set(key, keep);
+        else this._bitchatRxOrphans.delete(key);
+    },
+
+    _bitchatRxPmKey(key) {
+        return typeof key === 'string' && key.startsWith('pm-');
+    },
+
+    _bitchatRxIdsOf(m, key) {
+        if (key === '#mesh') return [m.id, m.nymMessageId, m.meshAlias];
+        if (this._bitchatRxPmKey(key)) return [m.bitchatMessageId, m.nymMessageId, m.rumorId, m.bitchatMid, m.id];
+        return [m.id];
+    },
+
+    _bitchatRxHit(m, key, shortId) {
+        const BR = window.BitchatReact;
+        if (!BR || !m) return false;
+        for (const id of this._bitchatRxIdsOf(m, key)) {
+            if (typeof id === 'string' && id && BR.matches(id, shortId)) return true;
+        }
+        return false;
+    },
+
+    _bitchatRxKeyOf(m) {
+        return (m.isPM && m.nymMessageId) ? m.nymMessageId : m.id;
+    },
+
+    _bitchatMeshRow(messageId) {
+        const list = this.messages && this.messages.get('#mesh');
+        if (!Array.isArray(list)) return null;
+        const row = list.find((m) => m && m.id === messageId);
+        if (!row) return null;
+        const stable = (typeof row.meshAlias === 'string' && row.meshAlias) ? row.meshAlias
+            : ((typeof row.nymMessageId === 'string' && /^mesh-/.test(row.id)) ? row.nymMessageId : '');
+        return { row, stableId: stable };
+    },
+
+    _bitchatTxKey(pk) {
+        return pk ? `nym_bitchat_react_tx_${pk}` : '';
+    },
+
+    _bitchatTxLoad(pk) {
+        if (!this._bitchatTxMem) this._bitchatTxMem = new Map();
+        const cached = this._bitchatTxMem.get(pk);
+        if (cached) return cached;
+        const out = new Map();
+        const key = this._bitchatTxKey(pk);
+        if (!key) return out;
+        try {
+            const rows = JSON.parse(localStorage.getItem(key) || '[]');
+            const floor = Math.floor(Date.now() / 1000) - 30 * 86400;
+            if (Array.isArray(rows)) for (const r of rows) if (Array.isArray(r) && typeof r[0] === 'string' && typeof r[1] === 'number' && r[1] >= floor) out.set(r[0], r[1]);
+        } catch (_) { }
+        this._bitchatTxMem.set(pk, out);
+        return out;
+    },
+
+    _bitchatTxNote(pk, entry, on) {
+        const key = this._bitchatTxKey(pk);
+        if (!key) return;
+        const map = this._bitchatTxLoad(pk);
+        map.delete(entry);
+        if (on) map.set(entry, Math.floor(Date.now() / 1000));
+        while (map.size > 500) map.delete(map.keys().next().value);
+        try {
+            if (map.size) localStorage.setItem(key, JSON.stringify(Array.from(map.entries())));
+            else localStorage.removeItem(key);
+        } catch (_) { }
+    },
+
+    async _bitchatMeshReactionSend(messageId, emoji, remove) {
+        const BR = window.BitchatReact;
+        const mesh = this._mesh;
+        if (!BR || !mesh || !mesh.running) return null;
+        const hit = this._bitchatMeshRow(messageId);
+        if (!hit || !hit.stableId) return null;
+        if (!BR.isStrictReactionEmoji(emoji)) return 'skip';
+        const pk = this.pubkey;
+        const entry = 'mesh|' + messageId + '|' + emoji;
+        if (remove !== this._bitchatTxLoad(pk).has(entry)) {
+            if (!remove) return 'skip';
+            return hit.row.id.startsWith('mesh-') || hit.row.id.startsWith('_optim_mesh') ? 'skip' : null;
+        }
+        await mesh.sendPublicMessage(BR.encode(hit.stableId, emoji), null);
+        if (this.pubkey === pk) this._bitchatTxNote(pk, entry, !remove);
+        return 'sent';
+    },
+
+    _bitchatPmRow(messageId, peer) {
+        const key = typeof this.getPMConversationKey === 'function' ? this.getPMConversationKey(peer) : null;
+        const list = key && this.pmMessages ? this.pmMessages.get(key) : null;
+        if (!Array.isArray(list)) return null;
+        return list.find((m) => m && (m.nymMessageId === messageId || m.id === messageId)) || null;
+    },
+
+    _bitchatPmTargetId(row) {
+        if (!row) return '';
+        if (row.bitchatMessageId) return row.bitchatMessageId;
+        if (row.isMesh && row.nymMessageId) return row.nymMessageId;
+        if (row.bitchatMid) return row.bitchatMid;
+        if (row.rumorId) return row.rumorId;
+        return row.nymMessageId || row.id || '';
+    },
+
+    _bitchatPmMeshPeer(peer) {
+        if (this.connected || typeof this.meshPmPeerId !== 'function') return null;
+        return this.meshPmPeerId(peer) || null;
+    },
+
+    async _bitchatMeshDmReactionSend(row, peerID, emoji, remove) {
+        const BR = window.BitchatReact;
+        if (!BR || !row || !peerID || !this._mesh || !BR.isStrictReactionEmoji(emoji)) return false;
+        const pk = this.pubkey;
+        const entry = 'dm|' + this._bitchatRxKeyOf(row) + '|' + emoji;
+        if (remove !== this._bitchatTxLoad(pk).has(entry)) return !remove;
+        await this._mesh.sendPrivateMessage(peerID, BR.encode(this._bitchatPmTargetId(row), emoji));
+        if (this.pubkey === pk) this._bitchatTxNote(pk, entry, !remove);
+        return true;
+    },
+
+    _bitchatKnownPeer(peer, row) {
+        if (!peer || (typeof this.pqLayeredKeyFor === 'function' && this.pqLayeredKeyFor(peer))) return false;
+        if (typeof this.bitchatFormatSeenAt === 'function' && this.bitchatFormatSeenAt(peer) > 0) return true;
+        if (!row || row.isOwn || row.isMesh) return false;
+        if (typeof this.isKnownNymchatClient === 'function' && this.isKnownNymchatClient(peer)) return false;
+        return !!(row.bitchatMessageId || row.bitchatMid);
+    },
+
+    async _bitchatNostrDmReactionSend(row, peer, emoji, remove, claim, me) {
+        const BR = window.BitchatReact;
+        if (!BR || !row || !peer || !me || !me.pubkey || this.pubkey !== me.pubkey) return;
+        if (claim && typeof this._claimHolds === 'function' && !this._claimHolds(claim)) return;
+        const entry = 'dm|' + this._bitchatRxKeyOf(row) + '|' + emoji;
+        const has = this._bitchatTxLoad(me.pubkey).has(entry);
+        if (remove !== has || !BR.isStrictReactionEmoji(emoji) || !this._bitchatKnownPeer(peer, row)) {
+            if (remove && has) this._bitchatTxNote(me.pubkey, entry, false);
+            return;
+        }
+        const content = BR.encode(this._bitchatPmTargetId(row), emoji);
+        const now = Math.floor(Date.now() / 1000);
+        if (me.sk) {
+            const encoded = this.encodeBitchatMessage(content, peer);
+            const rumor = { kind: 14, created_at: now, tags: [], content: encoded.content, pubkey: me.pubkey };
+            const wrapped = await this.bitchatWrapEventAsync(rumor, me.sk, peer, null);
+            if (!wrapped || this.pubkey !== me.pubkey) return;
+            this.sendDMToRelays(['EVENT', wrapped]);
+        } else {
+            const rumor = { kind: 14, created_at: now, tags: [['p', peer]], content, pubkey: me.pubkey };
+            if (!await this._sendGiftWrapsAsync([peer], rumor, null, null, claim ? { claim } : undefined)) return;
+        }
+        this._bitchatTxNote(me.pubkey, entry, !remove);
+    },
+
+    _bitchatRxOn(messageId, emoji, pubkey) {
+        const byEmoji = this._bitchatRx && this._bitchatRx.get(messageId);
+        const entry = byEmoji && byEmoji.get(emoji) && byEmoji.get(emoji).get(pubkey);
+        return !!(entry && entry.ids.size % 2 === 1);
+    },
+
+    _bitchatRxYield(messageId, emoji, pubkey, mark) {
+        const byEmoji = this._bitchatRx && this._bitchatRx.get(messageId);
+        const entry = byEmoji && byEmoji.get(emoji) && byEmoji.get(emoji).get(pubkey);
+        if (!entry || entry.ids.size % 2 === 0) return false;
+        entry.ids.add('nip25:' + mark);
+        return true;
+    },
+
+    _bitchatRxEntries(messageId) {
+        const byEmoji = this._bitchatRx && this._bitchatRx.get(messageId);
+        if (!byEmoji || !byEmoji.size) return null;
+        const out = [];
+        byEmoji.forEach((byPk, emoji) => {
+            const rows = [];
+            byPk.forEach((entry, pk) => { if (entry.ids.size) rows.push([pk, entry.nym || '', Array.from(entry.ids)]); });
+            if (rows.length) out.push([emoji, rows]);
+        });
+        return out.length ? out : null;
+    },
+
+    _bitchatRxRestore(messageId, saved) {
+        if (!messageId || !Array.isArray(saved)) return;
+        const BR = window.BitchatReact;
+        if (!this._bitchatRx) this._bitchatRx = new Map();
+        if (!this._bitchatRxIds) this._bitchatRxIds = new Set();
+        let byEmoji = this._bitchatRx.get(messageId);
+        for (const pair of saved) {
+            if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !Array.isArray(pair[1]) || !(BR && BR.isStrictReactionEmoji(pair[0]))) continue;
+            for (const row of pair[1]) {
+                if (!Array.isArray(row) || typeof row[0] !== 'string' || !Array.isArray(row[2])) continue;
+                if (!byEmoji) { byEmoji = new Map(); this._bitchatRx.set(messageId, byEmoji); }
+                let byPk = byEmoji.get(pair[0]);
+                if (!byPk) { byPk = new Map(); byEmoji.set(pair[0], byPk); }
+                let entry = byPk.get(row[0]);
+                if (!entry) { entry = { ids: new Set(), nym: typeof row[1] === 'string' ? row[1] : '' }; byPk.set(row[0], entry); }
+                for (const id of row[2]) {
+                    if (typeof id !== 'string') continue;
+                    entry.ids.add(id);
+                    this._bitchatRxIds.add(id);
+                }
+            }
+        }
+    },
+
+    _reactionsUnion(messageId) {
+        const a = this.reactions && this.reactions.get(messageId);
+        const b = this._bitchatRx && this._bitchatRx.get(messageId);
+        if (!b) return a;
+        const out = new Map();
+        if (a) a.forEach((reactors, emoji) => out.set(emoji, new Map(reactors)));
+        b.forEach((byPk, emoji) => {
+            byPk.forEach((entry, pk) => {
+                if (entry.ids.size % 2 !== 1) return;
+                if (pk !== this.pubkey && this.blockedUsers && this.blockedUsers.has(pk)) return;
+                let reactors = out.get(emoji);
+                if (!reactors) { reactors = new Map(); out.set(emoji, reactors); }
+                if (!reactors.has(pk)) reactors.set(pk, entry.nym || this.getNymFromPubkey(pk));
+            });
+        });
+        return out;
+    },
+
     _visibleReactions(messageId) {
-        const all = this.reactions && this.reactions.get(messageId);
+        const all = this._reactionsUnion(messageId);
         if (!all || typeof this.isPersonHidden !== 'function') return all;
         const out = new Map();
         all.forEach((reactors, emoji) => {
@@ -500,7 +926,7 @@ Object.assign(NYM.prototype, {
             if (id) ids.add(id);
         });
         for (const id of ids) {
-            if (this.reactions && this.reactions.has(id)) this.updateMessageReactions(id);
+            if ((this.reactions && this.reactions.has(id)) || (this._bitchatRx && this._bitchatRx.has(id))) this.updateMessageReactions(id);
             else if (typeof this.updateMessageZaps === 'function') this.updateMessageZaps(id);
         }
     },
@@ -1190,7 +1616,7 @@ ${this._emojiSectionsHtml()}`;
     },
 
     _reactedByMe(messageId, emoji, reactors) {
-        return !!(reactors && reactors.has(this.pubkey));
+        return !!(reactors && reactors.has(this.pubkey)) || this._bitchatRxOn(messageId, emoji, this.pubkey);
     },
 
     _pmPeerForElement(el) {
@@ -1255,6 +1681,11 @@ ${this._emojiSectionsHtml()}`;
 
             if (!lane) this.recordOwnActivity();
 
+            if (!isPM && !groupId && !lane && await this._bitchatMeshReactionSend(messageId, emoji, false)) {
+                this.addToRecentEmojis(emoji);
+                return;
+            }
+
             const reactionTags = [
                 ['e', messageId],
                 ['p', targetPubkey],
@@ -1293,6 +1724,12 @@ ${this._emojiSectionsHtml()}`;
                     if (lane === 'anon') await this._botAnonSendReaction(messageId, targetPubkey, emoji, false);
                     return;
                 }
+                const pmRow = this._bitchatPmRow(messageId, peer);
+                const meshPeer = this._bitchatPmMeshPeer(peer);
+                if (meshPeer && pmRow && await this._bitchatMeshDmReactionSend(pmRow, meshPeer, emoji, false)) {
+                    this.addToRecentEmojis(emoji);
+                    return;
+                }
                 const now = Math.floor(Date.now() / 1000);
                 const reactionRumor = {
                     kind: 7,
@@ -1304,6 +1741,7 @@ ${this._emojiSectionsHtml()}`;
                 };
                 await this._sendGiftWrapsAsync([me.pubkey, peer], reactionRumor, null, null, { claim });
                 this.addToRecentEmojis(emoji);
+                try { await this._bitchatNostrDmReactionSend(pmRow, peer, emoji, false, claim, me); } catch (_) { }
                 return;
             }
 
@@ -1315,6 +1753,7 @@ ${this._emojiSectionsHtml()}`;
                     this.ensureGeoRelayDelivery(signedEvent, reactionGeohash);
                 }
                 this.addToRecentEmojis(emoji);
+                if (!lane) this._bitchatMirrorQueueSend(messageId, emoji, false);
             } else {
                 messageReactions.get(emoji).delete(reactedAs);
                 this.updateMessageReactions(messageId);
@@ -1332,6 +1771,8 @@ ${this._emojiSectionsHtml()}`;
     async removeReaction(messageId, emoji) {
         const reactor = this.pubkey;
         const reactorNym = this.nym;
+        const me = { sk: this.privkey, pubkey: this.pubkey };
+        const claim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
         try {
             if (!this._checkReactionRateLimit(messageId, emoji)) return;
 
@@ -1365,6 +1806,8 @@ ${this._emojiSectionsHtml()}`;
             this.updateMessageReactions(messageId);
 
             if (!lane) this.recordOwnActivity();
+
+            if (!isPM && !groupId && !lane && await this._bitchatMeshReactionSend(messageId, emoji, true)) return;
 
             let originalKind = '20000';
             if (messageEl.classList.contains('pm') || messageEl.dataset.isPM === '1') {
@@ -1411,6 +1854,9 @@ ${this._emojiSectionsHtml()}`;
                     if (lane === 'anon') await this._botAnonSendReaction(messageId, targetPubkey, emoji, true);
                     return;
                 }
+                const pmRow = this._bitchatPmRow(messageId, peer);
+                const meshPeer = this._bitchatPmMeshPeer(peer);
+                if (meshPeer && pmRow && await this._bitchatMeshDmReactionSend(pmRow, meshPeer, emoji, true)) return;
                 const now = Math.floor(Date.now() / 1000);
                 const reactionRumor = {
                     kind: 7,
@@ -1421,6 +1867,7 @@ ${this._emojiSectionsHtml()}`;
                     pubkey: reactor
                 };
                 await this._sendGiftWrapsAsync([reactor, peer], reactionRumor, null, null);
+                try { await this._bitchatNostrDmReactionSend(pmRow, peer, emoji, true, claim, me); } catch (_) { }
                 return;
             }
 
@@ -1431,6 +1878,7 @@ ${this._emojiSectionsHtml()}`;
                 if (removeGeohash) {
                     this.ensureGeoRelayDelivery(signedEvent, removeGeohash);
                 }
+                if (!lane) this._bitchatMirrorQueueSend(messageId, emoji, true);
             } else {
                 if (!this.reactions.has(messageId)) this.reactions.set(messageId, new Map());
                 const mr = this.reactions.get(messageId);

@@ -228,7 +228,7 @@ class _PollCardState extends ConsumerState<PollCard> {
               poll.question,
               style: TextStyle(
                 color: c.textBright,
-                fontSize: 15,
+                fontSize: fontSize,
                 fontWeight: FontWeight.w600,
                 height: 1.4,
               ),
@@ -240,6 +240,7 @@ class _PollCardState extends ConsumerState<PollCard> {
               poll: poll,
               option: poll.options[i],
               total: total,
+              fontSize: fontSize,
               selected: votedIndex == poll.options[i].index,
               avatarFor: (pk) => users[pk]?.profile?.picture,
               onTap: hasVoted
@@ -715,11 +716,13 @@ class PollOptionTile extends StatefulWidget {
     required this.selected,
     required this.avatarFor,
     required this.onTap,
+    this.fontSize = 15,
   });
 
   final Poll poll;
   final PollOption option;
   final int total;
+  final double fontSize;
   final bool selected;
   final String? Function(String pubkey) avatarFor;
   final VoidCallback? onTap;
@@ -808,7 +811,8 @@ class _PollOptionState extends State<PollOptionTile> {
                         Expanded(
                           child: Text(
                             option.text,
-                            style: TextStyle(color: c.text, fontSize: 13),
+                            style: TextStyle(
+                                color: c.text, fontSize: widget.fontSize - 2),
                           ),
                         ),
                         if (widget.total > 0)

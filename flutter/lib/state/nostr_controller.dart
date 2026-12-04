@@ -10,6 +10,7 @@ import '../core/crypto/bech32_codec.dart' as bech32;
 import '../core/crypto/key_format.dart'
     show normalizePrivkeyInput, normalizePubkeyInput;
 import '../core/crypto/bitchat.dart' as bitchat;
+import '../core/crypto/bitchat_react.dart';
 import '../core/crypto/crypto_worker.dart' show CryptoWorker;
 import '../core/crypto/gift_wrap.dart' as giftwrap;
 import '../core/crypto/keys.dart' as keys;
@@ -192,6 +193,7 @@ import '../services/storage/sealed_key_value.dart';
 import '../services/storage/secure_store.dart';
 import '../services/storage/storage_guard.dart';
 import 'app_state.dart';
+import 'bitchat_react_tx.dart';
 import 'fallback_notice.dart';
 import 'last_view.dart';
 import 'pm_only_mode.dart';
@@ -255,6 +257,8 @@ class NostrController {
       scheduleMicrotask(() => _releasePmPiece(id));
     };
     _ref.read(appStateProvider.notifier).onEditStored = _onEditStored;
+    _ref.read(appStateProvider.notifier).onBitchatReactionOn =
+        _notifyBitchatReaction;
     _ref.read(appStateProvider.notifier).pmPieceHeld =
         (id) => _pmPieceHolds.containsKey(id);
     _ref.read(appStateProvider.notifier).onKind0Stale = _refetchKind0;
@@ -2590,6 +2594,7 @@ class NostrController {
     // Channel mention notifications run after ingest so the store is current.
     if (event.kind == EventKind.geoChannel ||
         event.kind == EventKind.namedChannel) {
+      if (appState.isBitchatChannelControl(event)) return;
       // Register NIP-30 emoji so `:shortcode:` tokens render.
       final editOf = event.tagValue('edit') ?? '';
       final stored = _ref
@@ -3691,7 +3696,9 @@ class NostrController {
     // Ingest like an event from our own socket.
     if (parsed.kind == EventKind.geoChannel ||
         parsed.kind == EventKind.namedChannel) {
-      _ref.read(appStateProvider.notifier).ingestEvent(parsed);
+      final app = _ref.read(appStateProvider.notifier);
+      app.ingestEvent(parsed);
+      if (app.isBitchatChannelControl(parsed)) return;
       _maybeNotifyChannel(parsed);
       _maybeAwayReply(parsed);
     }
@@ -4929,6 +4936,10 @@ class NostrController {
       return;
     }
 
+    if (groupId == null &&
+        _takeBitchatDmReaction(u, appState, self, senderPubkey, blockedSender)) {
+      return;
+    }
     final anonAuthor = _isAnonBotPubkey(rumor['pubkey']);
     if (u.senderVerified &&
         !anonAuthor &&
@@ -8789,8 +8800,15 @@ class NostrController {
     }
 
     final supportToken = pmSupportTokenFor(recipientPubkey);
+    final sentRumor = PmLogic.withSupportToken(rumor, supportToken);
+    final ownNymId = _tagValue(rumor.tags, 'x');
+    if (plan.nym && ownNymId != null && ownNymId.isNotEmpty) {
+      _ref
+          .read(appStateProvider.notifier)
+          .markOwnRumorId(ownNymId, sentRumor.computeId());
+    }
     final sent = await service.publishPM(
-      rumor: PmLogic.withSupportToken(rumor, supportToken),
+      rumor: sentRumor,
       recipientPubkey: recipientPubkey,
       settings: _msgSettings,
       onWrap: onWrap,
@@ -12506,7 +12524,13 @@ class NostrController {
     final remove = existing.any((r) => r.emoji == emoji && r.userReacted);
 
     final meshBridge = _ref.read(meshControllerProvider.notifier).bridge;
-    final mesh = meshBridge != null && meshBridge.shouldSendOverMesh(state.view)
+    final meshStable = meshBridge?.bitchatMeshStableId(laneMsg);
+    final meshChannel = state.view.kind == ViewKind.channel &&
+        state.view.id.toLowerCase() == 'mesh';
+    final mesh = meshStable == null &&
+            !meshChannel &&
+            meshBridge != null &&
+            meshBridge.shouldSendOverMesh(state.view)
         ? meshBridge
         : null;
 
@@ -12518,12 +12542,19 @@ class NostrController {
       reactorNym: state.selfNym,
     );
 
+    if (meshStable != null) {
+      meshBridge!.sendBitchatChannelReaction(messageId, meshStable, emoji,
+          remove: remove);
+      return true;
+    }
+
     // Reactions in mesh conversations go out over BLE.
     if (mesh != null) {
       final wireId = (kind == '1059' || kind == '14')
           ? (appState.messageById(messageId)?.nymMessageId ?? messageId)
           : messageId;
-      mesh.sendReaction(state.view, wireId, emoji, remove: remove);
+      mesh.sendReaction(state.view, wireId, emoji,
+          remove: remove, row: laneMsg);
       return true;
     }
 
@@ -12558,6 +12589,121 @@ class NostrController {
       channel: channel,
       remove: remove,
     );
+    if (kind == '20000') _queueBitchatMirror(messageId, emoji, remove);
+    return true;
+  }
+
+  Future<void> _bitchatMirrorTail = Future<void>.value();
+  final Map<String, List<int>> _bitchatMirrorPerKey = {};
+  final List<int> _bitchatMirrorRecent = [];
+  String _bitchatMirrorPk = '';
+
+  @visibleForTesting
+  Future<void> get bitchatMirrorIdleForTest => _bitchatMirrorTail;
+
+  void _queueBitchatMirror(String messageId, String emoji, bool remove) {
+    _bitchatMirrorTail = _bitchatMirrorTail.then((_) async {
+      try {
+        await _bitchatMirror(messageId, emoji, remove);
+      } catch (_) {}
+    });
+  }
+
+  Map<String, int> _bitchatSentLoad(String key) {
+    final out = <String, int>{};
+    final raw = _ref.read(keyValueStoreProvider).getString(key);
+    if (raw == null || raw.isEmpty) return out;
+    try {
+      final rows = jsonDecode(raw);
+      final floor = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400;
+      if (rows is List) {
+        for (final r in rows) {
+          if (r is List && r.length > 1 && r[0] is String && r[1] is int && (r[1] as int) >= floor) {
+            out[r[0] as String] = r[1] as int;
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  Future<void> _bitchatSentSave(String key, Map<String, int> sent) async {
+    final kv = _ref.read(keyValueStoreProvider);
+    final rows = [for (final e in sent.entries) [e.key, e.value]];
+    final kept = rows.length > 500 ? rows.sublist(rows.length - 500) : rows;
+    if (kept.isEmpty) {
+      await kv.remove(key);
+    } else {
+      await kv.setString(key, jsonEncode(kept));
+    }
+  }
+
+  bool _bitchatMirrorAllowed(String pk, String entry, int nowMs) {
+    if (_bitchatMirrorPk != pk) {
+      _bitchatMirrorPk = pk;
+      _bitchatMirrorPerKey.clear();
+      _bitchatMirrorRecent.clear();
+    }
+    _bitchatMirrorRecent.removeWhere((at) => nowMs - at >= 60000);
+    final mine = (_bitchatMirrorPerKey[entry] ?? const <int>[])
+        .where((at) => nowMs - at < 600000)
+        .toList();
+    if (mine.isEmpty) {
+      _bitchatMirrorPerKey.remove(entry);
+    } else {
+      _bitchatMirrorPerKey[entry] = mine;
+    }
+    return _bitchatMirrorRecent.length < 4 && mine.length < 2;
+  }
+
+  void _bitchatMirrorNote(String entry, int nowMs) {
+    _bitchatMirrorRecent.add(nowMs);
+    (_bitchatMirrorPerKey[entry] ??= <int>[]).add(nowMs);
+    if (_bitchatMirrorPerKey.length > 500) {
+      _bitchatMirrorPerKey.remove(_bitchatMirrorPerKey.keys.first);
+    }
+  }
+
+  Future<bool> _bitchatMirror(String messageId, String emoji, bool remove) async {
+    final e = emoji == '+' ? '\u2764\uFE0F' : emoji;
+    if (!BitchatReact.isStrictReactionEmoji(e)) return false;
+    final gh = _ref.read(appStateProvider.notifier).bitchatMirrorChannel(messageId);
+    if (gh == null) return false;
+    final service = _service;
+    final identity = _identity;
+    if (service == null || !service.canSign || identity == null) return false;
+    final pk = identity.pubkey;
+    final storeKey = StorageKeys.bitchatReactSentFor(pk);
+    final entry = '$messageId|$e';
+    final sent = _bitchatSentLoad(storeKey);
+    if (remove != sent.containsKey(entry)) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!_bitchatMirrorAllowed(pk, entry, nowMs)) return false;
+    final nowSec = nowMs ~/ 1000;
+    final createdAt = remove ? max(nowSec, (sent[entry] ?? 0) + 1) : nowSec;
+    await _awaitAttestBadge();
+    if (!identical(_service, service) || _identity?.pubkey != pk) return false;
+    final ev = await service.publishChannelMessage(
+      channelKey: gh,
+      content: BitchatReact.encode(messageId, e),
+      nym: _wireNym(identity),
+      geohash: gh,
+      powDifficulty: _ref.read(settingsProvider.notifier).powDifficulty,
+      createdAtSec: createdAt,
+      extraTags: [
+        ['expiration', '${createdAt + 86400}'],
+      ],
+    );
+    if (ev == null) return false;
+    _bitchatMirrorNote(entry, nowMs);
+    _noteLocalEcho(ev.id);
+    final fresh = _bitchatSentLoad(storeKey);
+    if (remove) {
+      fresh.remove(entry);
+    } else {
+      fresh[entry] = createdAt;
+    }
+    await _bitchatSentSave(storeKey, fresh);
     return true;
   }
 
@@ -12814,11 +12960,126 @@ class NostrController {
       ],
       content: emoji,
     );
-    return service.publishGiftWrappedRumor(
+    final sent = await service.publishGiftWrappedRumor(
       rumor: rumor,
       recipients: [identity.pubkey, peer],
       // Archive our copy and deposit the peer's so PM reactions restore from D1 on both sides.
       onWrap: _archiveSentWrap,
+    );
+    try {
+      await _sendBitchatDmReaction(row ?? appState.messageById(messageId),
+          peer, emoji, remove, service, identity);
+    } catch (_) {}
+    return sent;
+  }
+
+  bool _knownBitchatPeer(String peer, Message row) {
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (_pqRegistry.keyFor(peer, nowSec: nowSec, enabled: true) != null) {
+      return false;
+    }
+    if (_bitchatUsers.contains(peer)) return true;
+    if (row.isOwn || row.viaMesh) return false;
+    if (_pqRegistry.isKnownNymchatClient(peer, nowSec: nowSec)) return false;
+    return (row.bitchatMessageId?.isNotEmpty ?? false) ||
+        (row.bitchatMid?.isNotEmpty ?? false);
+  }
+
+  Future<void> _sendBitchatDmReaction(Message? row, String peer, String emoji,
+      bool remove, NostrService service, Identity identity) async {
+    if (row == null) return;
+    if (!identical(_service, service) || _identity?.pubkey != identity.pubkey) {
+      return;
+    }
+    if (peer.isEmpty || peer == identity.pubkey) return;
+    final tx = BitchatReactTx(_ref.read(keyValueStoreProvider), identity.pubkey);
+    final entry = 'dm|${row.id}|$emoji';
+    final has = tx.has(entry);
+    if (remove != has ||
+        !BitchatReact.isStrictReactionEmoji(emoji) ||
+        !_knownBitchatPeer(peer, row)) {
+      if (remove && has) await tx.note(entry, false);
+      return;
+    }
+    final content = BitchatReact.encode(PmLogic.bitchatTargetId(row), emoji);
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final privkey = identity.privkey;
+    if (privkey != null && !(service.signer?.isRemote ?? false)) {
+      final encoded = bitchat.encodeBitchatMessage(content, identity.pubkey,
+          recipientPubkey: peer);
+      final rumor = UnsignedEvent(
+        pubkey: identity.pubkey,
+        createdAt: nowSec,
+        kind: EventKind.dmRumor,
+        tags: const [],
+        content: encoded.content,
+      );
+      final wrap = await giftwrap.bitchatWrap(
+          rumor: rumor, senderPrivkey: privkey, recipientPubkey: peer);
+      if (!identical(_service, service) || _identity?.pubkey != identity.pubkey) {
+        return;
+      }
+      service.publishDmQueued(wrap, tier: NostrService.rumorTier(rumor, 1));
+    } else {
+      final ok = await service.publishGiftWrappedRumor(
+        rumor: UnsignedEvent(
+          pubkey: identity.pubkey,
+          createdAt: nowSec,
+          kind: EventKind.dmRumor,
+          tags: [
+            ['p', peer],
+          ],
+          content: content,
+        ),
+        recipients: [peer],
+      );
+      if (!ok) return;
+    }
+    await tx.note(entry, !remove);
+  }
+
+  bool _takeBitchatDmReaction(GiftWrapUnwrapped u, AppStateNotifier appState,
+      String self, String senderPubkey, bool blockedSender) {
+    final rumor = u.rumor;
+    if ((rumor['kind'] as num?)?.toInt() != EventKind.dmRumor) return false;
+    final content = rumor['content'];
+    if (content is! String) return false;
+    final rx = BitchatReact.parse(content);
+    if (rx == null) return false;
+    if (senderPubkey.isEmpty || senderPubkey == self || blockedSender) {
+      return true;
+    }
+    final scope = _ref.read(settingsProvider).acceptPMs;
+    if (scope == 'disabled') return true;
+    if (scope == 'friends' &&
+        !_ref.read(appStateProvider).isFriend(senderPubkey)) {
+      return true;
+    }
+    appState.takeBitchatReaction(
+      id: 'dm:${u.wrapId.toUpperCase()}',
+      pubkey: senderPubkey,
+      createdAt: (rumor['created_at'] as num?)?.toInt() ?? 0,
+      shortId: rx.shortId,
+      emoji: rx.emoji,
+      key: PmLogic.pmStorageKey(senderPubkey),
+    );
+    return true;
+  }
+
+  void _notifyBitchatReaction(String eventId, String reactor, Message target,
+      String emoji, int createdAt, String key) {
+    final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
+    final pm = key.startsWith('pm-');
+    _maybeNotifyReaction(
+      messageId: target.id,
+      reactorPubkey: reactor,
+      targetAuthorPubkey: target.isOwn && self.isNotEmpty ? self : target.pubkey,
+      emoji: emoji,
+      tsSec: createdAt,
+      eventId: eventId,
+      stableId: true,
+      route: pm ? key.substring(3) : reactor,
+      sourceKey: key,
     );
   }
 

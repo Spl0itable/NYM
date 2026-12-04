@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:uuid/uuid.dart';
 
+import '../../core/crypto/bitchat_react.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../features/messages/bitchat_verify.dart' show isBitchatVerifyContent;
 import 'dedup.dart';
@@ -416,8 +417,9 @@ class MeshService {
     String content, {
     String? channel,
     List<String>? mentions,
+    int? timestampMs,
   }) async {
-    final timestampMs = DateTime.now().millisecondsSinceEpoch;
+    final sentAtMs = timestampMs ?? DateTime.now().millisecondsSinceEpoch;
     // Named channels are Nymchat-only (0x54 TLV), AES-sealed when we hold the channel key.
     if (channel != null) {
       final encrypted = _channelCrypto.hasKey(channel);
@@ -425,7 +427,7 @@ class MeshService {
         id: _uuid.v4(),
         sender: _nicknameProvider(),
         content: encrypted ? '' : content,
-        timestampMs: timestampMs,
+        timestampMs: sentAtMs,
         senderPeerID: identity.peerID,
         channel: channel,
         mentions: mentions,
@@ -438,6 +440,7 @@ class MeshService {
         payload: msg.toBinaryPayload(),
         recipientID: kBroadcastRecipient,
         sign: true,
+        timestampMs: sentAtMs,
       );
       await _sendPacket(packet);
       _rememberOwnPublic(packet);
@@ -452,12 +455,13 @@ class MeshService {
       // 0xFF×8 recipient as bitchat-android; iOS sends null but accepts either.
       recipientID: kBroadcastRecipient,
       sign: true,
+      timestampMs: sentAtMs,
     );
     await _sendPacket(packet);
     _rememberOwnPublic(packet);
     return MeshMessageIdentity.stableId(
       senderIdHex: identity.peerID,
-      timestampMs: timestampMs,
+      timestampMs: packet.timestamp,
       content: content,
     );
   }
@@ -769,15 +773,30 @@ class MeshService {
     final peer = _peers[senderPeerID];
     final nickname = peer?.displayName ?? senderPeerID;
     _touchPeer(senderPeerID);
+    final stableId = MeshMessageIdentity.stableId(
+      senderIdHex: senderPeerID,
+      timestampMs: packet.timestamp,
+      content: content,
+    );
+    final rx = BitchatReact.parse(content);
+    if (rx != null) {
+      _reactions.add(MeshReactionEvent(
+        senderPeerID: senderPeerID,
+        targetId: rx.shortId,
+        emoji: rx.emoji,
+        isRemove: false,
+        reactorNick: nickname,
+        isDirect: false,
+        toggle: true,
+        packetId: stableId,
+      ));
+      return false;
+    }
     _publicMessages.add(MeshPublicMessage(
       senderPeerID: senderPeerID,
       senderNickname: nickname,
       content: content,
-      messageId: MeshMessageIdentity.stableId(
-        senderIdHex: senderPeerID,
-        timestampMs: packet.timestamp,
-        content: content,
-      ),
+      messageId: stableId,
       timestampMs: packet.timestamp,
       channel: null,
     ));
@@ -1710,13 +1729,14 @@ class MeshService {
     Uint8List? recipientID,
     bool sign = false,
     int? ttl,
+    int? timestampMs,
   }) async {
     final packet = BitchatPacket(
       version: packetVersionForPayload(payload.length),
       type: type,
       senderID: identity.peerIdBytes,
       recipientID: recipientID,
-      timestamp: DateTime.now().millisecondsSinceEpoch,
+      timestamp: timestampMs ?? DateTime.now().millisecondsSinceEpoch,
       payload: payload,
       ttl: ttl ?? MeshConstants.messageTtl,
     );

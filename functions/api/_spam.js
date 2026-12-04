@@ -3,6 +3,7 @@ import { verifyBadge, authorityPubkey } from './_attest.js';
 import { cacheRateTake } from './_shared.js';
 import { filterSetSync, forgetBlockedPubkey, reblockPubkey, NOPE_DDL } from './_filters.js';
 import { SPAM_LEXICON } from './_spam-lexicon.js';
+import { parse as parseBitchatReaction } from './_bitchat-react.js';
 
 export const SPAM_DDL = [
   "CREATE TABLE IF NOT EXISTS spam_config (key TEXT PRIMARY KEY, value TEXT)",
@@ -551,7 +552,7 @@ const GIBBERISH_MIN_WORDS = 3;
 const GIBBERISH_SHARE = 0.6;
 const REVIEWS_PER_SENDER = 3;
 const OWN_DOMAIN_RE = /(?:^|\.)(?:nymchat\.app|nymbot\.ai)$/;
-const RULE_MODELS = new Set(["rule", "label", "cache", "cross-ref", "peer", "chatter", "action"]);
+const RULE_MODELS = new Set(["rule", "label", "cache", "cross-ref", "peer", "chatter", "action", "reaction"]);
 const PRELOAD_MAX = 2000;
 const ROUTE_BROKEN_MS = 15 * 60000;
 const ROUTE_EMPTY_LIMIT = 3;
@@ -662,6 +663,7 @@ export function nymFamilyKey(key) {
 }
 
 export function innocuousKind(content) {
+  if (parseBitchatReaction(content)) return "reaction";
   if (isAppAction(content)) return "action";
   if (isShortChatter(content)) return "chatter";
   return "";
@@ -4302,7 +4304,7 @@ export async function auditNow(env, job, hooks) {
     v = { spam: true, confidence: 1, category: "muted-sender", language: "", model: "rule", reason: "the sender was muted while this message waited for its audit" };
     state.counters.rules++;
   } else if (innocuous && !senderSuspicious(job, dossier, settings)) {
-    v = { spam: false, confidence: 0.1, category: "ok", language: "", model: innocuous, reason: innocuous === "action" ? "app action (/slap, /hug) from a sender with a clean record" : "short chatter from a sender with a clean record" };
+    v = { spam: false, confidence: 0.1, category: "ok", language: "", model: innocuous, reason: innocuous === "action" ? "app action (/slap, /hug) from a sender with a clean record" : innocuous === "reaction" ? "bitchat reaction from a sender with a clean record" : "short chatter from a sender with a clean record" };
     state.counters.chatter++;
   } else if (!job.force && knownLabel(job, dossier) === "ok" && !ownSignals(job, dossier).length) {
     v = { spam: false, confidence: 0.1, category: "ok", language: "", model: "label", reason: "identical text was hand-labeled ok by an admin" };
@@ -4498,7 +4500,7 @@ async function runSample(env, context, job, e) {
     const res = await auditNow(env, job, { buffered: true, context });
     if (!res || !res.verdict) return;
     if (res.verdict.spam || (res.hard && res.hard.length)) { e.okRun = 0; e.oks = []; return; }
-    if (res.verdict.model === "chatter" || res.verdict.model === "action" || innocuousKind(job.content)) return;
+    if (res.verdict.model === "chatter" || res.verdict.model === "action" || res.verdict.model === "reaction" || innocuousKind(job.content)) return;
     e.okRun++;
     e.oks.push(job.id);
     if (e.okRun >= job.settings.unmuteAfterOk) await liftEngineMute(env, context, job.pubkey, e);

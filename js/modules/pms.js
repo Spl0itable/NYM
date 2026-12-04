@@ -145,6 +145,19 @@ Object.assign(NYM.prototype, {
         return msg;
     },
 
+    _pmRumorId(rumor) {
+        if (!rumor || typeof rumor !== 'object') return undefined;
+        if (typeof rumor.id === 'string' && rumor.id.length === 64) return rumor.id;
+        try { return window.NostrTools.getEventHash(rumor); } catch (_) { return undefined; }
+    },
+
+    _pmBitchatMid(rumor) {
+        const tag = rumor && Array.isArray(rumor.tags)
+            ? rumor.tags.find((t) => Array.isArray(t) && t[0] === 'bitchat-mid' && typeof t[1] === 'string' && t[1])
+            : null;
+        return tag ? tag[1] : undefined;
+    },
+
     _pmSendingAdopt(list, early, entry) {
         if (early && list.includes(early)) {
             Object.assign(early, entry);
@@ -734,6 +747,7 @@ Object.assign(NYM.prototype, {
                 eventKind: 1059,
                 bitchatMessageId,  // For tracking Bitchat delivery/read receipts
                 nymMessageId,  // Always store for reaction matching (peer may react using nymMessageId from x tag)
+                rumorId: plan.nym ? this._pmRumorId(rumor) : undefined,
                 threadRoot: threadRoot || undefined,
                 expiresAt: expirationTs || undefined,
                 senderVerified: true,
@@ -1423,6 +1437,7 @@ Object.assign(NYM.prototype, {
                     const eventTs = rumor.created_at || 0;
                     if (lastAction && lastAction.ts > eventTs) { return; }
                     this.reactionLastAction.set(actionKey, { action: isRemoval ? 'remove' : 'add', ts: eventTs });
+                    if (typeof this._bitchatRxYield === 'function') this._bitchatRxYield(reactionMessageId, emoji, senderPubkey, event.id);
 
                     if (isRemoval) {
                         const msgReactions = this.reactions.get(reactionMessageId);
@@ -1541,6 +1556,19 @@ Object.assign(NYM.prototype, {
             }
 
             if (!messageContent || !messageContent.trim()) return;
+
+            const bitchatRx = rumor.kind === 14 && window.BitchatReact
+                && !(rumor.tags || []).some(t => Array.isArray(t) && t[0] === 'g')
+                ? window.BitchatReact.parse(messageContent) : null;
+            if (bitchatRx) {
+                if (isOwn || blockedSender) return;
+                if (this.settings.acceptPMs === 'disabled' || (this.settings.acceptPMs === 'friends' && !this.isFriend(senderPubkey))) return;
+                const rxId = 'dm:' + String(event.id).toUpperCase();
+                if (parsed.messageId && this.bitchatUsers.has(senderPubkey) && !(this._bitchatRxIds && this._bitchatRxIds.has(rxId))) this.sendBitchatReceipt(parsed.messageId, 0x03, senderPubkey);
+                if (!window.BitchatReact.isStrictReactionEmoji(bitchatRx.emoji)) return;
+                this._bitchatRxTake({ id: rxId, pubkey: senderPubkey, created_at: tsSec, shortId: bitchatRx.shortId, emoji: bitchatRx.emoji, key: conversationKey, nym: '' });
+                return;
+            }
 
             const pmEditTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'edit' && t[1]);
             if (pmEditTag) {
@@ -1694,6 +1722,8 @@ Object.assign(NYM.prototype, {
                 anonWrap: anonCandidates.length ? true : undefined,
                 bitchatMessageId: parsed.messageId,  // For sending Bitchat read receipts
                 nymMessageId: nymMsgId,  // For sending Nymchat read receipts
+                rumorId: this._pmRumorId(rumor),
+                bitchatMid: this._pmBitchatMid(rumor),
                 threadRoot: (typeof this.threadRootFromRumorTags === 'function')
                     ? this.threadRootFromRumorTags(rumor.tags) : null,
                 replyTo: botReplyTo || undefined,
@@ -1733,6 +1763,7 @@ Object.assign(NYM.prototype, {
             else { list.push(msg); list.sort((a, b) => this._compareMessages(a, b)); }
             if (list.length > this.pmStorageLimit || (blockedSender && this._blockedOverCap(list))) list = this._storeTrim(list, this.pmStorageLimit, undefined, true);
             this.pmMessages.set(conversationKey, list);
+            if (this._bitchatRxOrphans && this._bitchatRxOrphans.size) this._bitchatRxRetry(conversationKey, msg);
             this._adoptBotThreadOrphans(msg, conversationKey);
             this.persistPMMessages(conversationKey);
             if (isOwn) this._applyEarlyReceipt(msg, conversationKey);

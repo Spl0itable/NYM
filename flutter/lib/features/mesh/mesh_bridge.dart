@@ -7,7 +7,8 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../features/pms/pm_logic.dart' show ReceiptInfo;
+import '../../core/crypto/bitchat_react.dart';
+import '../../features/pms/pm_logic.dart' show PmLogic, ReceiptInfo;
 import '../../models/channel.dart';
 import '../../models/message.dart';
 import '../../models/nostr_event.dart';
@@ -28,6 +29,7 @@ import '../media_notes/media_notes.dart';
 import '../i18n/i18n.dart';
 import 'ghost_mode.dart';
 import '../../state/app_state.dart';
+import '../../state/bitchat_react_tx.dart';
 import '../../state/nostr_controller.dart';
 import 'mesh_controller.dart';
 import 'mesh_diagnostics.dart';
@@ -631,6 +633,18 @@ class MeshBridge {
     if (_favoriteNotice(msg)) return;
     final pubkey = _pubkeyForPeerId(msg.senderPeerID);
     if (_pmRefused(pubkey)) return;
+    final rx = BitchatReact.parse(msg.content);
+    if (rx != null) {
+      _app.takeBitchatReaction(
+        id: 'dm:${msg.messageId.toUpperCase()}',
+        pubkey: pubkey,
+        createdAt: msg.timestampMs ~/ 1000,
+        shortId: rx.shortId,
+        emoji: rx.emoji,
+        key: 'pm-$pubkey',
+      );
+      return;
+    }
     // Mesh-only until a linked announce upgrades the peer, since a DM can precede its announce.
     final peer = _service.peerById(msg.senderPeerID);
     if (peer != null) {
@@ -720,6 +734,20 @@ class MeshBridge {
 
   void _onReaction(MeshReactionEvent e) {
     if (e.emoji.isEmpty || e.targetId.isEmpty) return;
+    if (e.toggle) {
+      final reactor = _pubkeyForPeerId(e.senderPeerID);
+      if (reactor == _appState.selfPubkey || e.packetId.isEmpty) return;
+      _app.takeBitchatReaction(
+        id: 'mesh:${e.packetId}',
+        pubkey: reactor,
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        shortId: e.targetId,
+        emoji: e.emoji,
+        key: '#$kMeshNearbyChannel',
+        nym: e.reactorNick,
+      );
+      return;
+    }
     // Only react to a message we hold, canonicalized to its stored id.
     final existing = _app.messageById(e.targetId);
     if (existing == null) return;
@@ -736,18 +764,50 @@ class MeshBridge {
     );
   }
 
+  BitchatReactTx get _bitchatTx =>
+      BitchatReactTx(_ref.read(keyValueStoreProvider), _appState.selfPubkey);
+
   /// Sends an emoji reaction to [targetId] over the mesh.
   void sendReaction(ChatView view, String targetId, String emoji,
-      {required bool remove}) {
+      {required bool remove, Message? row}) {
     if (view.kind == ViewKind.channel) {
+      if (view.id.toLowerCase() == kMeshNearbyChannel) return;
       unawaited(_service.sendChannelReaction(targetId, emoji, remove));
     } else if (view.kind == ViewKind.pm) {
       final peerId = peerIdForPubkey(view.id);
-      if (peerId != null) {
-        unawaited(
-            _service.sendPrivateReaction(peerId, targetId, emoji, remove));
-      }
+      if (peerId == null || row == null) return;
+      if (!BitchatReact.isStrictReactionEmoji(emoji)) return;
+      final tx = _bitchatTx;
+      final entry = 'dm|${row.id}|$emoji';
+      if (remove != tx.has(entry)) return;
+      unawaited(_service
+          .sendPrivateMessage(
+              peerId, BitchatReact.encode(PmLogic.bitchatTargetId(row), emoji))
+          .then((_) => tx.note(entry, !remove), onError: (_) {}));
     }
+  }
+
+  static final RegExp _stableIdRe = RegExp(r'^[0-9a-f]{32}$');
+
+  String? bitchatMeshStableId(Message? m) {
+    if (m == null || !_service.isRunning) return null;
+    if ((m.channel ?? '').toLowerCase() != kMeshNearbyChannel) return null;
+    final alias = m.meshAlias;
+    if (alias != null && alias.isNotEmpty) return alias;
+    if (m.viaMesh && _stableIdRe.hasMatch(m.id)) return m.id;
+    return null;
+  }
+
+  void sendBitchatChannelReaction(
+      String messageId, String stableId, String emoji,
+      {required bool remove}) {
+    if (!BitchatReact.isStrictReactionEmoji(emoji)) return;
+    final tx = _bitchatTx;
+    final entry = 'mesh|$messageId|$emoji';
+    if (remove != tx.has(entry)) return;
+    unawaited(_service
+        .sendPublicMessage(BitchatReact.encode(stableId, emoji))
+        .then((_) => tx.note(entry, !remove), onError: (_) {}));
   }
 
   /// Typing indicator for the active mesh view; the receiver expires it after ~5s.
@@ -874,7 +934,9 @@ class MeshBridge {
       final meshId = await _service.sendPublicMessage(
         content,
         channel: view.id.toLowerCase() == kMeshNearbyChannel ? null : channel,
+        timestampMs: echo?.ms,
       );
+      echo?.meshAlias = meshId;
       // The echo stays; the round trip is deduped on ingest.
       _queueForNostr(
         kind: MeshOutboxKind.channel,

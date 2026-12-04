@@ -98,6 +98,7 @@
             this.nostrLink = opts.nostrLink || (() => null);
             this.onPublicMessage = opts.onPublicMessage || (() => { });
             this.onPrivateMessage = opts.onPrivateMessage || (() => { });
+            this.onReaction = opts.onReaction || null;
             this.onNymShare = opts.onNymShare || (() => { });
             this.acksPrivateMessage = opts.acksPrivateMessage || null;
             this.onReceipt = opts.onReceipt || (() => { });
@@ -749,7 +750,8 @@
             });
             await this._send(meshPacket);
             await this._rememberOwnPublic(meshPacket);
-            return null;
+            if (!G.BitchatReact) return null;
+            return G.BitchatReact.meshStableId(P().toHex(meshPacket.senderID), meshPacket.timestamp, content);
         }
 
         /// Sends a private message to [peerID], handshaking first if needed.
@@ -903,6 +905,7 @@
                 case T.announce: await this._handleAnnounce(packet, senderPeerID, rssi); break;
                 case T.message: withheld = this._handlePublicMessage(packet, senderPeerID); break;
                 case T.nymChannelMessage: withheld = await this._handleChannelMessage(packet, senderPeerID); break;
+                case T.nymReaction: this._handleNymReaction(packet, senderPeerID); break;
                 case T.fileTransfer:
                     if (forUs) this._handleFile(packet, senderPeerID, directedToUs);
                     break;
@@ -1024,6 +1027,35 @@
             if (packet.type !== T.nymChannelMessage) return false;
             const msg = P().decodeBitchatMessage(packet.payload);
             return !!msg && !msg.isEncrypted && this._dropsPublic(msg.content);
+        }
+
+        _handleNymReaction(packet, senderPeerID) {
+            const d = packet.payload;
+            if (!this.onReaction || !d || !d.length) return;
+            let off = 1;
+            const read = () => {
+                if (off >= d.length) return null;
+                const len = d[off++];
+                if (off + len > d.length) return null;
+                const out = P().utf8d.decode(d.subarray(off, off + len));
+                off += len;
+                return out;
+            };
+            const targetId = read();
+            const emoji = read();
+            if (!targetId || !emoji) return;
+            const nick = read() || '';
+            const peer = this._touchPeer(senderPeerID);
+            try {
+                this.onReaction({
+                    senderPeerID,
+                    senderNostrPubkey: peer && peer.nostrPubkey,
+                    targetId,
+                    emoji,
+                    isRemove: (d[0] & 0x01) !== 0,
+                    reactorNick: nick || (peer && peer.nickname) || '',
+                });
+            } catch (_) { }
         }
 
         _handlePublicMessage(packet, senderPeerID) {

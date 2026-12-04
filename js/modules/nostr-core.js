@@ -520,6 +520,11 @@ Object.assign(NYM.prototype, {
                 return;
             }
 
+            if (event.kind === 20000 && window.BitchatReact && window.BitchatReact.parse(event.content)) {
+                this._ingestBitchatReaction(event, geohash, rawNym || '');
+                return;
+            }
+
             const senderBlocked = event.pubkey !== this.pubkey && !!(this.blockedUsers && this.blockedUsers.has(event.pubkey));
 
             // Automatic heuristics run only in direct mode; the relay-pool proxy already filters.
@@ -685,7 +690,8 @@ Object.assign(NYM.prototype, {
                 // Committed NIP-13 target, or null without a nonce tag; proven work is recomputed from the id.
                 powTarget: this._powTargetFromEvent(event),
                 quoted: intakeQuoted.length ? intakeQuoted : undefined,
-                people: intakePeople
+                people: intakePeople,
+                ...(meshReplayTag ? { meshAlias: meshReplayTag[1] } : {})
             };
             if (emojiHidden) this._holdEmojiTags(message, event.tags);
 
@@ -694,6 +700,7 @@ Object.assign(NYM.prototype, {
                     this._botReplyLanded(geohash, event);
                 }
                 this.displayMessage(message);
+                if (this._bitchatRxOrphans && this._bitchatRxOrphans.size) this._bitchatRxRetry(`#${geohash}`, message);
                 if (!message._spamGated && !(message.pubkey !== this.pubkey && this.isContentHidden(message))) {
                     this.updateUserPresence(nym, event.pubkey, message.channel, geohash, event.created_at, !!rawNym);
                 }
@@ -3688,7 +3695,7 @@ Object.assign(NYM.prototype, {
 
             return true;
         } catch (error) {
-            this.displaySystemMessage(this.uiText('Failed to send message: {error}', { error: error.message }));
+            if (!(opts && opts.quiet)) this.displaySystemMessage(this.uiText('Failed to send message: {error}', { error: error.message }));
             return false;
         }
     },

@@ -2095,7 +2095,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
                 child: _authorLine(
                   c,
                   self: self,
-                  size: 11,
+                  size: fontSize - 4,
                   flairSize: 20,
                 ),
               ),

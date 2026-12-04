@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -259,7 +261,9 @@ class _PublicStreamRowState extends State<PublicStreamRow> {
       TextStyle suffix) {
     final codes =
         ref.watch(liveCustomEmojiProvider.select((s) => s.codeToUrl));
-    final side = MediaQuery.textScalerOf(context).scale(NymType.sm) * 1.25;
+    final side =
+        MediaQuery.textScalerOf(context).scale(style.fontSize ?? NymType.sm) *
+            1.25;
     return [
       for (final p in widget.parts.parts)
         if (p.kind == 'e' && codes[p.value] != null)
@@ -344,13 +348,13 @@ class _PublicStreamRowState extends State<PublicStreamRow> {
     final contrast = context.highContrast;
     final base = stripPubkeySuffix(widget.author.isEmpty ? tr('anon') : widget.author);
     final suffix = '#${getPubkeySuffix(widget.pubkey)}';
-    final size = NymType.sm;
     final text = widget.text;
     return Consumer(builder: (context, ref, _) {
       final when = ref.watch(rowClockProvider.select((_) => relativeTime(
           DateTime.now().millisecondsSinceEpoch, widget.ts, _ui)));
-      final (theme, colorful, bubbles) = ref.watch(settingsProvider
-          .select((s) => (s.theme, s.colorfulMessages, s.useBubbles)));
+      final (theme, colorful, bubbles, textSize) = ref.watch(settingsProvider
+          .select((s) => (s.theme, s.colorfulMessages, s.useBubbles, s.textSize)));
+      final size = textSize - 3.0;
       final blurSetting = ref.read(settingsProvider.notifier).blurImages;
       final cos = ref.watch(userCosmeticsProvider(widget.pubkey));
       final bitchat = theme == NymThemeKey.bitchat && !widget.own
@@ -363,7 +367,7 @@ class _PublicStreamRowState extends State<PublicStreamRow> {
           fontWeight: FontWeight.w600);
       final body = TextStyle(
         fontSize: size,
-        height: kSidebarSubLine / size,
+        height: math.max(kSidebarSubLine, size * 1.3) / size,
         fontWeight: FontWeight.w400,
         fontStyle: FontStyle.normal,
         color: channelBodyTextColor(c,

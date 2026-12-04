@@ -245,7 +245,10 @@
                 && c.isHistorical === m.isHistorical
                 && c.slowHeld === m.slowHeld
                 && c.heldTags === m.heldTags
-                && c.pqPending === m.pqPending) {
+                && c.pqPending === m.pqPending
+                && c.meshAlias === m.meshAlias
+                && c.rumorId === m.rumorId
+                && c.bitchatMid === m.bitchatMid) {
                 return c.ser;
             }
             const ser = {
@@ -296,6 +299,9 @@
                 ...(m.anonSender ? { anonSender: true } : {}),
                 ...(m.anonWrap ? { anonWrap: true } : {}),
                 ...(m.pqPending ? { pqPending: true } : {}),
+                ...(m.meshAlias ? { meshAlias: m.meshAlias } : {}),
+                ...(m.rumorId ? { rumorId: m.rumorId } : {}),
+                ...(m.bitchatMid ? { bitchatMid: m.bitchatMid } : {}),
                 ...(Array.isArray(m.people) && m.people.length ? { people: m.people.slice() } : {}),
                 ...(m.isNotice && m.notice ? { isNotice: true, notice: { type: m.notice.type, target: m.notice.target, actor: m.notice.actor } } : {}),
                 ...(Array.isArray(m.quoted) && m.quoted.length ? { quoted: m.quoted.slice() } : {}),
@@ -319,7 +325,10 @@
                     isHistorical: m.isHistorical,
                     slowHeld: m.slowHeld,
                     heldTags: m.heldTags,
-                    pqPending: m.pqPending
+                    pqPending: m.pqPending,
+                    meshAlias: m.meshAlias,
+                    rumorId: m.rumorId,
+                    bitchatMid: m.bitchatMid
                 },
                 writable: true,
                 configurable: true,
@@ -943,13 +952,19 @@
                 await this._hydrateDedupSets();
                 const bridgeDone = !!this._bridgeCacheDone;
                 const dropCached = this._cachedBlobFilter(channels, bridgeDone);
+                const bitchatRows = [];
+                const bitchatPmRows = [];
+                const BR = typeof window !== 'undefined' ? window.BitchatReact : null;
                 for (const c of channels) {
                     if (!c || !c.key || !Array.isArray(c.messages)) continue;
                     let msgs = [];
                     let blobs = 0;
+                    let rxDropped = 0;
+                    const rxKey = !!BR && typeof this._bitchatRxRowKey === 'function' && this._bitchatRxRowKey(c.key);
                     for (const m of c.messages) {
                         await breathe();
                         if (dropCached(m)) { blobs++; continue; }
+                        if (rxKey && m && BR.parse(m.content)) { bitchatRows.push({ id: m.id, pubkey: m.pubkey, created_at: m.created_at, content: m.content, author: m.author, key: c.key }); rxDropped++; continue; }
                         msgs.push(this._hydrateMessage(m));
                     }
                     if (blobs) this._purgedCachedBlobs = (this._purgedCachedBlobs || 0) + blobs;
@@ -959,7 +974,7 @@
                     // breathe() may have let a live event land for this key; merge so neither side is dropped.
                     this.messages.set(c.key, this._mergeCachedMessages(this.messages.get(c.key), msgs, c.key));
                     loadedChannelKeys.push(c.key);
-                    if (this._healHydratedEdits(this.messages.get(c.key), msgs) || blobs) this.persistChannelMessages(c.key);
+                    if (this._healHydratedEdits(this.messages.get(c.key), msgs) || blobs || rxDropped) this.persistChannelMessages(c.key);
                     if (this.pendingQuote && typeof this._refreshPendingQuote === 'function') this._refreshPendingQuote();
                 }
                 if (!bridgeDone) {
@@ -1005,13 +1020,24 @@
                         }
                         if (!Array.isArray(rawMsgs)) continue;
                         const msgs = [];
+                        let pmRxDropped = 0;
+                        const pmRxKey = !!BR && typeof p.key === 'string' && p.key.startsWith('pm-') && typeof this._bitchatRxTake === 'function';
                         for (const m of rawMsgs) {
                             await breathe();
+                            const pmRx = pmRxKey && m && !m.isOwn && typeof m.pubkey === 'string' ? BR.parse(m.content) : null;
+                            if (pmRx) {
+                                pmRxDropped++;
+                                if (BR.isStrictReactionEmoji(pmRx.emoji) && !(this.blockedUsers && this.blockedUsers.has(m.pubkey))) {
+                                    const rxId = (m.isMesh && m.nymMessageId) || m.id;
+                                    bitchatPmRows.push({ id: 'dm:' + String(rxId).toUpperCase(), pubkey: m.pubkey, created_at: m.created_at || 0, shortId: pmRx.shortId, emoji: pmRx.emoji, key: p.key, nym: '', quiet: true });
+                                }
+                                continue;
+                            }
                             msgs.push(this._hydrateMessage(m));
                         }
                         // Merged, not skipped, same as the channels above.
                         this.pmMessages.set(p.key, this._mergeCachedMessages(this.pmMessages.get(p.key), msgs, p.key));
-                        if (this._healHydratedEdits(this.pmMessages.get(p.key), msgs)) this.persistPMMessages(p.key);
+                        if (this._healHydratedEdits(this.pmMessages.get(p.key), msgs) || pmRxDropped) this.persistPMMessages(p.key);
                         if (this.pendingQuote && typeof this._refreshPendingQuote === 'function') this._refreshPendingQuote();
                         if (typeof this._pruneForeignBotThreads === 'function') this._pruneForeignBotThreads(p.key);
                     }
@@ -1062,6 +1088,7 @@
                         this._cacheDelete('reactions', r.messageId);
                         continue;
                     }
+                    if (Array.isArray(r.bitchat) && typeof this._bitchatRxRestore === 'function') this._bitchatRxRestore(r.messageId, r.bitchat);
                     if (this.reactions.has(r.messageId)) continue;
                     const emojiMap = new Map();
                     for (const [emoji, reactors] of r.entries) {
@@ -1070,6 +1097,11 @@
                     }
                     if (emojiMap.size > 0) this.reactions.set(r.messageId, emojiMap);
                 }
+
+                if (bitchatRows.length && typeof this._bitchatRxFromRow === 'function') {
+                    for (const row of bitchatRows) this._bitchatRxFromRow(row);
+                }
+                for (const rx of bitchatPmRows) this._bitchatRxTake(rx);
 
                 // PM/group bubbles render keyed by nymMessageId; migrate reactions cached under the event ID.
                 if (typeof this._migrateReactionKey === 'function') {
@@ -1414,16 +1446,19 @@
             if (!messageId || this._cacheDisabled) return;
             this._schedulePersist('rx', messageId, () => {
                 const r = this.reactions.get(messageId);
-                if (!r || r.size === 0) {
+                const bitchat = typeof this._bitchatRxEntries === 'function' ? this._bitchatRxEntries(messageId) : null;
+                if ((!r || r.size === 0) && !bitchat) {
                     this._cacheDelete('reactions', messageId);
                     return;
                 }
                 if (this._pmCacheOff() && !this._isChannelReactionTarget(messageId)) return;
                 const entries = [];
-                for (const [emoji, reactorMap] of r.entries()) {
-                    entries.push([emoji, Array.from(reactorMap.entries())]);
+                if (r) {
+                    for (const [emoji, reactorMap] of r.entries()) {
+                        entries.push([emoji, Array.from(reactorMap.entries())]);
+                    }
                 }
-                this._cachePut('reactions', { messageId, entries });
+                this._cachePut('reactions', bitchat ? { messageId, entries, bitchat } : { messageId, entries });
                 this._scheduleTrim();
             });
         },
@@ -1465,7 +1500,9 @@
             const ids = [m.id];
             if (m.nymMessageId && m.nymMessageId !== m.id) ids.push(m.nymMessageId);
             for (const id of ids) {
-                if (this.reactions && this.reactions.delete(id)) {
+                const hadReactions = !!(this.reactions && this.reactions.delete(id));
+                const hadBitchat = !!(this._bitchatRx && this._bitchatRx.delete(id));
+                if (hadReactions || hadBitchat) {
                     this._cacheDelete('reactions', id);
                 }
                 if (this.renderedMessageIds) this.renderedMessageIds.delete(id);

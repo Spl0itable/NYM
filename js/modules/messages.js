@@ -2066,7 +2066,7 @@ Object.assign(NYM.prototype, {
         const reactionRow = messageEl.classList.contains('message');
         if (this.reactions && reactionRow && typeof this._updateMessageReactionsEl === 'function') {
             const reactionMsgId = (message.isPM && message.nymMessageId) ? message.nymMessageId : message.id;
-            if (reactionMsgId && this.reactions.has(reactionMsgId)) {
+            if (reactionMsgId && (this.reactions.has(reactionMsgId) || (this._bitchatRx && this._bitchatRx.has(reactionMsgId)))) {
                 this._updateMessageReactionsEl(reactionMsgId, messageEl);
             }
         }
