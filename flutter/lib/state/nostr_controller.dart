@@ -1673,6 +1673,19 @@ class NostrController {
     final open =
         view.kind == ViewKind.channel && view.id.isNotEmpty ? view.id : null;
     if (open != null) keys.add(open);
+    if (sinceSec > 0) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final visible = <String>{
+        if (open != null) open.toLowerCase(),
+        for (final g in _columnGeohashes) g.toLowerCase(),
+      };
+      keys.removeWhere((k) {
+        final name = k.toLowerCase();
+        if (visible.contains(name)) return false;
+        final at = _archiveFailedAt[name] ?? 0;
+        return at > 0 && now - at < _kArchiveSweepFailBackoffMs;
+      });
+    }
     if (!paced) {
       await _backfillChannelArchivesFor(keys, force: force, sinceSec: sinceSec);
       return;
@@ -1690,6 +1703,10 @@ class NostrController {
   }
 
   final Map<String, int> _archiveRestoredAt = {};
+
+  final Map<String, int> _archiveFailedAt = {};
+
+  static const int _kArchiveSweepFailBackoffMs = 10 * 60 * 1000;
 
   int _lossAtMs = 0;
 
@@ -15029,7 +15046,12 @@ class NostrController {
         const Duration(seconds: 10),
         onTimeout: () => const <Map<String, dynamic>>[],
       );
-      if (answered) _archiveRestoredAt[name] = startedAt;
+      if (answered) {
+        _archiveRestoredAt[name] = startedAt;
+        _archiveFailedAt.remove(name);
+      } else {
+        _archiveFailedAt[name] = DateTime.now().millisecondsSinceEpoch;
+      }
       final selfPk = _identity?.pubkey;
       final appState = _ref.read(appStateProvider.notifier);
       final restored = (await verifiedRows(events, _verifyArchived,

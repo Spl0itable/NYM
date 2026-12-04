@@ -1753,6 +1753,7 @@ async function handleChannelAction(context, body) {
       }
     }
     var rows = [];
+    var archiveFailed = false;
     try {
       var cph = reqChannels.map(function () { return "?"; }).join(",");
       var authorClause = reqAuthors.length
@@ -1762,9 +1763,7 @@ async function handleChannelAction(context, body) {
         "SELECT id, kind, pubkey, json, stored_at FROM events WHERE channel IN (" + cph + ")"
         + authorClause + " AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC LIMIT ?"
       ).bind(...reqChannels, ...reqAuthors, floorSec, Math.floor(Date.now() / 1000) + CHANNEL_FUTURE_SKEW_S, isSingle ? 500 : 1500).all()).results || [];
-    } catch (e) {
-      return json({ error: "Archive unavailable. Try again shortly." }, 503);
-    }
+    } catch (e) { rows = []; archiveFailed = true; }
     var legacyIds = new Set();
     if (legacyKeys.length) {
       try {
@@ -1775,9 +1774,7 @@ async function handleChannelAction(context, body) {
         var legacyOwn = legacyRows.filter(function (r) { return legacyNames.has(archiveRowName(r)); });
         for (var li = 0; li < legacyOwn.length; li++) legacyIds.add(legacyOwn[li].id);
         rows = archiveRowsMerged(rows, legacyOwn, isSingle ? 500 : 1500);
-      } catch (e) {
-        return json({ error: "Archive unavailable. Try again shortly." }, 503);
-      }
+      } catch (e) { archiveFailed = true; }
     }
     rows = rows.filter(function (r) { return !archivedBlobRow(r) && !archivedBridgeRow(r); });
     var gateC = await filterSet(env);
@@ -1867,7 +1864,7 @@ async function handleChannelAction(context, body) {
       } catch (e) { }
     }
     var encoder = new TextEncoder();
-    var cacheBuf = (isSingle && !since && !reqAuthors.length) ? [] : null;
+    var cacheBuf = (isSingle && !since && !reqAuthors.length && !archiveFailed) ? [] : null;
     var stream = new ReadableStream({
       start(controller) {
         for (var i = 0; i < rows.length; i++) {

@@ -4779,7 +4779,8 @@ Object.assign(NYM.prototype, {
                 let done = false;
                 let timer = null;
                 const cap = new Promise((resolve) => { timer = setTimeout(() => resolve(false), limit); });
-                try { done = await Promise.race([this.channelRestoreManyFromD1([name], { force: !!opts.force, since: opts.since }), cap]); } catch (_) { done = false; }
+                const sweep = !(opts.visible instanceof Set && opts.visible.has(String(name).toLowerCase()));
+                try { done = await Promise.race([this.channelRestoreManyFromD1([name], { force: !!opts.force, since: opts.since, sweep }), cap]); } catch (_) { done = false; }
                 clearTimeout(timer);
                 if (!done) ok = false;
             }
@@ -4797,7 +4798,15 @@ Object.assign(NYM.prototype, {
         const wanted = blocked ? keys.filter((k) => !blocked.has(String(k || '').toLowerCase()) && !blocked.has(k)) : keys;
         const open = this.inPMMode ? '' : (this.currentGeohash || this.currentChannel || '');
         const plan = this._planChannelCatchUp(wanted, { open, lossAt: opts.lossAt });
-        const restore = (batch) => this._channelRestoreEach(batch, opts);
+        const visible = new Set();
+        if (open) visible.add(String(open).toLowerCase());
+        if (this._cvActive && Array.isArray(this._cvColumns)) {
+            for (const col of this._cvColumns) {
+                const key = col && col.type === 'channel' ? (col.geohash || col.channel) : '';
+                if (key) visible.add(String(key).toLowerCase());
+            }
+        }
+        const restore = (batch) => this._channelRestoreEach(batch, Object.assign({}, opts, { visible }));
         if (!opts.paced) return restore([...plan.first, ...plan.batches.flat()]);
         const pk = this.pubkey;
         let ok = await restore(plan.first);

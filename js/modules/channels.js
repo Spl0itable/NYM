@@ -1,4 +1,5 @@
 const CHANNEL_COVER_OVERLAP_S = 600;
+const CHANNEL_SWEEP_FAIL_BACKOFF_MS = 10 * 60 * 1000;
 
 Object.assign(NYM.prototype, {
 
@@ -1851,7 +1852,9 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         if (!Array.isArray(channelNames) || channelNames.length === 0) return true;
         if (!this._getApiHost || !this._getApiHost()) return false;
         if (!this._channelD1FetchedAt) this._channelD1FetchedAt = new Map();
+        if (!(this._channelD1FailedAt instanceof Map)) this._channelD1FailedAt = new Map();
         const force = !!opts.force;
+        const sweep = !!opts.sweep;
         const now = Date.now();
         const names = [];
         const seen = new Set();
@@ -1859,6 +1862,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             if (!cn) continue;
             const name = String(cn).toLowerCase();
             if (seen.has(name)) continue;
+            if (sweep && (this._channelD1FailedAt.get(name) || 0) > now - CHANNEL_SWEEP_FAIL_BACKOFF_MS) continue;
             if (!force && (this._channelD1FetchedAt.get(name) || 0) > now - 60000) continue;
             seen.add(name);
             this._channelD1FetchedAt.set(name, now);
@@ -1930,7 +1934,8 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         try {
             resp = await this._storageApiStream('channel-get', since ? { channels: names, since } : { channels: names }, false);
         } catch (_) {
-            for (const name of names) this._channelD1FetchedAt.delete(name);
+            if (!(this._channelD1FailedAt instanceof Map)) this._channelD1FailedAt = new Map();
+            for (const name of names) this._channelD1FailedAt.set(name, Date.now());
             this._noteArchiveResult(names, false);
             return false;
         }
@@ -2009,9 +2014,15 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         if (applied) this._repaintActiveChannelIfEmpty(names);
         if (completed) this._noteChannelCovered(names, newest);
         if (completed) this._noteChannelHistoryLoaded(names);
+        if (!(this._channelD1FailedAt instanceof Map)) this._channelD1FailedAt = new Map();
         if (completed) {
             if (!(this._archiveRestoredAt instanceof Map)) this._archiveRestoredAt = new Map();
-            for (const name of names) this._archiveRestoredAt.set(name, startedAt);
+            for (const name of names) {
+                this._archiveRestoredAt.set(name, startedAt);
+                this._channelD1FailedAt.delete(name);
+            }
+        } else {
+            for (const name of names) this._channelD1FailedAt.set(name, Date.now());
         }
         this._noteArchiveResult(names, completed);
         return completed;
