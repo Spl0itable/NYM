@@ -32,6 +32,9 @@ import '../identity/pq_root.dart';
 import '../relays/relay_block.dart';
 import 'account_logic.dart';
 import '../nymbot/standalone_nymbot.dart';
+import '../messages/pm_block.dart';
+import '../../core/crypto/bitchat.dart' as bitchat;
+import '../../core/crypto/schnorr.dart' show verifyEvent;
 import '../../state/app_state.dart' show kNymbotPubkey;
 
 typedef ProbeTransportFactory = PoolTransport Function(
@@ -730,6 +733,7 @@ class _WrapJudge {
       )) {
         return true;
       }
+      if (_pmBlocked(u.rumor, u.seal)) return true;
       final sender = u.seal.pubkey;
       final raw = u.rumor['content'];
       final content = raw is String ? raw : '';
@@ -788,6 +792,37 @@ class _WrapJudge {
     } catch (_) {
       return unopened;
     }
+  }
+
+  bool _pmBlocked(Map<String, dynamic> rumor, NostrEvent seal) {
+    final st = PmBlockStore.state;
+    if (st.none) return false;
+    final author = rumor['pubkey'];
+    if (author is String &&
+        st.keys.contains(author.toLowerCase()) &&
+        seal.pubkey == author &&
+        verifyEvent(seal) &&
+        PmBlock.senderHit(st, rumor,
+            self: account.pubkey,
+            exempt: (pk) => pk == kNymbotPubkey,
+            verified: true,
+            keepGroup: (_, _) => true)) {
+      return true;
+    }
+    if (st.empty) return false;
+    final verified = seal.pubkey == author &&
+        (author == account.pubkey || author == kNymbotPubkey) &&
+        verifyEvent(seal);
+    var r = rumor;
+    final c = rumor['content'];
+    if (c is String && bitchat.isBitchatPacket(c)) {
+      r = Map<String, dynamic>.of(rumor)
+        ..['content'] = bitchat.decodeBitchatPacket(c)?.content ?? '';
+    }
+    return PmBlock.rumorHit(st, r,
+        self: account.pubkey,
+        exempt: (pk) => pk == kNymbotPubkey,
+        verified: verified);
   }
 
   void dispose() {

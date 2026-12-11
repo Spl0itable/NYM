@@ -6,8 +6,7 @@
         meshPhoto: 'Up to 100 KB over mesh',
         pollMesh: "Polls need the internet. They can't be created over the Bluetooth mesh.",
         sendLater: 'Send later',
-        sendAnon: 'Send anonymously',
-        sentAnon: 'Sent anonymously',
+        notSent: 'Not sent',
     });
 
     const ATTACH_ORDER = Object.freeze(['photo', 'file', 'location', 'videoNote', 'poll', 'event']);
@@ -51,16 +50,10 @@
         return String(s.text || '').trim() ? 'send' : 'mic';
     }
 
-    function canSendAnon(ctx) {
-        const c = ctx || {};
-        return !!c.loggedIn && (c.surface || 'channel') === 'channel' && !c.editing && !c.mesh;
-    }
-
     function sendMenuItems(ctx) {
         const c = ctx || {};
         const out = [];
         if (!c.editing) out.push({ id: 'later', label: STRINGS.sendLater });
-        if (c.canAnon) out.push({ id: 'anon', label: STRINGS.sendAnon });
         return out;
     }
 
@@ -109,6 +102,6 @@
 
     G.NymComposer = {
         STRINGS, ATTACH_ORDER, SHEET_MAX_WIDTH, MAIN_MENU,
-        attachItems, primaryAction, canSendAnon, sendMenuItems, sendLaterReady, sendMenuShown, presentation, menuStep, isMenuKey, mainMenuRows,
+        attachItems, primaryAction, sendMenuItems, sendLaterReady, sendMenuShown, presentation, menuStep, isMenuKey, mainMenuRows,
     };
 })();

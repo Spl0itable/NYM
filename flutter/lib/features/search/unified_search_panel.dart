@@ -26,8 +26,11 @@ import '../../widgets/context_menu/context_menu_panel.dart';
 import '../../widgets/nym_icons.dart';
 import '../../widgets/sidebar/conversation_avatar.dart';
 import '../chat_lock/chat_lock_providers.dart';
+import '../chat_nav/chat_nav_providers.dart' show chatNavProvider;
 import '../chat_tools/chat_tools_ui.dart'
-    show ChatToolsReader, chatDisplayNym, chatInfoFor, jumpToMessage;
+    show ChatToolsReader, chatDisplayNym, chatInfoFor;
+import '../toasts/toast_center.dart' show showToast;
+import '../../widgets/chat/messages_list.dart' show messageListScrollerProvider;
 import '../i18n/i18n.dart';
 import '../layout/layout_model.dart' show mentionSuffixRanges;
 import '../layout/slide_out_list.dart' show showChatRequestProvider;
@@ -40,6 +43,7 @@ import '../../widgets/common/nym_field.dart';
 import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/nym_label.dart';
 import '../duo/duo_rail.dart';
+import '../mesh/mesh_channel.dart';
 
 export '../../widgets/common/nym_label.dart' show nymSuffixStyle;
 
@@ -57,27 +61,68 @@ ChatView searchViewForKey(String key) => key.startsWith('pm-')
 
 void openSearchHit(ChatToolsReader read, String key, Message m) {
   final app = read(appStateProvider);
-  final root = m.threadRoot;
-  final list = app.messages[key] ?? const <Message>[];
-  final hasRoot = root != null &&
-      root.isNotEmpty &&
-      list.any((x) => x.threadRoot == null && threadKeyForMessage(x) == root);
-  if (!(appThreadsEnabled && hasRoot)) {
-    final view = searchViewForKey(key);
-    if (view != app.view) read(appStateProvider.notifier).switchView(view);
-    if (read(activeThreadProvider) != null) {
-      read(activeThreadProvider.notifier).state = null;
-      read(viewHistoryProvider).dropForward();
-    }
-    jumpToMessage(read, m.id);
-    return;
-  }
+  final root = m.threadRoot ?? '';
+  final rootHere = root.isNotEmpty && threadRootLoaded(app.messages[key], root);
+  final inThread = appThreadsEnabled && rootHere;
+  final shown = (inThread
+          ? threadRepliesFor(app, key, root)
+          : visibleMessagesFor(app, key))
+      .any((x) => x.id == m.id);
+  final plan = searchJumpPlan(
+      reply: root.isNotEmpty,
+      threadsOn: appThreadsEnabled,
+      rootHere: rootHere,
+      shown: shown);
   final view = searchViewForKey(key);
   read(showChatRequestProvider.notifier).state++;
-  if (view != app.view) read(appStateProvider.notifier).switchView(view);
-  read(activeThreadProvider.notifier).state =
-      ActiveThread(view: view, rootId: root);
-  read(flashedMessageProvider.notifier).flash(m.id);
+  final switched = view != app.view;
+  if (switched) read(appStateProvider.notifier).switchView(view);
+  if (plan.open == 'thread') {
+    final target = ActiveThread(view: view, rootId: root);
+    final threads = read(activeThreadProvider.notifier);
+    if (threads.state != target) threads.state = target;
+    read(threadLandProvider.notifier).state = ThreadLand(target, m.id);
+    read(flashedMessageProvider.notifier).flash(m.id);
+    return;
+  }
+  final leftThread = read(activeThreadProvider) != null;
+  if (leftThread) {
+    read(activeThreadProvider.notifier).state = null;
+    read(viewHistoryProvider).dropForward();
+  }
+  if (!plan.highlight) {
+    showToast(_s('gone'));
+    return;
+  }
+  read(chatNavProvider)
+    ..capture(view.storageKey)
+    ..markLanded(view.storageKey);
+  final scroller = read(messageListScrollerProvider(view.storageKey));
+  final flash = read(flashedMessageProvider.notifier);
+  var attempts = 8;
+  var settle = switched || leftThread ? 2 : 0;
+  flash.flash(m.id);
+  void tryJump(Duration _) {
+    if (settle > 0) {
+      settle--;
+      SchedulerBinding.instance.addPostFrameCallback(tryJump);
+      SchedulerBinding.instance.scheduleFrame();
+      return;
+    }
+    if (scroller.scrollToMessage(m.id)) {
+      flash.flash(m.id);
+      return;
+    }
+    if (--attempts > 0) {
+      SchedulerBinding.instance.addPostFrameCallback(tryJump);
+      SchedulerBinding.instance.scheduleFrame();
+      return;
+    }
+    showToast(_s('gone'));
+  }
+
+  SchedulerBinding.instance.addPostFrameCallback(tryJump);
+  SchedulerBinding.instance.scheduleFrame();
 }
 
 const List<SingleActivator> kUnifiedSearchShortcuts = [
@@ -634,7 +679,7 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
       if (result.channels.total > 0 || result.join != null) {
         children.add(header(_s('channels'), result.channels.total));
         for (final it in result.channels.items) {
-          final label = it.kind == 'group' ? it.name : '#${it.name}';
+          final label = it.kind == 'group' ? it.name : channelHashLabel(it.name);
           final sub = it.kind == 'group'
               ? _s('group')
               : it.joined

@@ -30,6 +30,7 @@ import 'protocol/mesh_diagnostics_packets.dart';
 import 'protocol/mesh_message_type.dart';
 import 'protocol/nostr_carrier_packet.dart';
 import 'protocol/nym_share_payload.dart';
+import 'protocol/packet_payload_limits.dart';
 import 'protocol/route_exchange.dart';
 import 'courier/courier_envelope.dart';
 import 'courier/local_prekeys.dart';
@@ -87,6 +88,17 @@ class MeshService {
   @visibleForTesting
   List<Uint8List> pendingPlaintextForTest(String peerID) =>
       List.of(_pendingPlaintext[peerID] ?? const <Uint8List>[]);
+
+  @visibleForTesting
+  NoiseSessionManager get noiseForTest => _noise;
+
+  @visibleForTesting
+  Future<void> syncTickForTest() => _gossipTick();
+
+  final Map<String, Uint8List> _signingPins = {};
+  final Map<String, DateTime> _skewedPeers = {};
+  DateTime? _skewLoggedAt;
+  int _syncAskedAtMs = 0;
 
   /// Encrypted frames that beat our own handshake completion; drained on establish.
   final Map<String, List<Uint8List>> _pendingEncrypted = {};
@@ -395,6 +407,7 @@ class MeshService {
     await _sendPacket(await _buildPacket(
       type: MeshMessageType.leave,
       payload: Uint8List.fromList(identity.peerID.codeUnits),
+      sign: true,
     ));
     _announceTimer?.cancel();
     _cleanupTimer?.cancel();
@@ -602,10 +615,14 @@ class MeshService {
     await _processPacket(packet, frame.linkId, frame.rssi);
   }
 
-  Future<bool> _processPacket(
-      BitchatPacket packet, String linkId, int rssi) async {
+  Future<bool> _processPacket(BitchatPacket packet, String linkId, int rssi,
+      {bool reassembled = false}) async {
     final senderPeerID = _hex(packet.senderID);
     if (senderPeerID == identity.peerID) return false;
+    if (!_freshEnough(packet)) {
+      debugLog?.call('  ↳ dropped: timestamp outside the window');
+      return true;
+    }
 
     debugLog?.call('pkt type=0x${packet.type.toRadixString(16)} '
         'from=$senderPeerID '
@@ -627,27 +644,26 @@ class MeshService {
     final forUs = packet.recipientID == null ||
         packet.isBroadcast ||
         _hex(packet.recipientID!) == identity.peerID;
-
-    // Store syncable public traffic for peers who missed it; directed packets are refused inside.
-    if (packet.isBroadcast && GossipSync.isSyncable(packet.type)) {
-      gossip.onPublicPacketSeen(packet);
-      // Persist on the tick; encoding per packet is too expensive.
-      _gossipDirty = true;
-    }
+    final directedToUs = packet.recipientID != null &&
+        !packet.isBroadcast &&
+        _hex(packet.recipientID!) == identity.peerID;
 
     var withheld = false;
+    var unverified = false;
     switch (packet.type) {
       case MeshMessageType.announce:
-        await _handleAnnounce(packet, senderPeerID, rssi);
+        unverified = !await _handleAnnounce(packet, senderPeerID, rssi);
         break;
       case MeshMessageType.message:
         withheld = _handlePublicMessage(packet, senderPeerID);
+        unverified = !withheld && !await _verifiedFrom(packet, senderPeerID);
         break;
       case MeshMessageType.nymChannelMessage:
         withheld = await _handleChannelMessage(packet, senderPeerID);
+        unverified = !withheld && !await _verifiedFrom(packet, senderPeerID);
         break;
       case MeshMessageType.leave:
-        _removePeer(senderPeerID);
+        if (await _verifiedFrom(packet, senderPeerID)) _removePeer(senderPeerID);
         break;
       case MeshMessageType.noiseHandshake:
         if (forUs) await _handleHandshake(senderPeerID, packet.payload);
@@ -667,6 +683,9 @@ class MeshService {
               !packet.isBroadcast &&
               _hex(packet.recipientID!) == identity.peerID,
         );
+        if (packet.isBroadcast) {
+          unverified = !await _verifiedFrom(packet, senderPeerID);
+        }
         break;
       case MeshMessageType.nymProfileRequest:
         if (forUs) await _handleProfileRequest(senderPeerID, packet.payload);
@@ -695,59 +714,129 @@ class MeshService {
         break;
       case MeshMessageType.nostrCarrier:
         // The handler verifies carried events; a gateway never vouches.
-        _handleNostrCarrier(packet, senderPeerID);
+        _handleNostrCarrier(packet, senderPeerID, directedToUs);
         break;
       case MeshMessageType.requestSync:
         // Sync requests are answered locally and never relayed (TTL 0).
         if (forUs || packet.isBroadcast) {
-          await _handleRequestSync(packet, senderPeerID);
+          await _handleRequestSync(packet, senderPeerID, linkId);
         }
         break;
       default:
         break;
     }
 
-    // Never relay packets addressed solely to us or directed packets we consumed.
-    final directedToUs = packet.recipientID != null &&
-        !packet.isBroadcast &&
-        _hex(packet.recipientID!) == identity.peerID;
-    if (!withheld &&
-        !directedToUs &&
-        packet.ttl > 1 &&
-        packet.type != MeshMessageType.leave) {
-      _scheduleRelay(packet);
+    // Store syncable public traffic for peers who missed it; directed packets are refused inside.
+    if (!unverified &&
+        packet.isBroadcast &&
+        GossipSync.isSyncable(packet.type)) {
+      gossip.onPublicPacketSeen(packet);
+      // Persist on the tick; encoding per packet is too expensive.
+      _gossipDirty = true;
     }
-    return withheld;
+
+    // Never relay packets addressed solely to us or directed packets we consumed.
+    if (!withheld &&
+        !unverified &&
+        !reassembled &&
+        !directedToUs &&
+        !packet.isRSR &&
+        min(packet.ttl, MeshConstants.messageTtl) > 1 &&
+        packet.type != MeshMessageType.leave &&
+        PacketPayloadLimits.isRelayableType(packet.type)) {
+      _scheduleRelay(packet, linkId);
+    }
+    return withheld || unverified;
   }
 
-  Future<void> _handleAnnounce(
+  bool _freshEnough(BitchatPacket packet) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    const skew = 120000;
+    if (packet.isRSR) {
+      return now - _syncAskedAtMs <= 30000 && packet.timestamp <= now + skew;
+    }
+    if ((now - packet.timestamp).abs() <= skew) return true;
+    if (packet.type == MeshMessageType.announce) {
+      _noteSkew(_hex(packet.senderID));
+    }
+    return false;
+  }
+
+  void _noteSkew(String peerID) {
+    final now = DateTime.now();
+    _skewedPeers[peerID] = now;
+    _skewedPeers.removeWhere(
+        (_, t) => now.difference(t) > const Duration(minutes: 10));
+    final logged = _skewLoggedAt;
+    if (_skewedPeers.length >= 3 &&
+        (logged == null ||
+            now.difference(logged) > const Duration(minutes: 10))) {
+      _skewLoggedAt = now;
+      debugLog?.call('clock skew: announces from ${_skewedPeers.length} '
+          'peers are more than 120 s off this device\'s clock');
+    }
+  }
+
+  Future<bool> _verifiedFrom(BitchatPacket packet, String senderPeerID) async {
+    final peer = _peers[senderPeerID];
+    final key = peer != null && peer.isVerified
+        ? (peer.authSigningPublicKey ?? peer.signingPublicKey)
+        : null;
+    final sig = packet.signature;
+    if (key == null || sig == null) return false;
+    for (final pre in packet.signingPreimagesForVerification()) {
+      if (await NoiseIdentity.verify(pre, sig, key)) return true;
+    }
+    return false;
+  }
+
+  void _pinSigningKey(String noiseHex, Uint8List key) {
+    _signingPins.remove(noiseHex);
+    _signingPins[noiseHex] = key;
+    while (_signingPins.length > 2000) {
+      _signingPins.remove(_signingPins.keys.first);
+    }
+  }
+
+  Future<bool> _handleAnnounce(
       BitchatPacket packet, String senderPeerID, int rssi) async {
     final announcement = IdentityAnnouncement.decode(packet.payload);
-    if (announcement == null) return;
-
-    var verified = false;
-    // The peerID must be the fingerprint of the announced Noise key…
-    if (NoiseIdentity.matchesClaimedPeerID(
+    final sig = packet.signature;
+    if (announcement == null || sig == null) return false;
+    if (packet.isRSR &&
+        DateTime.now().millisecondsSinceEpoch - packet.timestamp > 900000) {
+      return false;
+    }
+    if (!NoiseIdentity.matchesClaimedPeerID(
         senderPeerID, announcement.noisePublicKey)) {
-      // …and a signed announcement's signature must verify.
-      if (packet.signature != null) {
-        final signable = packet.toBytesForSigning();
-        verified = signable != null &&
-            await NoiseIdentity.verify(
-              signable,
-              packet.signature!,
-              announcement.signingPublicKey,
-            );
+      return false;
+    }
+    final noiseHex = _hex(announcement.noisePublicKey);
+    final pin = _signingPins[noiseHex];
+    if (pin != null && _hex(pin) != _hex(announcement.signingPublicKey)) {
+      debugLog?.call('  ↳ announce from $senderPeerID with a different '
+          'signing key refused');
+      return false;
+    }
+    var verified = false;
+    for (final pre in packet.signingPreimagesForVerification()) {
+      if (await NoiseIdentity.verify(pre, sig, announcement.signingPublicKey)) {
+        verified = true;
+        break;
       }
     }
+    if (!verified) return false;
+    if (pin == null) _pinSigningKey(noiseHex, announcement.signingPublicKey);
 
     final peer =
         _peers.putIfAbsent(senderPeerID, () => MeshPeer(peerID: senderPeerID));
     peer.nickname = announcement.nickname;
     peer.noisePublicKey = announcement.noisePublicKey;
     peer.signingPublicKey = announcement.signingPublicKey;
-    peer.isVerified = verified;
+    peer.isVerified = true;
     peer.rssi = rssi;
+    peer.directNeighbors = announcement.directNeighbors;
+    peer.bridgeGeohash = announcement.bridgeGeohash;
 
     // Adopt a Nostr link only when its schnorr signature binds it to the announced Noise key.
     final link = announcement.nostrLink;
@@ -763,6 +852,10 @@ class MeshService {
     _emitPeers();
     // Meeting a peer is when mail can move; unawaited so the announce path never stalls.
     unawaited(_courierEncounter(peer));
+    if (_pendingPlaintext.containsKey(senderPeerID)) {
+      unawaited(_startHandshake(senderPeerID));
+    }
+    return true;
   }
 
   /// bitchat public message: raw UTF-8, nickname from the announce, content-derived id.
@@ -839,8 +932,9 @@ class MeshService {
 
   Future<void> _handleHandshake(String senderPeerID, Uint8List payload) async {
     try {
+      if (payload.length == 32 && _noise.incomingLimited(senderPeerID)) return;
       // A new handshake supersedes the session, so the peer-state proof must be re-sent.
-      if (!_noise.isEstablished(senderPeerID)) {
+      if (!_noise.isEstablished(senderPeerID) || payload.length == 32) {
         _peerStateSentTo.remove(senderPeerID);
       }
       final response = await _noise.handleHandshake(senderPeerID, payload);
@@ -953,11 +1047,17 @@ class MeshService {
         }
         break;
       case NoisePayloadType.authenticatedPeerState:
+        if (viaCourier) return;
         final state = AuthenticatedPeerStatePacket.decode(noisePayload.data);
         if (state != null) {
+          final remote = _noise.remoteStaticKey(senderPeerID);
+          if (remote != null) {
+            _pinSigningKey(_hex(remote), state.signingPublicKey);
+          }
           final peer = _peers[senderPeerID];
           if (peer != null) {
             peer.supportsPrivateMedia = state.supportsPrivateMedia;
+            peer.authSigningPublicKey = state.signingPublicKey;
           }
           // Echo our proof once so the session is authenticated both ways.
           await _sendAuthenticatedPeerState(senderPeerID);
@@ -1042,12 +1142,18 @@ class MeshService {
   Future<bool> _handleFragment(
       BitchatPacket packet, String linkId, int rssi) async {
     final fragment = FragmentPayload.decode(packet.payload);
-    if (fragment == null) return false;
-    final reassembled = _reassembler.accept(fragment);
+    if (fragment == null ||
+        fragment.originalType == MeshMessageType.fragment) {
+      return true;
+    }
+    final reassembled =
+        _reassembler.accept(fragment, senderID: packet.senderID);
     if (reassembled == null) return false;
-    final inner = BinaryProtocol.decode(reassembled);
-    if (inner == null) return false;
-    return await _processPacket(inner, linkId, rssi) ||
+    var inner = BinaryProtocol.decode(reassembled);
+    if (inner == null || inner.type != fragment.originalType) return true;
+    if (inner.isRSR && !packet.isRSR) return true;
+    if (packet.isRSR) inner = inner.copyWith(isRSR: true);
+    return await _processPacket(inner, linkId, rssi, reassembled: true) ||
         isBitchatVerifyMeshPacket(inner);
   }
 
@@ -1111,16 +1217,20 @@ class MeshService {
       return;
     }
     _pendingPlaintext.putIfAbsent(peerID, () => []).add(plaintext);
-    if (!_noise.isHandshaking(peerID)) {
-      // New session: the peer-state proof must be re-sent once it establishes.
-      _peerStateSentTo.remove(peerID);
-      final msg1 = await _noise.initiateHandshake(peerID);
-      await _sendDirected(
-        peerID: peerID,
-        type: MeshMessageType.noiseHandshake,
-        payload: msg1,
-      );
-    }
+    await _startHandshake(peerID);
+  }
+
+  Future<void> _startHandshake(String peerID) async {
+    if (_noise.isEstablished(peerID) || _noise.isHandshaking(peerID)) return;
+    if (!_noise.canInitiate(peerID)) return;
+    // New session: the peer-state proof must be re-sent once it establishes.
+    _peerStateSentTo.remove(peerID);
+    final msg1 = await _noise.initiateHandshake(peerID);
+    await _sendDirected(
+      peerID: peerID,
+      type: MeshMessageType.noiseHandshake,
+      payload: msg1,
+    );
   }
 
   Future<void> _drainPendingEncrypted(String peerID) async {
@@ -1304,9 +1414,13 @@ class MeshService {
     }
   }
 
-  void _handleNostrCarrier(BitchatPacket packet, String senderPeerID) {
+  void _handleNostrCarrier(
+      BitchatPacket packet, String senderPeerID, bool directedToUs) {
     final carrier = NostrCarrierPacket.decode(packet.payload);
     if (carrier == null) return;
+    final outbound = carrier.direction == NostrCarrierDirection.toGateway ||
+        carrier.direction == NostrCarrierDirection.toBridge;
+    if (outbound ? !directedToUs : !packet.isBroadcast) return;
     debugLog?.call('nostr carrier ${carrier.direction.name} '
         'geo=${carrier.geohash} from $senderPeerID');
     // The bridge verifies the signature before publishing or displaying.
@@ -1633,6 +1747,7 @@ class MeshService {
       gossip.markAsked(peerID);
       final recipient = _peerIdBytes(peerID);
       if (recipient == null) continue;
+      _syncAskedAtMs = DateTime.now().millisecondsSinceEpoch;
       try {
         await _sendPacket(await _buildPacket(
           type: MeshMessageType.requestSync,
@@ -1648,7 +1763,7 @@ class MeshService {
 
   /// Answers a sync request directed with TTL 0 so replies never re-flood.
   Future<void> _handleRequestSync(
-      BitchatPacket packet, String senderPeerID) async {
+      BitchatPacket packet, String senderPeerID, String linkId) async {
     if (!gossip.shouldAnswer(senderPeerID)) {
       debugLog?.call('  ↳ sync from $senderPeerID rate-limited');
       return;
@@ -1662,20 +1777,10 @@ class MeshService {
     final missing = gossip.packetsMissingFrom(request);
     if (missing.isEmpty) return;
     debugLog?.call('  ↳ sync to $senderPeerID: ${missing.length} packet(s)');
-    final recipient = _peerIdBytes(senderPeerID);
     for (final pkt in missing) {
       try {
-        // Re-addressed to the requester instead of re-broadcast.
-        await _sendPacket(BitchatPacket(
-          version: pkt.version,
-          type: pkt.type,
-          senderID: pkt.senderID,
-          recipientID: recipient,
-          timestamp: pkt.timestamp,
-          payload: pkt.payload,
-          signature: pkt.signature,
-          ttl: 0,
-        ));
+        await _sendPacket(pkt.copyWith(ttl: 0, isRSR: true),
+            onlyLinkId: linkId);
       } catch (_) {
         // One packet failing must not abandon the round.
       }
@@ -1750,37 +1855,55 @@ class MeshService {
   }
 
   /// Serializes, fragments and broadcasts; paces fragments so iOS's bounded send queue doesn't drop them.
-  Future<void> _sendPacket(BitchatPacket packet) async {
+  Future<void> _sendPacket(BitchatPacket packet,
+      {String? exceptLinkId, String? onlyLinkId}) async {
     final fragments = PacketFragmenter.fragment(packet);
     final paced = fragments.length > 1;
     for (var i = 0; i < fragments.length; i++) {
-      final bytes = fragments[i].toBytes();
-      if (bytes != null) await _broadcast(bytes);
+      final t = fragments[i].type;
+      final bytes = fragments[i].toBytes(
+          padding: t == MeshMessageType.noiseHandshake ||
+              t == MeshMessageType.noiseEncrypted);
+      if (bytes != null) {
+        await _broadcast(bytes,
+            exceptLinkId: exceptLinkId, onlyLinkId: onlyLinkId);
+      }
       if (paced && i != fragments.length - 1) {
         await Future<void>.delayed(MeshConstants.interFragmentDelay);
       }
     }
   }
 
-  Future<void> _broadcast(Uint8List? bytes) async {
+  Future<void> _broadcast(Uint8List? bytes,
+      {String? exceptLinkId, String? onlyLinkId}) async {
     if (bytes == null) return;
-    await _transport.broadcast(bytes);
+    final t = _transport;
+    if (t is MeshLinkTransport) {
+      final linked = t as MeshLinkTransport;
+      if (onlyLinkId != null) return linked.sendTo(onlyLinkId, bytes);
+      if (exceptLinkId != null) {
+        return linked.broadcastExcept(bytes, exceptLinkId);
+      }
+    }
+    await t.broadcast(bytes);
   }
 
-  void _scheduleRelay(BitchatPacket packet) {
-    final relayed = packet.copyWith(ttl: packet.ttl - 1);
+  void _scheduleRelay(BitchatPacket packet, String linkId) {
+    final relayed = packet.copyWith(
+        ttl: min(packet.ttl, MeshConstants.messageTtl) - 1, isRSR: false);
     final jitter = MeshConstants.relayJitterMinMs +
         _random.nextInt(
             MeshConstants.relayJitterMaxMs - MeshConstants.relayJitterMinMs);
     Timer(Duration(milliseconds: jitter), () {
-      if (_running) unawaited(_sendPacket(relayed));
+      if (_running) unawaited(_sendPacket(relayed, exceptLinkId: linkId));
     });
   }
 
   // Peer bookkeeping
 
   void _touchPeer(String peerID, {String? nickname}) {
-    final peer = _peers.putIfAbsent(peerID, () => MeshPeer(peerID: peerID));
+    final peer = _peers[peerID];
+    if (peer == null) return;
     if (nickname != null && nickname.isNotEmpty) peer.nickname = nickname;
     peer.touch();
     _emitPeers();

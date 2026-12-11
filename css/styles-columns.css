@@ -25,7 +25,7 @@ body.columns-mode .channel-header-controls {
 
 body.columns-mode .chat-header {
     box-sizing: border-box;
-    height: calc(37px + max(68px, (var(--user-text-size) + 3px) * 1.4 + 35px));
+    height: calc(37px + max(68px, (var(--user-text-size) + 3px) * 1.4 + 35px) + var(--safe-top));
 }
 
 body.columns-mode:not(.chat-bubbles) .cv-list .message {
@@ -58,7 +58,8 @@ body.columns-mode:not(.chat-bubbles) .cv-list .message-content {
 
 body.columns-mode:not(.chat-bubbles) .cv-list .delivery-status,
 body.columns-mode:not(.chat-bubbles) .cv-list .group-readers,
-body.columns-mode:not(.chat-bubbles) .cv-list .channel-readers {
+body.columns-mode:not(.chat-bubbles) .cv-list .channel-readers,
+body.columns-mode:not(.chat-bubbles) .cv-list .not-sent {
     width: 100%;
     flex-basis: auto;
 }

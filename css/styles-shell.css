@@ -1904,11 +1904,11 @@ body.light-mode .sidebar {
     top: 0;
     z-index: 5;
     box-sizing: border-box;
-    height: var(--chat-header-h, var(--sidebar-head-h, auto));
+    height: calc(var(--chat-header-h, 64px) + var(--safe-top));
     display: flex;
     flex-direction: column;
     justify-content: center;
-    padding-top: 0;
+    padding-top: var(--safe-top);
     padding-bottom: 0;
     border-bottom: 1px solid var(--glass-border);
     background: linear-gradient(var(--sb-tint), var(--sb-tint)), linear-gradient(var(--bg-secondary), var(--bg-secondary)), var(--bg);
@@ -2114,11 +2114,11 @@ header.chat-header {
     --uh-box: 40px;
     --uh-side: var(--space-1);
     box-sizing: border-box;
-    height: var(--chat-header-h);
-    min-height: var(--chat-header-h);
-    max-height: var(--chat-header-h);
-    flex: 0 0 var(--chat-header-h);
-    padding: 0 var(--space-3);
+    height: calc(var(--chat-header-h) + var(--safe-top));
+    min-height: calc(var(--chat-header-h) + var(--safe-top));
+    max-height: calc(var(--chat-header-h) + var(--safe-top));
+    flex: 0 0 calc(var(--chat-header-h) + var(--safe-top));
+    padding: var(--safe-top) var(--space-3) 0;
     display: flex;
     align-items: center;
     justify-content: flex-start;
@@ -2464,7 +2464,7 @@ header.chat-header .mobile-header-actions {
     header.chat-header {
         --uh-box: 34px;
         --uh-side: 2px;
-        padding: 0 var(--space-2);
+        padding: var(--safe-top) var(--space-2) 0;
     }
 
     header.chat-header .uh-phone-menu {

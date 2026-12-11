@@ -99,14 +99,17 @@ void installEventToasts(
     if (entries.isNotEmpty) {
       c.read(notificationHistoryProvider.notifier).markEntriesViewed(entries);
     }
-    openNotificationRoute(
-      notificationRouteOfToast(target),
+    final route = notificationRouteOfToast(target);
+    final wasOpen = notifiedThreadOpen(c, route.threadRoot);
+    final opened = openNotificationRoute(
+      route,
       AppNotificationRouteTarget(
         controller: c.read(nostrControllerProvider),
         appState: c.read(appStateProvider.notifier),
         container: c,
       ),
     );
+    if (opened && wasOpen) landNotifiedReply(c, route, target.eventId);
   };
   et.onOpenPanel = () {
     final ctx = context();

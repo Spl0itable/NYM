@@ -151,12 +151,17 @@
             }
         }
 
+        async sendTo(linkId, bytes) {
+            return this.broadcast(bytes, null, linkId);
+        }
+
         // [exceptLinkId] suppresses the hop a relayed packet arrived on.
-        async broadcast(bytes, exceptLinkId) {
+        async broadcast(bytes, exceptLinkId, onlyLinkId) {
             const targets = [];
             for (const link of this.links.values()) {
                 if (!link.characteristic) continue;
                 if (exceptLinkId && link.id === exceptLinkId) continue;
+                if (onlyLinkId && link.id !== onlyLinkId) continue;
                 targets.push(link);
             }
             for (const link of targets) {

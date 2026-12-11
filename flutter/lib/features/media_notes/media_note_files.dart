@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../services/storage/mesh_file_store.dart';
 import '../messages/format/message_content.dart' show proxiedMedia;
+import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import 'media_notes.dart';
 
 class MediaNoteFiles {
@@ -40,9 +41,37 @@ class MediaNoteFiles {
   static Future<Uint8List> fetch(String url, {http.Client? client}) async {
     final c = client ?? http.Client();
     try {
-      final res = await c.get(Uri.parse(proxiedMedia(url)));
+      final src = proxiedMedia(url);
+      final res = await c.get(Uri.parse(src),
+          headers: InlineNetworkImage.imageHeadersFor(src));
       if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
       return res.bodyBytes;
+    } finally {
+      if (client == null) c.close();
+    }
+  }
+
+  static Future<Uint8List> fetchBounded(String url, int maxBytes,
+      {http.Client? client}) async {
+    final c = client ?? http.Client();
+    try {
+      final src = proxiedMedia(url);
+      final req = http.Request('GET', Uri.parse(src))
+        ..headers.addAll(InlineNetworkImage.imageHeadersFor(src));
+      final res = await c.send(req);
+      if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
+      final declared = res.contentLength;
+      if (declared != null && declared > maxBytes) {
+        throw const HttpException('too large');
+      }
+      final out = BytesBuilder(copy: false);
+      await for (final chunk in res.stream) {
+        if (out.length + chunk.length > maxBytes) {
+          throw const HttpException('too large');
+        }
+        out.add(chunk);
+      }
+      return out.takeBytes();
     } finally {
       if (client == null) c.close();
     }

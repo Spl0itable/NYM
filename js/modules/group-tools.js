@@ -911,12 +911,14 @@
         const admins = Array.isArray(g.admins) ? g.admins : [];
         const mods = Array.isArray(g.mods) ? g.mods : [];
         const banned = Array.isArray(g.banned) ? g.banned : [];
+        const removed = (g.removedAt && typeof g.removedAt === 'object') ? g.removedAt : {};
         const unchanged = {
             applied: false, members: members.slice(), memberAt: {}, memberClaimAt: {}, banned: banned.slice(),
-            admins: admins.slice(), mods: mods.slice(), owner: g.owner || null,
+            admins: admins.slice(), mods: mods.slice(), owner: g.owner || null, removed: [], removedAt: Object.assign({}, removed),
         };
         for (const pk of members) if (at[pk] !== undefined) unchanged.memberAt[pk] = at[pk];
-        const bare = !g.owner && members.every((pk) => pk === self);
+        const bare = !g.owner && members.every((pk) => pk === self) && !admins.length && !mods.length
+            && !Object.keys(removed).some((pk) => pk !== self);
         const role = g.owner && sender === g.owner ? 'owner' : admins.indexOf(sender) >= 0 ? 'admin' : mods.indexOf(sender) >= 0 ? 'mod' : 'other';
         const listed = pkTags(tags, 'p');
         if (!bare && role === 'other') return unchanged;
@@ -938,7 +940,11 @@
         const kept = members.filter((pk) => nextSet.has(pk) || (!!g.owner && pk === g.owner));
         const res = groupAdmit({ members: kept, memberAt: at, removedAt: g.removedAt, banned: bans, candidates: next, claimAt: o.claimAt, now: o.now, max: o.max, force: true });
         const roles = guardRoles(owner, res.members, tagValues(tags, 'admin'), tagValues(tags, 'mod'));
-        return { applied: true, members: res.members, memberAt: res.memberAt, memberClaimAt: res.memberClaimAt, banned: bans, admins: roles.admins, mods: roles.mods, owner };
+        const gone = members.filter((pk) => pk !== self && res.members.indexOf(pk) < 0);
+        const goneAt = Number(o.claimAt) > 0 ? Number(o.claimAt) : Number(o.now) || 0;
+        const removedAt = Object.assign({}, removed);
+        for (const pk of gone) if (goneAt > (removedAt[pk] || 0)) removedAt[pk] = goneAt;
+        return { applied: true, members: res.members, memberAt: res.memberAt, memberClaimAt: res.memberClaimAt, banned: bans, admins: roles.admins, mods: roles.mods, owner, removed: gone, removedAt };
     }
 
     function rosterSolicited(asked, sender, nowMs) {

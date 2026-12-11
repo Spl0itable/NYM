@@ -21,7 +21,9 @@ import '../../features/toasts/toast_model.dart' show ToastKind;
 import 'event_details_sheet.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
+import '../../core/theme/nym_theme.dart' show kEmojiFontFallback, kSansFont;
 import '../../core/utils/bitchat_actions.dart';
+import '../../core/utils/nick_parse.dart' show NickUser, resolveMentionIn;
 import '../../core/utils/nym_utils.dart';
 import '../../features/notifications/self_reference.dart';
 import '../../features/chat_tools/chat_tools_service.dart'
@@ -29,8 +31,10 @@ import '../../features/chat_tools/chat_tools_service.dart'
 import '../../features/chat_tools/chat_tools_ui.dart';
 import '../../features/share/share_origin.dart';
 import '../../features/autocomplete/pending_edit.dart';
-import '../../features/commands/command_handler.dart' show nickKnownIn;
+import '../../features/commands/command_handler.dart'
+    show lookupMention, nickKnownIn;
 import '../../features/commands/command_i18n.dart';
+import '../../features/composer/composer_model.dart';
 import '../../features/composer/send_as_model.dart';
 import '../../features/composer/composer_conn.dart';
 import '../../features/duo/duo_rail.dart';
@@ -39,6 +43,7 @@ import '../../features/nymbot/long_text.dart';
 import '../../features/messages/flood_tracker.dart';
 import '../../features/messages/format/message_content.dart';
 import '../../features/messages/picture_blur.dart';
+import '../../features/messages/avif_guard.dart' show isAvifData;
 import '../../features/messages/inline_network_image.dart';
 import '../../features/settings/about_screen.dart';
 import '../../features/p2p/p2p_models.dart';
@@ -70,6 +75,7 @@ import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../services/relay/queued_sends.dart';
 import '../../services/storage/mesh_file_store.dart';
+import '../common/irc_tag_row.dart';
 import '../common/nym_avatar.dart';
 import '../../features/accounts/account_host.dart' show accountsProvider;
 import '../nym_icons.dart';
@@ -713,6 +719,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
 
   void _hoverExit() {
     setState(() => _hovered = false);
+    HoverBarController.instance.left(this);
     HoverBarController.instance.request(null);
   }
 
@@ -934,11 +941,16 @@ class _MessageRowState extends ConsumerState<MessageRow>
   bool get _styleClassActive =>
       _cosmetics.styleId?.startsWith('style-') ?? false;
 
-  Widget _nymBadges(BuildContext context, {double flairSize = 16}) {
+  Widget _nymBadges(BuildContext context,
+      {double flairSize = 16,
+      bool fit = false,
+      List<Widget> beforeSupporter = const <Widget>[]}) {
     return CosmeticNymBadges(
       cosmetics: _cosmetics,
       flairSize: flairSize,
       supporterHeight: flairSize,
+      fit: fit,
+      beforeSupporter: beforeSupporter,
     );
   }
 
@@ -977,26 +989,42 @@ class _MessageRowState extends ConsumerState<MessageRow>
         usersProvider.select((u) => u[message.pubkey]?.nym));
     // Strip the suffix so the canonical one isn't appended twice.
     final baseNym = pickDisplayNym(liveNym, message.author);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    final name =
+        NymLabel(baseNym, suffix: suffix, style: style, genesis: genesisSuffix);
+    final verified = <Widget>[
+      if (_isVerified) ...[
+        const SizedBox(width: 4),
+        VerifiedBadge(size: flairSize),
+      ],
+    ];
+    final trailing = <Widget>[
+      if (_isFriendAuthor) ...[
+        const SizedBox(width: 4),
+        FriendBadge(size: flairSize),
+      ],
+    ];
+    if (!brackets) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: name),
+          _nymBadges(context,
+              flairSize: flairSize, beforeSupporter: verified),
+          ...trailing,
+        ],
+      );
+    }
+    return IrcTagRow(
       children: [
-        if (brackets)
-          Text('<', style: TextStyle(color: bracketColor, fontSize: size)),
-        Flexible(
-          child: NymLabel(baseNym,
-              suffix: suffix, style: style, genesis: genesisSuffix),
+        Text('<', style: TextStyle(color: bracketColor, fontSize: size)),
+        IrcTagPart(fit: IrcTagFit.name, child: name),
+        IrcTagPart(
+          fit: IrcTagFit.badges,
+          child: _nymBadges(context,
+              flairSize: flairSize, fit: true, beforeSupporter: verified),
         ),
-        _nymBadges(context, flairSize: flairSize),
-        if (_isVerified) ...[
-          const SizedBox(width: 4),
-          VerifiedBadge(size: flairSize),
-        ],
-        if (_isFriendAuthor) ...[
-          const SizedBox(width: 4),
-          FriendBadge(size: flairSize),
-        ],
-        if (brackets)
-          Text('>', style: TextStyle(color: bracketColor, fontSize: size)),
+        ...trailing,
+        Text('>', style: TextStyle(color: bracketColor, fontSize: size)),
       ],
     );
   }
@@ -1165,6 +1193,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
           ignoring: !_barShown,
           child: MouseRegion(
             onEnter: (_) => _hoverEnter(),
+            onHover: (_) => HoverBarController.instance.moved(this),
             onExit: (_) => _hoverExit(),
             child: bar,
           ),
@@ -1186,6 +1215,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
       }
       row = MouseRegion(
         onEnter: (_) => _hoverEnter(),
+        onHover: (_) => HoverBarController.instance.moved(this),
         onExit: (_) => _hoverExit(),
         child: MessageHover(
           messageId: message.id,
@@ -1474,10 +1504,95 @@ class _MessageRowState extends ConsumerState<MessageRow>
     );
   }
 
+  Iterable<NickUser> _emoteParticipants() {
+    final app = ref.read(appStateProvider);
+    final key = widget.scrollKey ?? app.view.storageKey;
+    final out = <String, NickUser>{};
+    void add(String pk, String? nym) {
+      if (pk.isEmpty || nym == null || nym.isEmpty) return;
+      out.putIfAbsent(pk, () => NickUser(pk, nym));
+    }
+
+    add(app.selfPubkey, app.selfNym);
+    if (key.startsWith('pm-')) {
+      final pk = key.substring(3);
+      add(pk, app.users[pk]?.nym);
+    }
+    final list = app.messages[key] ?? const <Message>[];
+    for (var i = list.length - 1, n = 0; i >= 0 && n < 1000; i--, n++) {
+      add(list[i].pubkey, list[i].author);
+    }
+    return out.values;
+  }
+
+  String? _emoteTargetPubkey(BitchatAction a) {
+    if (a.target.isEmpty) return null;
+    final app = ref.read(appStateProvider);
+    final users = ref.read(usersProvider);
+    return resolveBitchatTarget(a.target,
+        bySuffix: (name, sfx) =>
+            lookupMention(name, sfx, users) ??
+            resolveMentionIn(
+                name, sfx, [NickUser(app.selfPubkey, app.selfNym)]),
+        participants: RegExp(r'#[0-9a-fA-F]{4}$').hasMatch(a.target)
+            ? const <NickUser>[]
+            : _emoteParticipants());
+  }
+
+  Widget _emoteText(BuildContext context, BitchatAction a, double fontSize) {
+    final pk = _emoteTargetPubkey(a);
+    final base = TextStyle(
+        fontSize: fontSize,
+        height: 1.4,
+        fontFamily: kSansFont,
+        fontFamilyFallback: kEmojiFontFallback);
+    if (pk == null) return Text(a.text, style: base);
+    final c = context.nym;
+    final style = base.copyWith(color: c.secondary);
+    final split = RegExp(r'^(.+)#([0-9a-fA-F]{4})$').firstMatch(a.target);
+    final name = split?[1] ?? a.target;
+    final link = RowTap(
+      key: ValueKey('emote-target-$pk'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        final app = ref.read(appStateProvider);
+        ContextMenuPanel.show(
+          context,
+          target: CtxTarget(
+            pubkey: pk,
+            nym: pickDisplayNym(app.users[pk]?.nym, name),
+            isSelf: pk == app.selfPubkey,
+          ),
+        );
+      },
+      child: Text.rich(TextSpan(children: [
+        TextSpan(text: '\u2068$name\u2069', style: style),
+        if (split != null)
+          TextSpan(
+            text: '#${split[2]}',
+            style: nymSuffixStyle(style, contrast: context.highContrast),
+          ),
+      ])),
+    );
+    return Text.rich(
+      TextSpan(children: [
+        TextSpan(text: a.pre),
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: link,
+        ),
+        TextSpan(text: a.post),
+      ]),
+      style: base,
+    );
+  }
+
   Widget _buildActionPill(BuildContext context) {
     final c = context.nym;
     final fontSize = settings.textSize.toDouble() - 3;
-    final action = message.bitchatAction?.text ??
+    final bitchat = message.bitchatAction;
+    final action = bitchat?.text ??
         (message.content.startsWith('/me ')
             ? message.content.substring(4)
             : message.content);
@@ -1511,6 +1626,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: maxW),
                   child: RowTap(
+                    key: ValueKey('emote-actor-${message.pubkey}'),
                     onTap: () => _openContextMenu(context),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1550,10 +1666,12 @@ class _MessageRowState extends ConsumerState<MessageRow>
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Flexible(
-                        child: MessageContent(
-                          content: action,
-                          fontSize: fontSize,
-                        ),
+                        child: bitchat != null
+                            ? _emoteText(context, bitchat, fontSize)
+                            : MessageContent(
+                                content: action,
+                                fontSize: fontSize,
+                              ),
                       ),
                       const Text(' *'),
                     ],
@@ -2966,8 +3084,53 @@ class _MessageRowState extends ConsumerState<MessageRow>
             message.deliveryStatus == DeliveryStatus.failed) {
           return _deliveryTicks(context);
         }
+        if (!message.isPM &&
+            !message.isGroup &&
+            message.isOwn &&
+            message.deliveryStatus == DeliveryStatus.failed) {
+          return _ownNymRow ? _channelRetryTag(context) : _notSentTag(context);
+        }
         return const SizedBox.shrink();
       },
+    );
+  }
+
+  bool get _ownNymRow =>
+      !message.anonLane &&
+      message.pubkey.isNotEmpty &&
+      message.pubkey == ref.read(appStateProvider).selfPubkey;
+
+  Widget _channelRetryTag(BuildContext context) {
+    return Padding(
+      key: const ValueKey('msgChannelRetry'),
+      padding: const EdgeInsets.only(top: 2, right: 4),
+      child: Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: _failedMark(context, _retryFailedChannel),
+      ),
+    );
+  }
+
+  void _retryFailedChannel() {
+    unawaited(
+        ref.read(nostrControllerProvider).retryOwnChannelSend(message.id));
+  }
+
+  Widget _notSentTag(BuildContext context) {
+    return Padding(
+      key: const ValueKey('msgNotSentTag'),
+      padding: const EdgeInsets.only(top: 2, right: 4),
+      child: Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: Text(
+          tr(ComposerStrings.notSent),
+          style: TextStyle(
+            color: context.nym.danger,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
     );
   }
 
@@ -3084,25 +3247,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
         break;
       case DeliveryStatus.failed:
         // The failed `!` is a tap-to-retry affordance.
-        return MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: RowTap(
-            behavior: HitTestBehavior.opaque,
-            onTap: _retryFailedPm,
-            child: NymTooltip(
-              message: tr('Failed to send - click to retry'),
-              child: Text(
-                '!',
-                style: TextStyle(
-                  color: c.danger,
-                  fontSize: 10,
-                  height: 1,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ),
-        );
+        return _failedMark(context, _retryFailedPm);
       case DeliveryStatus.sending:
         return NymTooltip(
           message: tr('Sending'),
@@ -3111,6 +3256,28 @@ class _MessageRowState extends ConsumerState<MessageRow>
         );
     }
     return Icon(glyph, size: 12, color: color);
+  }
+
+  Widget _failedMark(BuildContext context, VoidCallback onTap) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: RowTap(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: NymTooltip(
+          message: tr('Failed to send - click to retry'),
+          child: Text(
+            '!',
+            style: TextStyle(
+              color: context.nym.danger,
+              fontSize: 10,
+              height: 1,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// Drops the failed bubble and sends a fresh copy to the stored peer (or the active PM peer).
@@ -5728,7 +5895,9 @@ class _LocalMediaBody extends StatelessWidget {
             return _placeholder();
           }
           final bytes = snap.data;
-          if (bytes == null || bytes.isEmpty) return _fileCard(context);
+          if (bytes == null || bytes.isEmpty || isAvifData(bytes)) {
+            return _fileCard(context);
+          }
           Widget tile(bool blurred) {
             final Widget image = ConstrainedBox(
               constraints: const BoxConstraints(

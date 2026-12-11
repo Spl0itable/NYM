@@ -701,6 +701,12 @@ class GroupLogic {
   }
 
   static bool isOwner(Group g, String pubkey) => g.createdBy == pubkey;
+
+  static bool mustHandOverToLeave(Group g, String selfPubkey) =>
+      selfPubkey.isNotEmpty &&
+      isOwner(g, selfPubkey) &&
+      g.members.any((pk) => pk != selfPubkey);
+
   static bool isAdmin(Group g, String pubkey) => g.admins.contains(pubkey);
   static bool isMod(Group g, String pubkey) => g.mods.contains(pubkey);
 
@@ -1033,10 +1039,16 @@ class GroupLogic {
       (g.createdBy == null || g.createdBy!.isEmpty) &&
       g.members.where((pk) => pk != selfPubkey).isEmpty;
 
+  static bool isPlaceholder(Group g, String selfPubkey) =>
+      isBareShell(g, selfPubkey) &&
+      g.admins.isEmpty &&
+      g.mods.isEmpty &&
+      !g.memberRemovedAt.keys.any((pk) => pk != selfPubkey);
+
   static bool applyRoster(
       Group g, List<List<String>> tags, String senderPubkey, String selfPubkey,
       {int ts = 0, int? now, int max = kMaxGroupMembers}) {
-    final bootstrap = isBareShell(g, selfPubkey);
+    final bootstrap = isPlaceholder(g, selfPubkey);
     if (!bootstrap && !canModerate(g, senderPubkey)) return false;
     final nowSec = now ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final claimAt = ts < 0 ? 0 : (ts < nowSec ? ts : nowSec);
@@ -1068,6 +1080,12 @@ class GroupLogic {
             (keepOwner != null && keepOwner.isNotEmpty && pk == keepOwner))
           pk,
     ];
+    final removedAt = claimAt > 0 ? claimAt : nowSec;
+    for (final pk in g.members) {
+      if (pk != selfPubkey && !kept.contains(pk)) {
+        recordRemoval(g, pk, removedAt);
+      }
+    }
     g.memberAt.removeWhere((pk, _) => !kept.contains(pk));
     g.memberClaimAt.removeWhere((pk, _) => !kept.contains(pk));
     g.members
@@ -1414,7 +1432,7 @@ class GroupLogic {
     if (ts <= 0) return false;
     var changed = false;
     // Ownerless shell from a backfilled message: adopt the owner-only metadata sender as owner (deliberately looser than the PWA).
-    if (isBareShell(g, selfPubkey)) {
+    if (isPlaceholder(g, selfPubkey)) {
       g.createdBy = senderPubkey;
       changed = true;
     } else if (!canAdminister(g, senderPubkey)) {

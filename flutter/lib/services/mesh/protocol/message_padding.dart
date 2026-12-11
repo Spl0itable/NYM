@@ -4,16 +4,34 @@ import 'dart:typed_data';
 class MessagePadding {
   const MessagePadding._();
 
-  /// Standard block sizes, identical to bitchat.
-  static const List<int> blockSizes = [256, 512, 1024, 2048];
+  static const List<int> blockSizes = [256, 512, 768, 1024, 1280, 1536, 1792, 2048];
 
-  /// Smallest block fitting [dataSize] plus a 16-byte tag; oversized frames keep their size.
+  static const List<int> signingBlockSizes = [256, 512, 1024, 2048];
+
   static int optimalBlockSize(int dataSize) {
-    final totalSize = dataSize + 16;
     for (final blockSize in blockSizes) {
+      if (dataSize <= blockSize) return blockSize;
+    }
+    return dataSize;
+  }
+
+  static int signingBlockSize(int dataSize) {
+    final totalSize = dataSize + 16;
+    for (final blockSize in signingBlockSizes) {
       if (totalSize <= blockSize) return blockSize;
     }
     return dataSize;
+  }
+
+  static int? unpaddedCount(Uint8List data) {
+    if (data.isEmpty) return null;
+    final paddingLength = data[data.length - 1];
+    if (paddingLength <= 0 || paddingLength > data.length) return null;
+    final start = data.length - paddingLength;
+    for (var i = start; i < data.length; i++) {
+      if (data[i] != paddingLength) return null;
+    }
+    return start;
   }
 
   /// Strict PKCS#7 pad, since bitchat validates the whole trailing run; unchanged if over 255 bytes of padding.

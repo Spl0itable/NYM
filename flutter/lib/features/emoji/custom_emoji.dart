@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/api/api_config.dart';
+import '../messages/avif.dart';
 import '../../services/storage/revocable_prefs.dart';
 
 import 'emoji_data.dart';
@@ -75,7 +76,7 @@ CustomEmojiState loadCustomEmojiStateWith(String? Function(String key) read,
 
   void register(String? shortcode, String? url) {
     if (shortcode == null || url == null) return;
-    if (!_rxShortcode.hasMatch(shortcode) || !_rxUrl.hasMatch(url)) return;
+    if (!_rxShortcode.hasMatch(shortcode) || !_rxUrl.hasMatch(url) || isAvifUrl(url)) return;
     if (kEmojiShortcodeMap.containsKey(shortcode.toLowerCase())) return;
     codeToUrl[shortcode] = url;
   }

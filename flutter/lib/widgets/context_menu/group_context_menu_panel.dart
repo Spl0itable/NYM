@@ -27,6 +27,8 @@ import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../common/app_dialog.dart';
 import '../common/nym_label.dart';
+import '../../features/messages/inline_network_image.dart'
+    show InlineNetworkImage;
 import '../common/nym_avatar.dart';
 import '../nym_icons.dart';
 import 'context_menu_actions.dart';
@@ -61,6 +63,13 @@ class GroupContextMenuPanel extends ConsumerStatefulWidget {
   final VoidCallback? onDismiss;
   final bool docked;
   final bool sheet;
+
+  static final ValueNotifier<String?> leavePick = ValueNotifier<String?>(null);
+
+  static Future<void> showLeavePicker(BuildContext context, String groupId) {
+    leavePick.value = groupId;
+    return show(context, groupId);
+  }
 
   static Future<void> show(BuildContext context, String groupId) {
     if (InfoDock.tryDock(context, DockedInfo.group(groupId))) {
@@ -104,6 +113,51 @@ class GroupContextMenuPanel extends ConsumerStatefulWidget {
 class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
   /// While on, member taps pick the new owner instead of opening the user menu.
   bool _transferMode = false;
+  bool _leaveAfterPick = false;
+  final GlobalKey _pickTitleKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    GroupContextMenuPanel.leavePick.addListener(_onLeavePick);
+    if (GroupContextMenuPanel.leavePick.value == widget.groupId) {
+      GroupContextMenuPanel.leavePick.value = null;
+      _transferMode = true;
+      _leaveAfterPick = true;
+      _revealPickTitle();
+    }
+  }
+
+  @override
+  void dispose() {
+    GroupContextMenuPanel.leavePick.removeListener(_onLeavePick);
+    super.dispose();
+  }
+
+  void _onLeavePick() {
+    if (!mounted || GroupContextMenuPanel.leavePick.value != widget.groupId) {
+      return;
+    }
+    GroupContextMenuPanel.leavePick.value = null;
+    _startLeavePick();
+  }
+
+  void _startLeavePick() {
+    setState(() {
+      _transferMode = true;
+      _leaveAfterPick = true;
+    });
+    _revealPickTitle();
+  }
+
+  void _revealPickTitle() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _pickTitleKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        Scrollable.ensureVisible(ctx, alignment: 0.0);
+      }
+    });
+  }
 
   Group? _group(AppState s) {
     for (final g in s.groups) {
@@ -236,6 +290,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
           ),
           if (_transferMode) ...[
             Container(
+              key: _pickTitleKey,
               width: double.infinity,
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
               decoration: BoxDecoration(
@@ -244,7 +299,10 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
                 ),
               ),
               child: Text(
-                tr('Select a member to make owner').toUpperCase(),
+                (_leaveAfterPick
+                        ? tr('Choose the new owner before you leave')
+                        : tr('Select a member to make owner'))
+                    .toUpperCase(),
                 style: TextStyle(
                   color: c.textDim,
                   fontSize: 12,
@@ -295,6 +353,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
           ? ClipOval(
               child: CachedNetworkImage(
                 imageUrl: avatarUrl,
+                httpHeaders: InlineNetworkImage.imageHeadersFor(avatarUrl),
                 fit: BoxFit.cover,
                 memCacheWidth:
                     (64 * MediaQuery.devicePixelRatioOf(context) * 1.5).ceil(),
@@ -310,6 +369,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
       child: hasBanner
           ? CachedNetworkImage(
               imageUrl: bannerUrl,
+              httpHeaders: InlineNetworkImage.imageHeadersFor(bannerUrl),
               fit: BoxFit.cover,
               // Group banners are user photos; decode at the menu-width strip.
               memCacheWidth:
@@ -517,7 +577,10 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
         svg: NymIcons.ctxTransferOwner,
         label: tr('Transfer Ownership'),
         color: c.text,
-        onTap: () => setState(() => _transferMode = true),
+        onTap: () => setState(() {
+          _transferMode = true;
+          _leaveAfterPick = false;
+        }),
       ));
     }
 
@@ -772,6 +835,11 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
 
   /// Closes the panel first so it isn't left over the departed group.
   Future<void> _leaveGroup(Group group) async {
+    if (GroupLogic.mustHandOverToLeave(
+        group, ref.read(appStateProvider).selfPubkey)) {
+      _startLeavePick();
+      return;
+    }
     final controller = ref.read(nostrControllerProvider);
     final shown = ref.read(appStateProvider).groupLabel(group, '');
     final name = shown.isEmpty ? tr('this group') : '"$shown"';
@@ -892,6 +960,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
       label: mask.isEmpty ? nymInitial(base) : null,
     );
     return _MemberTile(
+      key: ValueKey('memberRow-$pubkey'),
       colors: c,
       avatar: presence.isEmpty
           ? avatar
@@ -988,6 +1057,14 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
   }
 
   void _onMemberTap(Group group, String pubkey, String base, bool isSelf) {
+    if (_transferMode && _leaveAfterPick) {
+      setState(() {
+        _transferMode = false;
+        _leaveAfterPick = false;
+      });
+      _confirmLeaveWithNewOwner(group, pubkey, base);
+      return;
+    }
     if (_transferMode) {
       // Confirm runs on this still-mounted panel; only on confirm do we pop and transfer, so `ref` stays valid.
       setState(() => _transferMode = false);
@@ -1008,6 +1085,24 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
         ContextMenuPanel.show(rootContext, target: target);
       }
     });
+  }
+
+  Future<void> _confirmLeaveWithNewOwner(
+      Group group, String pubkey, String base) async {
+    final controller = ref.read(nostrControllerProvider);
+    final shown = ref.read(appStateProvider).groupLabel(group, '');
+    final name = shown.isEmpty ? tr('this group') : '"$shown"';
+    final ok = await showAppConfirm(
+      context,
+      tr('Make {name} the new owner and leave {group}?',
+          {'name': base, 'group': name}),
+      title: tr('Leave Group'),
+      okLabel: tr('Leave'),
+      danger: true,
+    );
+    if (!ok) return;
+    widget.onClose();
+    await controller.leaveGroup(group.id, newOwner: pubkey);
   }
 
   Future<void> _confirmTransfer(
@@ -1190,6 +1285,7 @@ class _UnbanButton extends StatelessWidget {
 
 class _MemberTile extends StatefulWidget {
   const _MemberTile({
+    super.key,
     required this.colors,
     required this.avatar,
     required this.base,
@@ -1588,6 +1684,7 @@ class GroupSheetHeader extends ConsumerWidget {
         ? ClipOval(
             child: CachedNetworkImage(
               imageUrl: avatarUrl,
+              httpHeaders: InlineNetworkImage.imageHeadersFor(avatarUrl),
               fit: BoxFit.cover,
               errorWidget: (_, _, _) =>
                   lightFill == null ? glyph : Center(child: glyphIcon),

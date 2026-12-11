@@ -6714,10 +6714,10 @@ body.light-mode .call-tile { box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12); }
 }
 
 .main-content.mesh-mode header.chat-header {
-    height: var(--chat-header-h);
-    min-height: var(--chat-header-h);
-    max-height: var(--chat-header-h);
-    flex: 0 0 var(--chat-header-h);
+    height: calc(var(--chat-header-h) + var(--safe-top));
+    min-height: calc(var(--chat-header-h) + var(--safe-top));
+    max-height: calc(var(--chat-header-h) + var(--safe-top));
+    flex: 0 0 calc(var(--chat-header-h) + var(--safe-top));
 }
 
 .main-content.mesh-mode header.chat-header .uh-mid.mesh-hdr-mid {

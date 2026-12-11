@@ -9,7 +9,6 @@
     const CHANNEL_CAP = 500;
     const NAMED_BUSY_THRESHOLD = 50;
     const NAMED_MAX_LOOP_MS = 240000;
-    const ANON_SPACING_MS = 5000;
     const WINNING_STATUSES = ['away', 'hidden', 'offline'];
     const LISTING_STATUSES = ['online', 'active'];
     const GEOHASH_RE = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/;
@@ -30,7 +29,6 @@
             winningStatuses: WINNING_STATUSES.slice(),
             namedBusyThreshold: NAMED_BUSY_THRESHOLD,
             namedMaxLoopMs: NAMED_MAX_LOOP_MS,
-            anonSpacingMs: ANON_SPACING_MS,
         };
     }
 
@@ -130,40 +128,7 @@
         if (o.presence !== true || o.status !== 'online') return no('status');
         if (o.showInCounts !== true) return no('counts-off');
         if (o.connected !== true || o.meshOnly === true) return no('offline');
-        return { send: true, reason: 'ok', key: o.key === 'anonymous' ? 'anonymous' : 'identity' };
-    }
-
-    function spacedAtMs(atMs, others) {
-        let t = num(atMs);
-        const list = (Array.isArray(others) ? others : []).map(num).filter((x) => x > 0).sort((a, b) => a - b);
-        for (const o of list) {
-            if (Math.abs(t - o) < ANON_SPACING_MS) t = o + ANON_SPACING_MS;
-        }
-        return t;
-    }
-
-    function anonTick(input) {
-        const o = input || {};
-        const act = (action, reason, atMs) => ({ action, reason, atMs: atMs || 0 });
-        if (typeof o.pubkey !== 'string' || !o.pubkey || o.pubkey !== o.newest) return act('stop', 'superseded');
-        if (o.signedIn !== true) return act('stop', 'signed-out');
-        if (o.foreground !== true) return act('stop', 'background');
-        if (o.presence !== true) return act('stop', 'presence-off');
-        if (o.showInCounts !== true) return act('stop', 'counts-off');
-        const nowMs = num(o.nowMs);
-        const stopAt = num(o.stopAtMs);
-        if (stopAt > 0 && nowMs >= stopAt) return act('stop', 'left');
-        const gate = Object.assign({}, o, { key: 'anonymous' });
-        if (stopAt > 0) Object.assign(gate, { onScreen: true, focused: true, idle: false });
-        const plan = sendPlan(gate);
-        if (!plan.send) return act('skip', plan.reason);
-        const at = spacedAtMs(nowMs, o.identityMs);
-        if (at > nowMs) return act('defer', 'spacing', at);
-        return act('send', 'ok');
-    }
-
-    function publishRoute(key) {
-        return key === 'anonymous' ? { lane: 'anonymous', userRelays: false } : { lane: 'identity', userRelays: true };
+        return { send: true, reason: 'ok', key: 'identity' };
     }
 
     function delayMs(phase, r) {
@@ -344,8 +309,8 @@
     }
 
     root.NymGeoPresence = {
-        KIND, FUTURE_SKEW_SEC, SINCE_WINDOW_SEC, MAX_SEND_PRECISION, CHANNEL_CAP, ANON_SPACING_MS,
-        config, isGeohash, isChannelName, accept, activity, listsFromPresence, sendPlan, spacedAtMs, anonTick, publishRoute,
+        KIND, FUTURE_SKEW_SEC, SINCE_WINDOW_SEC, MAX_SEND_PRECISION, CHANNEL_CAP,
+        config, isGeohash, isChannelName, accept, activity, listsFromPresence, sendPlan,
         delayMs, loopMs, template, filter, namedTemplate, namedFilter, admits,
         wideConfig, wideFilter, shape, createTracker,
     };

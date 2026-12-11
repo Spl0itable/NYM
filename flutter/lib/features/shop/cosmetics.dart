@@ -201,9 +201,15 @@ class CosmeticNymBadges extends StatelessWidget {
     // 20px glyph, matching the PWA on every nym.
     this.flairSize = 20,
     this.supporterHeight = 18,
+    this.fit = false,
+    this.beforeSupporter = const <Widget>[],
   });
 
   final UserCosmetics cosmetics;
+
+  final bool fit;
+
+  final List<Widget> beforeSupporter;
 
   /// Genesis edition to stamp on a numbered flair, if known.
   final int? edition;
@@ -219,7 +225,7 @@ class CosmeticNymBadges extends StatelessWidget {
         if (id.isNotEmpty && ShopCatalog.byId(id) != null) id,
     ];
     final supporter = cosmetics.supporter;
-    if (flairIds.isEmpty && !supporter) {
+    if (flairIds.isEmpty && !supporter && beforeSupporter.isEmpty) {
       return const SizedBox.shrink();
     }
     return Row(
@@ -234,7 +240,13 @@ class CosmeticNymBadges extends StatelessWidget {
                 : null,
             size: flairSize,
           ),
-        if (supporter) SupporterBadge(height: supporterHeight),
+        ...beforeSupporter,
+        if (supporter)
+          if (fit)
+            Flexible(
+                child: SupporterBadge(height: supporterHeight, fit: true))
+          else
+            SupporterBadge(height: supporterHeight),
       ],
     );
   }

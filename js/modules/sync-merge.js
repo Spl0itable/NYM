@@ -4,7 +4,7 @@
     const CAPS = Object.freeze({ threadLastRead: 500, rsvpEvents: 300, reminders: 300, reminderRemoved: 300, callLinks: 50, calls: 200, reportedTargets: 200 });
 
     const STAMPED = Object.freeze({
-        spamFilter: Object.freeze(['spamFilterEnabled', 'spamFilterAggressive']),
+        spamFilter: Object.freeze(['spamFilterEnabled', 'spamFilterAggressive', 'firstMsgFilter']),
         hidePreviews: Object.freeze(['hidePreviews']),
         colorfulMessages: Object.freeze(['colorfulMessages']),
         pubkeyFormat: Object.freeze(['pubkeyFormat']),

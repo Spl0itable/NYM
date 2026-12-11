@@ -49,10 +49,12 @@ class CacheStore {
   static const String metaNymchatPubkeys = 'nymchatPubkeys';
   static const String metaNymchatVouches = 'nymchatVouches';
   static const String metaTrustedPubkeys = 'trustedPubkeys';
+  static const String metaFirstMsgGate = 'firstMsgGate';
   static const String metaPoolShardLastSeen = 'poolShardLastSeen';
   static const String metaEventTimeCeilings = 'eventTimeCeilings';
   static const String metaPqKeys = 'pqKeys';
   static const String metaBridgeCachePurged = 'bridgeCachePurged';
+  static const String metaAnonSendPurged = 'anonSendPurged';
 
   /// Past-verified event ids, restored at boot to skip signature checks; ids are content-bound, so this is safe.
   static const String metaVerifiedEventIds = 'verifiedEventIds';
@@ -390,7 +392,7 @@ class CacheStore {
 
   /// Loads every cached channel history by storage key; empty or corrupt records are skipped.
   Future<Map<String, List<Message>>> loadAllChannelMessages(
-      {void Function(String id)? onBlob}) async {
+      {void Function(String id)? onBlob, Set<String>? ownPubkeys}) async {
     final all = await _loadAllMessages('channels');
     final blobIds = <String>{
       for (final msgs in all.values)
@@ -400,11 +402,25 @@ class CacheStore {
     if (onBlob != null) blobIds.forEach(onBlob);
     final bridgeDone =
         (await loadMetaMap(metaBridgeCachePurged)).isNotEmpty;
+    final own = {
+      for (final p in ownPubkeys ?? const <String>{})
+        if (_hex64.hasMatch(p.toLowerCase())) p.toLowerCase(),
+    };
+    final anonOwn = own.isEmpty ||
+            (await loadMetaMap(metaAnonSendPurged)).isNotEmpty
+        ? null
+        : own;
     // Drop aged-out history on load; rows that empty out are deleted.
     final drop = <String>[];
     final purged = <String>[];
     all.updateAll((key, msgs) {
-      final clean = _withoutBlobs(msgs, blobIds, bridgeDone);
+      var clean = _withoutBlobs(msgs, blobIds, bridgeDone);
+      if (anonOwn != null && clean.any((m) => _anonSendRow(m, anonOwn))) {
+        clean = [
+          for (final m in clean)
+            if (!_anonSendRow(m, anonOwn)) m,
+        ];
+      }
       if (!identical(clean, msgs)) purged.add(key);
       final kept = _withinChannelWindow(clean);
       if (kept.isEmpty) drop.add(key);
@@ -421,7 +437,18 @@ class CacheStore {
     if (!bridgeDone) {
       await saveMetaMap(metaBridgeCachePurged, const {'done': 1});
     }
+    if (anonOwn != null) {
+      await saveMetaMap(metaAnonSendPurged, const {'done': 1});
+    }
     return all;
+  }
+
+  static final RegExp _hex64 = RegExp(r'^[0-9a-f]{64}$');
+
+  static bool _anonSendRow(Message m, Set<String> own) {
+    if (!m.isOwn || m.isPM || m.isGroup) return false;
+    final pk = m.pubkey.toLowerCase();
+    return _hex64.hasMatch(pk) && !own.contains(pk);
   }
 
   // PM / group messages

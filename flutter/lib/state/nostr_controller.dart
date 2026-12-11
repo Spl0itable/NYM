@@ -20,6 +20,7 @@ import '../core/crypto/pow.dart' as pow;
 import '../core/crypto/pq.dart' as pq;
 import '../core/crypto/schnorr.dart' as schnorr;
 import '../core/constants/event_kinds.dart';
+import '../core/constants/history_window.dart';
 import '../core/constants/relays.dart';
 import '../core/constants/storage_keys.dart';
 import '../core/theme/nym_colors.dart';
@@ -47,8 +48,10 @@ import '../features/identity/pq_announcement_source.dart';
 import '../features/identity/pq_registry.dart';
 import '../features/identity/pq_root.dart';
 import '../features/mesh/ghost_mode.dart';
+import '../features/mesh/mesh_bridge.dart';
 import '../features/mesh/mesh_controller.dart';
 import '../features/mesh/mesh_outbox.dart';
+import '../services/mesh/protocol/nostr_carrier_packet.dart' show NostrCarrierGate;
 import '../features/commands/command_handler.dart';
 import '../features/commands/command_i18n.dart';
 import '../features/commands/command_registry.dart';
@@ -75,13 +78,20 @@ import '../features/globe/street_pref.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart'
     show DefaultCacheManager;
 import '../features/messages/archive_gate.dart';
+import '../features/messages/avif_guard.dart'
+    show NymImageCache, avifUploadRefusal, isAvifUrl;
+import '../features/messages/channel_block.dart';
+import '../features/messages/pm_block.dart';
 import '../features/messages/bitchat_verify.dart' show kBitchatVerifyLabel;
 import '../features/messages/bridge_block.dart';
 import '../features/messages/encrypted_blob.dart';
+import '../features/messages/own_send_refusal.dart';
 import '../features/messages/trust_graph.dart';
 import '../features/messages/media_fallbacks.dart';
+import '../features/media_notes/media_note_sender.dart' show kMeshNotRunning;
 import '../features/media_notes/media_note_stores.dart';
 import '../features/media_notes/media_notes.dart' as media_notes;
+import '../features/media_notes/bitchat_media.dart' show bitchatMediaNoteFromMarker;
 import '../features/notifications/app_badge.dart';
 import '../features/notifications/background_catch_up.dart';
 import '../features/notifications/catch_up_plan.dart';
@@ -107,7 +117,6 @@ import '../features/nymbot/bot_commands.dart';
 import '../features/nymbot/nymbot_providers.dart';
 import '../features/nymbot/nymbot_threads.dart';
 import '../features/nymbot/standalone_nymbot.dart';
-import '../features/nymbot/anon_channel_bot.dart';
 import '../features/p2p/p2p_models.dart';
 import '../features/p2p/p2p_service.dart';
 import '../features/pms/last_seen.dart';
@@ -193,6 +202,7 @@ import '../services/storage/sealed_key_value.dart';
 import '../services/storage/secure_store.dart';
 import '../services/storage/storage_guard.dart';
 import 'app_state.dart';
+import 'network_down.dart';
 import 'bitchat_react_tx.dart';
 import 'fallback_notice.dart';
 import 'last_view.dart';
@@ -223,10 +233,12 @@ class _PendingDm {
     required this.rumor,
     required this.recipientPubkey,
     required this.lastAttemptMs,
+    this.bitchatIds = const [],
   });
 
   final UnsignedEvent rumor;
   final String recipientPubkey;
+  List<String> bitchatIds;
   int attempts = 0;
   int lastAttemptMs;
 }
@@ -234,12 +246,20 @@ class _PendingDm {
 /// Ties identity, relays and crypto to the [AppState] store; composer sends flow through here.
 class NostrController {
   NostrController(this._ref) {
+    try {
+      PmBlockStore.attach(_ref.read(keyValueStoreProvider));
+    } catch (_) {}
+    try {
+      ChannelBlockStore.attach(_ref.read(keyValueStoreProvider));
+    } catch (_) {}
+    _pmBlockOff = PmBlockStore.listen(_purgePmBlocked);
     _ref.read(appStateProvider.notifier).groupMemberKeyTs =
         (gid) => _groups?.memberKeyTsOf(gid) ?? const <String, int>{};
     _ref.read(otherUsersShopProvider.notifier).ownOtherKey = _shopLookupBarred;
     StorageGuard.pruners
       ..clear()
       ..add(() => DefaultCacheManager().emptyCache())
+      ..add(() => NymImageCache.instance.emptyCache())
       ..add(() => StreetCacheWipe().wipe());
     StorageGuard.openKeys = _readMarkOpen;
     try {
@@ -278,6 +298,7 @@ class NostrController {
               const [])
             if (a.pubkey.isNotEmpty) a.pubkey,
         };
+    appOwnOtherKey = _isOwnOtherKey;
     _ref.read(appStateProvider.notifier).onContentFiltersChanged = () {
       try {
         _ref.read(notificationHistoryProvider.notifier).recountUnread();
@@ -920,15 +941,13 @@ class NostrController {
 
   String? _bitchatEmoteActor() {
     final state = _ref.read(appStateProvider);
-    final view = state.view;
-    if (view.kind != ViewKind.channel) return null;
+    if (state.view.kind == ViewKind.pm && isVerifiedBot(state.view.id)) {
+      return null;
+    }
     final meshBridge = _ref.read(meshControllerProvider.notifier).bridge;
-    if (meshBridge != null && meshBridge.shouldSendOverMesh(view)) {
+    if (meshBridge != null && meshBridge.shouldSendOverMesh(state.view)) {
       return meshAnnounceNickname(_ref.read(ghostModeProvider), state.selfNym);
     }
-    final isGeo = state.channels
-        .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
-    if (!isGeo) return null;
     final wire = stripPubkeySuffix(state.selfNym);
     return wire.isEmpty ? null : wire;
   }
@@ -1077,6 +1096,11 @@ class NostrController {
       // Unlike the spam flags this has settings UI, so it's also refreshed on save.
       appPowFilterBits = pow.normalizePowDifficulty(settings.powDifficulty);
       appVerifiedFilter = settings.appVerifiedFilter;
+      _ref
+          .read(appStateProvider.notifier)
+          .setFirstMsgFilter(settings.firstMsgFilter);
+      settings.onFirstMsgFilterChanged = (on) =>
+          _ref.read(appStateProvider.notifier).setFirstMsgFilter(on);
       unawaited(FilterPacks.setActive(settings.filterPacks));
 
       // Scopes the per-identity image-blur read.
@@ -1097,6 +1121,8 @@ class NostrController {
         onTimeout: () {},
       );
       if (gone()) return;
+      await _migrateMeshSplit();
+      if (gone()) return;
 
       // Mirror a cached own name onto the identity before the first presence broadcast.
       _syncSelfNymFromProfile();
@@ -1112,6 +1138,7 @@ class NostrController {
       );
       service.pmD1Down = _pmD1DownPks.contains(identity.pubkey);
       _service = service;
+      _ownSendOff ??= OwnSendRefusals.listen(_onOwnSendResult);
       _wireBlobDrops(service);
       _wireSignerHooks(service);
       service.onDmAccepted = _onDmAccepted;
@@ -1329,6 +1356,7 @@ class NostrController {
 
   void _onConnectionChanged(int count) {
     final wasOffline = _ref.read(appStateProvider).connectedRelays == 0;
+    if (count > 0) _ref.read(networkDownProvider.notifier).state = false;
     _ref.read(appStateProvider.notifier).setConnectedRelays(count);
     final svc = _service;
     _ref
@@ -1412,6 +1440,80 @@ class NostrController {
       service.setAttestBadge(attest.badgeFor(signer.pubkey), signer.pubkey);
     }
     appAttestAuthority = attest.authorityPubkey;
+  }
+
+  final OwnSendRefusals _ownSends = OwnSendRefusals();
+
+  void Function()? _ownSendOff;
+
+  ({String key, Message message})? _ownChannelRow(String id) {
+    final self = _identity?.pubkey;
+    if (self == null || id.isEmpty) return null;
+    for (final entry in _ref.read(appStateProvider).messages.entries) {
+      if (!entry.key.startsWith('#')) continue;
+      for (final m in entry.value) {
+        if (m.id != id) continue;
+        if (!m.isOwn || m.isPM || m.isGroup || m.anonLane || m.pubkey != self) {
+          return null;
+        }
+        return (key: entry.key, message: m);
+      }
+    }
+    return null;
+  }
+
+  void _onOwnSendResult(
+      String id, bool accepted, String reason, String? relayUrl) {
+    final verdict = _ownSends.answer(id, accepted, reason, relayUrl);
+    if (verdict == OwnSendVerdict.none) return;
+    final hit = _ownChannelRow(id);
+    if (hit == null) return;
+    final appState = _ref.read(appStateProvider.notifier);
+    if (verdict == OwnSendVerdict.cleared) {
+      if (hit.message.deliveryStatus != DeliveryStatus.failed) return;
+      appState.markOwnSendTaken(id);
+      _markDirty(hit.key);
+      return;
+    }
+    if (hit.message.deliveryStatus == DeliveryStatus.failed) return;
+    appState.markOptimisticFailed(id);
+    _ownSends.markedFailed(id);
+    _markDirty(hit.key);
+    if (OwnSendRefusals.needsBadge(reason)) {
+      unawaited(_ownSends.takeBadgeForce()
+          ? _forceAttestBadge()
+          : _ensureAttestBadge());
+    }
+  }
+
+  Future<void> _forceAttestBadge() async {
+    final service = _service;
+    final signer = service?.signer;
+    final attest = _attest;
+    if (service == null || signer == null || attest == null) return;
+    await attest.ensureBadge(signer, force: true);
+    if (identical(_service, service)) {
+      service.setAttestBadge(attest.badgeFor(signer.pubkey), signer.pubkey);
+    }
+  }
+
+  Future<bool> retryOwnChannelSend(String id) async {
+    final hit = _ownChannelRow(id);
+    if (hit == null) return false;
+    final m = hit.message;
+    if (m.deliveryStatus != DeliveryStatus.failed) return false;
+    final content = m.content;
+    if (content.trim().isEmpty) return false;
+    final root = m.threadRoot;
+    _ref
+        .read(appStateProvider.notifier)
+        .removeMessage(id, storageKey: hit.key);
+    _ownSends.forget(id);
+    _markDirty(hit.key);
+    return _sendMessageContent(content,
+        threadRoot: root,
+        viewOverride: ChatView.channel(hit.key.substring(1)),
+        noThread: root == null);
   }
 
   /// Last reconnect backfill run (ms), for the 30s throttle.
@@ -1926,6 +2028,7 @@ class NostrController {
   /// Tears down the live session without touching persisted state, [AppState] or `_started`; panic passes `flush: false`.
   Future<void> _teardownLiveSession({bool flush = true}) async {
     _sessionGen++;
+    _clearCatchUpAlerts();
     notificationTaps.reset();
     if (flush) {
       try {
@@ -1951,6 +2054,9 @@ class NostrController {
     _vouchExpansionTimer = null;
     _trustPersistTimer?.cancel();
     _trustPersistTimer = null;
+    final firstMsgDue = _firstMsgPersistTimer != null;
+    _firstMsgPersistTimer?.cancel();
+    _firstMsgPersistTimer = null;
     _lastVouchPublishAt = 0;
     // Release the hydration gate; the next [init] re-arms it.
     _settingsHydratedFallback?.cancel();
@@ -1975,6 +2081,7 @@ class NostrController {
     _dmRetryTimer?.cancel();
     _dmRetryTimer = null;
     _pendingDms.clear();
+    _sentPmBitchat.clear();
     _service?.onDmAccepted = null;
     for (final t in _sendOkTimers.values) {
       t.cancel();
@@ -2012,6 +2119,7 @@ class NostrController {
       try {
         await _flush();
       } catch (_) {}
+      if (firstMsgDue) await _persistFirstMsg();
     }
     try {
       await _cache?.close();
@@ -2029,6 +2137,8 @@ class NostrController {
     _identity = null;
     _signer = null;
     _service = null;
+    _ownSendOff?.call();
+    _ownSendOff = null;
     _groups = null;
     _storageSync?.haltDeposits();
     _storageSync = null;
@@ -2046,7 +2156,6 @@ class NostrController {
     _presenceTimestamps.clear();
     _presenceStatuses.clear();
     _stopGeoPresenceSend();
-    _stopAllAnonPresence();
     _cancelTypingTimers();
     for (final t in _groupReactionTimers.values) {
       t.cancel();
@@ -2417,7 +2526,16 @@ class NostrController {
   /// Minimum gap between live flushes so catch-up bursts don't saturate the UI thread; the size cap still flushes.
   static const int _kLiveInboundMinGapMs = 150;
 
+  bool _channelBlocked(NostrEvent event) {
+    final st = ChannelBlockStore.state;
+    if (st.empty || isProxyMode) return false;
+    return ChannelBlock.eventHit(st, event,
+        self: _service?.selfPubkey ?? _identity?.pubkey,
+        isBot: isVerifiedBot);
+  }
+
   void _enqueueLiveEvent(NostrEvent event) {
+    if (_channelBlocked(event)) return;
     _liveInboundBuffer.add(event);
     if (_liveInboundBuffer.length >= _kLiveInboundFlushCap) {
       _flushLiveInbound();
@@ -2467,22 +2585,29 @@ class NostrController {
     if (self == null || _signerBitchatNoticeFor == self) return;
     _signerBitchatNoticeFor = self;
     _emitSystemMessage(tr(
-        "A Bitchat PM arrived that this login can't open. Bitchat encrypts "
-        "with your private key directly, which a remote signer can't do. To "
-        'read Bitchat PMs, log in with your nsec on this device.'));
+        "A Bitchat-format message arrived that this login can't open. Bitchat "
+        'replies in location channels need your private key on this device; log '
+        'in with your nsec here to read them.'));
   }
 
   final Set<String> _signerBitchatSendNoted = <String>{};
 
-  void _noteSignerCannotReachBitchat(String self, String peer) {
+  void _noteSignerCannotReachBitchat(String self, String peer,
+      {bool bitchatCopySent = false}) {
     if (isVerifiedBot(peer)) return;
-    if (!_signerBitchatSendNoted.add('$self:$peer')) return;
+    if (!_signerBitchatSendNoted
+        .add('$self:$peer:${bitchatCopySent ? 'copy' : 'plain'}')) {
+      return;
+    }
     _ref.read(appStateProvider.notifier).addSystemMessage(
-        tr('Sent as a standard PM only. If this person uses Bitchat, they '
-            "can't read it: Bitchat needs your private key on this device, "
-            "which a remote signer can't use."),
+        bitchatCopySent
+            ? tr("Sent. Bitchat versions before 2.1 can't read messages from "
+                'a remote signer.')
+            : tr('Sent as a standard PM only. If this person uses Bitchat, they '
+                "can't read it: Bitchat needs your private key on this device, "
+                "which a remote signer can't use."),
         storageKey: PmLogic.pmStorageKey(peer),
-        id: 'sys-signer-bitchat');
+        id: bitchatCopySent ? 'sys-signer-bitchat-copy' : 'sys-signer-bitchat');
   }
 
   void _onEvent(NostrEvent event) {
@@ -2688,7 +2813,9 @@ class NostrController {
         final sc = t[1];
         final url = t[2];
         if (sc.isEmpty || url.isEmpty || seen.contains(sc)) continue;
-        if (!rxShortcode.hasMatch(sc) || !rxUrl.hasMatch(url)) continue;
+        if (!rxShortcode.hasMatch(sc) || !rxUrl.hasMatch(url) || isAvifUrl(url)) {
+          continue;
+        }
         seen.add(sc);
         emojis.add((shortcode: sc, url: url));
         if (emojis.length >= 120) break;
@@ -3665,11 +3792,14 @@ class NostrController {
     );
   }
 
+  final NostrCarrierGate _meshCarrierGate = NostrCarrierGate();
+
   /// Handles a signed event carried over the mesh, verifying it first; [publish] relays it for a mesh-only peer.
   Future<void> handleMeshCarriedEvent({
     required Map<String, dynamic> event,
     required String geohash,
     required bool publish,
+    String depositor = '',
   }) async {
     final service = _service;
     if (service == null) return;
@@ -3691,12 +3821,17 @@ class NostrController {
       return;
     }
     if (publish) {
+      if (!_meshCarrierGate.allows(geohash, event, depositor)) {
+        debugPrint('[mesh] carried event not published (kind, cell, age or rate)');
+        return;
+      }
       await service.pool.publish(parsed);
       return;
     }
     // Ingest like an event from our own socket.
     if (parsed.kind == EventKind.geoChannel ||
         parsed.kind == EventKind.namedChannel) {
+      if (_channelBlocked(parsed)) return;
       final app = _ref.read(appStateProvider.notifier);
       app.ingestEvent(parsed);
       if (app.isBitchatChannelControl(parsed)) return;
@@ -4101,25 +4236,12 @@ class NostrController {
     _scheduleTrustPersist();
   }
 
-  final Set<String> _anonOwnKeys = <String>{};
-
   final Set<String> _localEchoIds = <String>{};
 
   void _noteLocalEcho(String id) {
     if (id.isEmpty) return;
     _localEchoIds.add(id);
     if (_localEchoIds.length > 500) _localEchoIds.remove(_localEchoIds.first);
-  }
-
-  void _noteOwnAnonKey(String pubkey) {
-    if (pubkey.isEmpty) return;
-    _anonOwnKeys.add(pubkey);
-    if (_anonOwnKeys.length > 2000) {
-      final keep = _anonOwnKeys.toList().sublist(_anonOwnKeys.length - 1000);
-      _anonOwnKeys
-        ..clear()
-        ..addAll(keep);
-    }
   }
 
   bool isOwnShareExcludedKey(String pubkey) {
@@ -4131,7 +4253,6 @@ class NostrController {
   }
 
   bool _isOwnOtherKey(String pubkey) {
-    if (_anonOwnKeys.contains(pubkey)) return true;
     final index = _ref.read(accountsProvider)?.changes.value;
     if (index == null) return false;
     return index.accounts.any((a) => a.pubkey == pubkey);
@@ -4209,6 +4330,25 @@ class NostrController {
     } catch (_) {
       // best-effort
     }
+  }
+
+  Timer? _firstMsgPersistTimer;
+  void _scheduleFirstMsgPersist() {
+    if (_firstMsgPersistTimer != null) return;
+    _firstMsgPersistTimer = Timer(const Duration(seconds: 15), () {
+      _firstMsgPersistTimer = null;
+      unawaited(_persistFirstMsg());
+    });
+  }
+
+  Future<void> _persistFirstMsg() async {
+    final cache = _cache;
+    if (cache == null || !cache.isOpen || PanicWipe.inProgress) return;
+    appFirstMsgGate.prune(DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    try {
+      await cache.saveMetaMap(
+          CacheStore.metaFirstMsgGate, appFirstMsgGate.toJson());
+    } catch (_) {}
   }
 
   /// One-hop expansion fires 15s after new trusted pubkeys appear.
@@ -4314,6 +4454,51 @@ class NostrController {
   void _processGiftWrap(GiftWrapUnwrapped u,
       {({bool stale, int? cutoffMs})? gapOverride,
       bool profileChecked = false}) {
+    final carried = u.rumor['content'];
+    if (!u.isBitchat && carried is String && bitchat.isBitchatPacket(carried)) {
+      final next = bitchat.bitchatRumorAsNym(u.rumor);
+      if (next == null) return;
+      _processGiftWrap(
+          GiftWrapUnwrapped(
+            wrapId: u.wrapId,
+            wrapCreatedAt: u.wrapCreatedAt,
+            rumor: next,
+            senderVerified: u.senderVerified,
+            isBitchat: true,
+            isPq: u.isPq,
+            rawWrap: u.rawWrap,
+            fromArchive: u.fromArchive,
+            sealKind: u.sealKind,
+            sealBindsSender: u.sealBindsSender,
+          ),
+          gapOverride: gapOverride,
+          profileChecked: profileChecked);
+      return;
+    }
+    if (carried is String &&
+        u.rumorKind == EventKind.dmRumor &&
+        bitchat.isBitchatMediaMarker(carried)) {
+      _processGiftWrap(
+          GiftWrapUnwrapped(
+            wrapId: u.wrapId,
+            wrapCreatedAt: u.wrapCreatedAt,
+            rumor: {
+              ...u.rumor,
+              'content': bitchatMediaNoteFromMarker(carried) ??
+                  tr("[Bitchat photo or voice note. Nymchat can't open it.]"),
+            },
+            senderVerified: u.senderVerified,
+            isBitchat: u.isBitchat,
+            isPq: u.isPq,
+            rawWrap: u.rawWrap,
+            fromArchive: u.fromArchive,
+            sealKind: u.sealKind,
+            sealBindsSender: u.sealBindsSender,
+          ),
+          gapOverride: gapOverride,
+          profileChecked: profileChecked);
+      return;
+    }
     final appState = _ref.read(appStateProvider.notifier);
     final rumor = u.rumor;
     final kind = u.rumorKind;
@@ -4334,16 +4519,24 @@ class NostrController {
       return;
     }
     _settleStandaloneSender(u, self);
+    if (_pmBlocked(rumor, self, verified: u.senderVerified)) return;
     if (sender != null && sender.isNotEmpty && sender != self) {
       if (u.isBitchat) {
         // With its timestamp, so older evidence can't win against the peer's announcement.
-        _noteBitchatFormatSeen(
-            sender, (rumor['created_at'] as int?) ?? _nowSecForBitchat());
+        if (u.senderVerified) {
+          final nowSec = _nowSecForBitchat();
+          _noteBitchatFormatSeen(
+              sender, min((rumor['created_at'] as int?) ?? nowSec, nowSec));
+        }
       } else if (_tags(rumor).any((t) => t.length > 1 && t[0] == 'x')) {
         _nymUsers.add(sender);
       }
     }
 
+    if (kind == EventKind.dmRumor &&
+        bitchat.isBitchatFavoriteControl('${rumor['content'] ?? ''}')) {
+      return;
+    }
     final senderBlocked = sender != null &&
         sender != self &&
         _ref.read(appStateProvider).blockedUsers.contains(sender);
@@ -4752,6 +4945,7 @@ class NostrController {
       {({bool stale, int? cutoffMs}) gap = (stale: false, cutoffMs: null),
       bool profileChecked = false}) {
     final rumor = u.rumor;
+    if (_pmBlocked(rumor, self, verified: u.senderVerified)) return;
     final tags = _tags(rumor);
     final groupId = _tagValue(tags, 'g');
     final type = _tagValue(tags, 'type');
@@ -4948,6 +5142,7 @@ class NostrController {
         !_ref.read(appStateProvider).blockedUsers.contains(senderPubkey)) {
       _notePmSupportToken(senderPubkey, rumor);
     }
+    final me = self.isNotEmpty ? self : (identity?.pubkey ?? '');
     final m = PmLogic.mapPmRumor(
       rumor: rumor,
       wrapId: u.wrapId,
@@ -4955,8 +5150,15 @@ class NostrController {
       senderVerified: u.senderVerified,
       pqEncrypted: u.isPq,
       pqRootFor: (peer) => pqSealRootVerdict(peer) == true,
+      joinLong: anonAuthor ||
+          (me.isNotEmpty && senderPubkey == me) ||
+          (u.senderVerified && isVerifiedBot(senderPubkey)),
     );
     if (m == null) return;
+    if (!m.isOwn &&
+        _pmBlockedText(m.pubkey, m.content, verified: u.senderVerified)) {
+      return;
+    }
     if (rumorHidden) _holdTags(m, tags);
     if (u.isBitchat) {
       m.bitchatMessageId = m.nymMessageId;
@@ -5060,6 +5262,65 @@ class NostrController {
         unawaited(sendReadReceipt(m.nymMessageId!, m.pubkey));
       }
     }
+    final bid = m.bitchatMessageId;
+    if (landed &&
+        !gapStale &&
+        !m.isOwn &&
+        !m.anonLane &&
+        !pmHidden &&
+        !_replayed &&
+        m.nymMessageId == null &&
+        bid != null &&
+        bid.isNotEmpty) {
+      unawaited(
+          _sendBitchatReceipt(bitchat.BitchatPacket.delivered, bid, m.pubkey));
+      if (_isActiveView(m.conversationKey ?? PmLogic.pmStorageKey(m.pubkey))) {
+        unawaited(_sendBitchatReceipt(
+            bitchat.BitchatPacket.readReceipt, bid, m.pubkey));
+      }
+    }
+  }
+
+  final Set<String> _sentBitchatReceipts = <String>{};
+
+  Future<void> _sendBitchatReceipt(
+      int type, String messageId, String peerPubkey) async {
+    final service = _service;
+    final identity = _identity;
+    final sk = identity?.privkey;
+    if (service == null || identity == null || sk == null) return;
+    if (messageId.isEmpty || peerPubkey.isEmpty || peerPubkey == identity.pubkey) {
+      return;
+    }
+    if (anonSuppressSendTo(peerPubkey) || _isAnonBotPubkey(peerPubkey)) return;
+    if (type == bitchat.BitchatPacket.readReceipt &&
+        !_indicatorScopeAllows(
+            _ref.read(settingsProvider).readReceiptsScope, 'pm')) {
+      return;
+    }
+    if (!_sentBitchatReceipts.add('$type:$messageId')) return;
+    if (_sentBitchatReceipts.length > 2000) {
+      final keep = _sentBitchatReceipts
+          .toList()
+          .sublist(_sentBitchatReceipts.length - 1500);
+      _sentBitchatReceipts
+        ..clear()
+        ..addAll(keep);
+    }
+    final wrap = await giftwrap.bitchatWrap(
+      rumor: UnsignedEvent(
+        pubkey: identity.pubkey,
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        kind: EventKind.dmRumor,
+        tags: const [],
+        content: bitchat.encodeBitchatReceipt(
+            type, messageId, identity.pubkey, peerPubkey),
+      ),
+      senderPrivkey: sk,
+      recipientPubkey: peerPubkey,
+    );
+    if (!identical(_service, service)) return;
+    service.publishDmQueued(wrap);
   }
 
   Message? _mapGroupMessage(
@@ -5224,7 +5485,7 @@ class NostrController {
                 genesis: genesis,
                 genesisOwner: genesisOwner) ||
             (genesis == null &&
-                GroupLogic.isBareShell(existingGroup, self) &&
+                GroupLogic.isPlaceholder(existingGroup, self) &&
                 (senderPubkey == self ||
                     joiningViaInvite ||
                     !_ref.read(groupToolsProvider).isPendingJoin(groupId)));
@@ -5510,7 +5771,7 @@ class NostrController {
             }
           }
         } else {
-          final bare = GroupLogic.isBareShell(existing, self);
+          final bare = GroupLogic.isPlaceholder(existing, self);
           final pendingAny =
               _ref.read(groupToolsProvider).isPendingJoin(groupId);
           final allowed = bare
@@ -6131,117 +6392,6 @@ class NostrController {
     await _sendMessageContent(trimmed, quoteSource: quoteSource);
   }
 
-  // Anon-nym word lists for pseudonymous sends.
-  static const List<String> _anonAdjectives = [
-    'quantum', 'neon', 'cyber', 'shadow', 'plasma', //
-    'echo', 'nexus', 'void', 'flux', 'ghost',
-    'phantom', 'stealth', 'cryptic', 'dark', 'neural',
-    'binary', 'matrix', 'digital', 'virtual', 'zero',
-    'null', 'nym', 'masked', 'hidden', 'cipher',
-    'enigma', 'spectral', 'rogue', 'omega', 'alpha',
-  ];
-  static const List<String> _anonNouns = [
-    'ghost', 'nomad', 'drift', 'pulse', 'wave', //
-    'spark', 'node', 'byte', 'mesh', 'link',
-    'runner', 'hacker', 'coder', 'agent', 'proxy',
-    'daemon', 'virus', 'worm', 'bot', 'droid',
-    'reaper', 'shadow', 'wraith', 'specter', 'shade',
-  ];
-  final Random _anonRng = Random();
-
-  /// Sends to the active channel under a fresh ephemeral key and anon nym; PM/group views use the real key.
-  Future<bool> sendCurrentPseudonymous(String text) async {
-    final trimmed = _stripHiddenEmoji(text).trim();
-    if (trimmed.isEmpty) return false;
-    if (isCommandLine(trimmed)) {
-      _dispatcher.handle(trimmed);
-      return false;
-    }
-    final view = _ref.read(appStateProvider).view;
-    if (view.kind != ViewKind.channel) return false;
-    final threadTarget = _threadBotTarget(trimmed);
-    final ask = anonNymbotTriggers(
-      body: _quoteBody(trimmed),
-      quoteAuthor: _quotedAuthor(trimmed) ?? '',
-      threadBot: threadTarget != null,
-    );
-    if (!ask) {
-      final lane = _openAnonLane();
-      try {
-        return (await _sendChannelPseudonymous(trimmed, lane)) != null;
-      } finally {
-        _closeAnonLane(lane);
-      }
-    }
-    final blocked = anonNymbotBlocker(
-      apiHost: true,
-      mesh: _ref
-              .read(meshControllerProvider.notifier)
-              .bridge
-              ?.shouldSendOverMesh(view) ??
-          false,
-    );
-    if (blocked == null && !await AiConsent.instance.ensure()) {
-      _emitSystemMessage(AiConsentStrings.offNotice);
-      return false;
-    }
-    final request = blocked == null
-        ? await _botChannelRequest(trimmed, threadTarget, anon: true)
-        : null;
-    final lane = _openAnonLane();
-    final sender = await _sendChannelPseudonymous(trimmed, lane);
-    if (sender == null || request == null) _closeAnonLane(lane);
-    if (sender == null) return false;
-    if (blocked != null) {
-      unawaited(Future<void>(() => _anonBotNotice(blocked)));
-    } else if (request != null) {
-      unawaited(_askNymbotAnonymously(request, sender, view.storageKey, lane));
-    }
-    return true;
-  }
-
-  Future<void> _askNymbotAnonymously(
-      Map<String, dynamic> request,
-      ({String nym, String pubkey}) sender,
-      String storageKey,
-      AnonLane lane) async {
-    final sends = <Future<void>>[];
-    Future<void> publish(NostrEvent e) {
-      final hook = botReplyPublishForTest;
-      final f = hook != null
-          ? hook(e)
-          : lane.publish(e, geoRelays: _sendAsGeoRelays(e)).then((_) {});
-      sends.add(f);
-      return f;
-    }
-
-    final run = _botChannelRunBegin(storageKey, anon: true);
-    final outcome = await _botChannelExchange({
-      ...request,
-      'senderNym': anonNymbotSenderNym(sender.nym, sender.pubkey),
-    }, storageKey, run, open: _anonBotChannelLines, publish: publish);
-    _botChannelRunEnd(run);
-    try {
-      for (var i = 0; i < 4 && sends.isNotEmpty; i++) {
-        final batch = List<Future<void>>.of(sends);
-        sends.clear();
-        await Future.wait(batch);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    } catch (_) {
-    } finally {
-      _closeAnonLane(lane);
-    }
-    String? reason;
-    if (!outcome.answered) {
-      reason = outcome.reason == 'timeout' || outcome.reason == 'lost'
-          ? 'failed'
-          : anonNymbotOutcome(outcome.status, false) ??
-              (outcome.status == 200 ? 'failed' : null);
-    }
-    _anonBotNotice(reason);
-  }
-
   final Set<AnonLane> _anonLanes = <AnonLane>{};
 
   AnonLane _openAnonLane() {
@@ -6303,101 +6453,11 @@ class NostrController {
     _anonDmIdle = null;
     _anonDmLane = null;
     _anonDmHolds = 0;
-    _stopAllAnonPresence();
     final lanes = _anonLanes.toList();
     _anonLanes.clear();
     for (final lane in lanes) {
       unawaited(lane.close());
     }
-  }
-
-  void _anonBotNotice(String? reason) {
-    final text = anonNymbotNotice(reason);
-    if (text.isNotEmpty) showToast(tr(text));
-  }
-
-  Future<({String nym, String pubkey})?> _sendChannelPseudonymous(
-      String content, AnonLane lane) async {
-    final appState = _ref.read(appStateProvider.notifier);
-    final state = _ref.read(appStateProvider);
-    final service = _service;
-    final view = state.view;
-    _markDirty(view.storageKey);
-    _lapseTyping(view);
-
-    String? threadRoot;
-    final at = _ref.read(activeThreadProvider);
-    if (at != null && at.view == view && appThreadsEnabled) {
-      threadRoot = at.rootId;
-    }
-
-    final ephemeralSigner = LocalSigner(keys.generatePrivateKey());
-    _noteOwnAnonKey(ephemeralSigner.pubkey);
-    final anonNym = _generateAnonNym();
-
-    final echo = appState.sendLocal(
-      content,
-      pubkeyOverride: ephemeralSigner.pubkey,
-      authorOverride: anonNym,
-      threadRoot: threadRoot,
-    );
-    final publishHook = pseudonymousPublishForTest;
-    if (service == null && publishHook == null) return null;
-    final isGeo = state.channels
-        .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
-    try {
-      final signed = publishHook != null
-          ? await publishHook(content, ephemeralSigner, anonNym, threadRoot)
-          : await service!.publishChannelMessage(
-              channelKey: view.id,
-              content: content,
-              nym: anonNym,
-              geohash: isGeo ? view.id : null,
-              emojiTags: _contentTags(content, anon: true),
-              powDifficulty: _ref.read(settingsProvider.notifier).powDifficulty,
-              signerOverride: ephemeralSigner,
-              threadRoot: threadRoot,
-              buildOnly: true,
-            );
-      if (signed == null) {
-        if (echo != null) appState.markOptimisticFailed(echo.id);
-        return null;
-      }
-      if (echo != null) {
-        appState.replaceOptimistic(
-          echo.id,
-          signed.id,
-          realCreatedAt: signed.createdAt,
-          realMs: int.tryParse(signed.tagValue('ms') ?? ''),
-          powTarget: EventMapper.powTargetOf(signed),
-        );
-        _noteLocalEcho(signed.id);
-      }
-      if (publishHook == null) {
-        final ok =
-            await lane.publish(signed, geoRelays: _sendAsGeoRelays(signed));
-        if (!ok.accepted) {
-          appState.markOptimisticFailed(signed.id);
-          return null;
-        }
-      }
-      _startAnonPresence(view, ephemeralSigner);
-      return (nym: anonNym, pubkey: ephemeralSigner.pubkey);
-    } catch (_) {
-      if (echo != null) appState.markOptimisticFailed(echo.id);
-      return null;
-    }
-  }
-
-  /// `nym<1000-9999>` for the 'simple' nick style, else `<adjective>_<noun>`.
-  String _generateAnonNym() {
-    final style = _ref.read(settingsProvider).nickStyle;
-    if (style == 'simple') {
-      return 'nym${1000 + _anonRng.nextInt(9000)}';
-    }
-    final adj = _anonAdjectives[_anonRng.nextInt(_anonAdjectives.length)];
-    final noun = _anonNouns[_anonRng.nextInt(_anonNouns.length)];
-    return '${adj}_$noun';
   }
 
   SendAsService? _sendAsSvc;
@@ -6447,11 +6507,12 @@ class NostrController {
         _identity == null) {
       return const SendAsResult.refused();
     }
-    final mesh = _ref
-            .read(meshControllerProvider.notifier)
-            .bridge
-            ?.shouldSendOverMesh(view) ??
-        false;
+    final mesh = isBluetoothMeshView(view) ||
+        (_ref
+                .read(meshControllerProvider.notifier)
+                .bridge
+                ?.shouldSendOverMesh(view) ??
+            false);
     if (mesh) return const SendAsResult.refused();
     _lapseTyping(view);
     final svc = sendAsService;
@@ -6820,6 +6881,7 @@ class NostrController {
             'id': r.key,
             'to': r.value.recipientPubkey,
             'r': r.value.rumor.toJson(),
+            if (r.value.bitchatIds.isNotEmpty) 'b': r.value.bitchatIds,
           },
       ],
     };
@@ -6833,6 +6895,25 @@ class NostrController {
   @visibleForTesting
   static List<UnsentEvent> decodeOutboxEventsForTest(Object? raw) =>
       _decodeOutboxEvents(raw);
+
+  @visibleForTesting
+  static List<List<String>> outboxBitchatIdsRoundTripForTest(
+      List<(String, String, UnsignedEvent, List<String>)> pending) {
+    final encoded = _encodeOwnerOutbox(const [], [
+      for (final (id, to, rumor, ids) in pending)
+        MapEntry(
+            id,
+            _PendingDm(
+                rumor: rumor,
+                recipientPubkey: to,
+                lastAttemptMs: 0,
+                bitchatIds: ids)),
+    ]);
+    return [
+      for (final r in _decodeOutboxRumors(jsonDecode(jsonEncode(encoded['r']))))
+        r.$4
+    ];
+  }
 
   static List<UnsentEvent> _decodeOutboxEvents(Object? raw) {
     final out = <UnsentEvent>[];
@@ -6850,8 +6931,9 @@ class NostrController {
     return out;
   }
 
-  static List<(String, String, UnsignedEvent)> _decodeOutboxRumors(Object? raw) {
-    final out = <(String, String, UnsignedEvent)>[];
+  static List<(String, String, UnsignedEvent, List<String>)> _decodeOutboxRumors(
+      Object? raw) {
+    final out = <(String, String, UnsignedEvent, List<String>)>[];
     if (raw is! List) return out;
     for (final x in raw) {
       if (x is! Map || x['r'] is! Map) continue;
@@ -6868,6 +6950,7 @@ class NostrController {
         }
       }
       final content = r['content'];
+      final ids = x['b'];
       out.add((
         id,
         to,
@@ -6877,7 +6960,12 @@ class NostrController {
           kind: kind,
           tags: tags,
           content: content is String ? content : '',
-        )
+        ),
+        [
+          if (ids is List)
+            for (final b in ids)
+              if (b is String && b.isNotEmpty) b
+        ],
       ));
     }
     return out;
@@ -6928,12 +7016,15 @@ class NostrController {
         final stored = _decodeOutboxEvents(mine['e']);
         events.addAll(stored.where((u) => keep.add(u.event.id)));
         final ids = <String>{for (final r in rumors) r.key};
-        for (final (id, to, rumor) in _decodeOutboxRumors(mine['r'])) {
+        for (final (id, to, rumor, bitchatIds) in _decodeOutboxRumors(mine['r'])) {
           if (!ids.add(id) || rumor.pubkey != owner) continue;
           rumors.add(MapEntry(
               id,
               _PendingDm(
-                  rumor: rumor, recipientPubkey: to, lastAttemptMs: 0)));
+                  rumor: rumor,
+                  recipientPubkey: to,
+                  lastAttemptMs: 0,
+                  bitchatIds: bitchatIds)));
         }
       }
     }
@@ -6978,7 +7069,6 @@ class NostrController {
     }
 
     var replayed = false;
-    final strays = <String, List<NostrEvent>>{};
     for (final entry in all.entries) {
       final v = entry.value;
       if (v is! Map) continue;
@@ -7011,7 +7101,6 @@ class NostrController {
             u.event.pubkey != owner &&
             (u.event.kind == EventKind.geoChannel ||
                 u.event.kind == EventKind.namedChannel)) {
-          (strays[u.event.pubkey] ??= <NostrEvent>[]).add(u.event);
           continue;
         }
         replayed = true;
@@ -7021,11 +7110,14 @@ class NostrController {
           _carried.add(u);
         }
       }
-      for (final (id, to, rumor) in _decodeOutboxRumors(v['r'])) {
+      for (final (id, to, rumor, bitchatIds) in _decodeOutboxRumors(v['r'])) {
         if (rumor.pubkey != owner || _pendingDms.containsKey(id)) continue;
         replayed = true;
         _pendingDms[id] = _PendingDm(
-            rumor: rumor, recipientPubkey: to, lastAttemptMs: 0);
+            rumor: rumor,
+            recipientPubkey: to,
+            lastAttemptMs: 0,
+            bitchatIds: bitchatIds);
       }
     }
     final moves = <(String, String, Map<dynamic, dynamic>)>[
@@ -7044,9 +7136,6 @@ class NostrController {
       for (final id in unsendable) {
         appState.markOptimisticFailed(id);
       }
-    }
-    for (final events in strays.values) {
-      unawaited(_replayOnAnonLane(events));
     }
     if (!replayed) {
       if (all.isNotEmpty) unawaited(_syncSwitchOutbox());
@@ -7071,21 +7160,6 @@ class NostrController {
         _switchOutboxTimer = null;
       }
     });
-  }
-
-  Future<void> _replayOnAnonLane(List<NostrEvent> events) async {
-    for (final e in events) {
-      _noteOwnAnonKey(e.pubkey);
-    }
-    final lane = _openAnonLane();
-    try {
-      for (final e in events) {
-        if (lane.closed) return;
-        await lane.publish(e, geoRelays: _sendAsGeoRelays(e));
-      }
-    } finally {
-      _closeAnonLane(lane);
-    }
   }
 
   Future<void> _publishCarried(NostrService service) async {
@@ -7134,6 +7208,10 @@ class NostrController {
 
   /// Retains a mesh-carried send for republishing; the caller excludes ghost-pinned and mesh-only peers.
   void enqueueMeshOutbox(MeshOutboxEntry entry) {
+    if (entry.kind == MeshOutboxKind.channel &&
+        isBluetoothMeshChannel(entry.target)) {
+      return;
+    }
     _loadMeshOutbox();
     final owner = _identity?.pubkey;
     _meshOutbox.add(entry.owner == null && owner != null && owner.isNotEmpty
@@ -7199,6 +7277,94 @@ class NostrController {
     }
   }
 
+  Future<bool> _meshOnlyChannel(ChatView view) async {
+    if (view.kind != ViewKind.channel) return false;
+    final key = view.id.toLowerCase();
+    if (isBluetoothMeshChannel(key)) return false;
+    try {
+      final groups = await readMeshGroups(_meshGroupStore());
+      return groups.contains(key);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void dropMeshOutboxEntry(String localId) {
+    _loadMeshOutbox();
+    if (_meshOutbox.remove(localId)) _persistMeshOutbox();
+  }
+
+  Future<bool> failoverMeshPm(MeshOutboxEntry entry) async {
+    final service = _service;
+    final identity = _identity;
+    if (service == null ||
+        identity == null ||
+        !entry.belongsTo(identity.pubkey) ||
+        _ref.read(appStateProvider).connectedRelays == 0) {
+      enqueueMeshOutbox(entry);
+      return false;
+    }
+    var sent = false;
+    if (_bitchatUsers.contains(entry.target) && meshPmFits(entry.content)) {
+      sent = await _failoverBitchatPm(entry, service, identity);
+    } else {
+      sent = await _publishMeshOutboxEntry(entry, service, identity);
+    }
+    if (!sent) {
+      enqueueMeshOutbox(entry);
+      return false;
+    }
+    _ref
+        .read(appStateProvider.notifier)
+        .markOwnMessageRoute(entry.nymMessageId ?? entry.localId, viaMesh: false);
+    return true;
+  }
+
+  Future<bool> _failoverBitchatPm(
+      MeshOutboxEntry entry, NostrService service, Identity identity) async {
+    try {
+      final id = entry.nymMessageId ?? entry.meshMessageId ?? entry.localId;
+      final encoded = bitchat.encodeBitchatMessage(
+        entry.content,
+        identity.pubkey,
+        recipientPubkey: entry.target,
+        messageId: id,
+      );
+      final own = PmLogic.buildPmRumor(
+        selfPubkey: identity.pubkey,
+        recipientPubkey: entry.target,
+        content: entry.content,
+        nymMessageId: id,
+        nowSec: entry.createdAtSec,
+        nowMs: entry.createdAtSec * 1000,
+        extraTags: [
+          if ((entry.threadRoot ?? '').isNotEmpty)
+            ['nymthread', entry.threadRoot!],
+        ],
+      );
+      return await service.publishPM(
+        rumor: own,
+        recipientPubkey: entry.target,
+        settings: _msgSettings,
+        bitchatRumors: [
+          UnsignedEvent(
+            pubkey: identity.pubkey,
+            createdAt: entry.createdAtSec,
+            kind: EventKind.dmRumor,
+            tags: const [],
+            content: encoded.content,
+          ),
+        ],
+        sendNymWrap: false,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void noteBitchatPeerForTest(String pubkey) =>
+      _noteBitchatFormatSeen(pubkey, 0);
+
   /// The one place a mesh-carried channel send becomes a Nostr event, shared by replay and gateway mode.
   Future<NostrEvent?> _channelEventForOutbox({
     required NostrService service,
@@ -7210,6 +7376,9 @@ class NostrController {
     String? threadRoot,
     String? meshMessageId,
   }) {
+    if (isBluetoothMeshChannel(channelKey)) {
+      return Future<NostrEvent?>.value(null);
+    }
     final isGeo = _ref
         .read(appStateProvider)
         .channels
@@ -7366,6 +7535,7 @@ class NostrController {
     try {
       switch (entry.kind) {
         case MeshOutboxKind.channel:
+          if (isBluetoothMeshChannel(entry.target)) return true;
           final pending = _meshOutboxSigning[entry.localId];
           final copy = pending == null ? null : await pending;
           // Prefer the send-time event so a gateway's earlier copy dedups on the same id.
@@ -7494,6 +7664,9 @@ class NostrController {
     }
     return seen.toList();
   }
+
+  @visibleForTesting
+  int debugBitchatSeenAt(String pubkey) => _bitchatSeenAt[pubkey] ?? 0;
 
   void _noteBitchatFormatSeen(String pubkey, int atSec) {
     if (pubkey.isEmpty) return;
@@ -8723,7 +8896,8 @@ class NostrController {
         recipientKemKey:
             _pqRegistry.keyFor(recipientPubkey, nowSec: nowSec, enabled: pqOn),
         knownBitchat: _bitchatUsers.contains(recipientPubkey),
-        knownNym: _nymUsers.contains(recipientPubkey),
+        knownNym: _nymUsers.contains(recipientPubkey) ||
+            _ref.read(appStateProvider).nymchatPubkeys.contains(recipientPubkey),
         provenNymchat:
             _pqRegistry.isKnownNymchatClient(recipientPubkey, nowSec: nowSec),
         recipientAcceptsLayered: _pqRegistry.acceptsLayered(recipientPubkey,
@@ -8740,16 +8914,17 @@ class NostrController {
   }
 
   /// Publishes a PM in the formats the peer understands: Bitchat, NIP-17, or both when unknown; self-copy is NIP-17.
-  Future<void> _publishDualPm({
+  Future<List<String>> _publishDualPm({
     required UnsignedEvent rumor,
     required String recipientPubkey,
     void Function(NostrEvent wrap)? onWrap,
     String? queuedKey,
     Identity? sender,
+    List<String>? bitchatIds,
   }) async {
     final service = _service;
     final identity = sender ?? _identity;
-    if (service == null || identity == null) return;
+    if (service == null || identity == null) return const [];
 
     // Look up the announcement once before deciding; a lookup failure must never abort the send.
     try {
@@ -8770,15 +8945,21 @@ class NostrController {
     final noteBitchat =
         plan.bitchat && signerSend && recipientPubkey != identity.pubkey;
 
+    final signerCopy = noteBitchat && _peerHasBitchatEvidence(recipientPubkey);
+    final keptIds = bitchatIds ?? const <String>[];
+    final usedIds = <String>[];
     // One rumor per chunk: Bitchat drops TLV values over 255 bytes.
     final bitchatRumors = <UnsignedEvent>[];
-    if (plan.bitchat && !signerSend) {
-      for (final chunk in bitchat.chunkBitchatContent(rumor.content)) {
+    if (plan.bitchat && (!signerSend || signerCopy)) {
+      final chunks = bitchat.chunkBitchatContent(rumor.content);
+      for (var i = 0; i < chunks.length; i++) {
         final encoded = bitchat.encodeBitchatMessage(
-          chunk,
+          chunks[i],
           identity.pubkey,
           recipientPubkey: recipientPubkey,
+          messageId: i < keptIds.length ? keptIds[i] : null,
         );
+        usedIds.add(encoded.messageId);
         // No tags: Bitchat 1.7.1+ drops any inner rumor whose tags aren't empty or exactly [["p", recipient]].
         bitchatRumors.add(UnsignedEvent(
           pubkey: identity.pubkey,
@@ -8796,14 +8977,31 @@ class NostrController {
         _ref.read(appStateProvider.notifier).markOwnMessagePq(t[1],
             pqEncrypted: plan.pq,
             pqRoot: plan.pq && pqSealIsRootSeeded(recipientPubkey));
+        if (usedIds.isNotEmpty && keptIds.isEmpty) {
+          _ref
+              .read(appStateProvider.notifier)
+              .setOwnBitchatMessageId(t[1], usedIds.first);
+        }
         break;
       }
     }
 
+    var copySent = false;
+    final remote = service.signer;
+    final copyFirst = signerCopy && !plan.nym && remote != null;
+    if (copyFirst) {
+      copySent = await _publishSignerBitchatCopy(
+          service, remote, bitchatRumors, recipientPubkey);
+    }
+    final sendNym = plan.nym || (signerSend ? !copySent : bitchatRumors.isEmpty);
+
     final supportToken = pmSupportTokenFor(recipientPubkey);
     final sentRumor = PmLogic.withSupportToken(rumor, supportToken);
     final ownNymId = _tagValue(rumor.tags, 'x');
-    if (plan.nym && ownNymId != null && ownNymId.isNotEmpty) {
+    if (ownNymId != null && ownNymId.isNotEmpty && bitchatRumors.isNotEmpty) {
+      _noteSentBitchat(ownNymId, recipientPubkey, bitchatRumors);
+    }
+    if (sendNym && ownNymId != null && ownNymId.isNotEmpty) {
       _ref
           .read(appStateProvider.notifier)
           .markOwnRumorId(ownNymId, sentRumor.computeId());
@@ -8813,8 +9011,8 @@ class NostrController {
       recipientPubkey: recipientPubkey,
       settings: _msgSettings,
       onWrap: onWrap,
-      bitchatRumors: bitchatRumors,
-      sendNymWrap: plan.nym,
+      bitchatRumors: signerSend ? const [] : bitchatRumors,
+      sendNymWrap: sendNym,
       recipientKemPublicKey: plan.kemPublicKey,
       selfKemPublicKey: pqSelfKey(),
       recipientLayered: plan.layered,
@@ -8823,9 +9021,78 @@ class NostrController {
       wrapTags: PmLogic.supportWrapTags(supportToken),
       queuedKey: queuedKey,
     );
-    if (sent && noteBitchat) {
-      _noteSignerCannotReachBitchat(identity.pubkey, recipientPubkey);
+    if (sent && signerCopy && remote != null && !copyFirst) {
+      copySent = await _publishSignerBitchatCopy(
+          service, remote, bitchatRumors, recipientPubkey);
     }
+    if (sent && noteBitchat) {
+      _noteSignerCannotReachBitchat(identity.pubkey, recipientPubkey,
+          bitchatCopySent: copySent);
+    }
+    return usedIds;
+  }
+
+  Future<bool> _publishSignerBitchatCopy(NostrService service,
+      EventSigner remote, List<UnsignedEvent> rumors, String recipientPubkey) async {
+    var sent = false;
+    try {
+      for (final r in rumors) {
+        final w = await giftwrap.nip59WrapAsync(
+          rumor: r,
+          senderSigner: remote,
+          recipientPubkey: recipientPubkey,
+          extraTags: const [],
+          bitchatTime: true,
+        );
+        service.publishDmQueued(w);
+        sent = true;
+      }
+    } catch (_) {}
+    return sent;
+  }
+
+  final Map<String, ({String to, List<UnsignedEvent> rumors})> _sentPmBitchat =
+      <String, ({String to, List<UnsignedEvent> rumors})>{};
+
+  void _noteSentBitchat(
+      String nymMessageId, String to, List<UnsignedEvent> rumors) {
+    _sentPmBitchat.remove(nymMessageId);
+    _sentPmBitchat[nymMessageId] = (to: to, rumors: List.unmodifiable(rumors));
+    while (_sentPmBitchat.length > 200) {
+      _sentPmBitchat.remove(_sentPmBitchat.keys.first);
+    }
+  }
+
+  Future<void> _republishBitchatCopies(NostrService service, String to,
+      List<UnsignedEvent> rumors) async {
+    final sig = service.signer;
+    if (sig == null || rumors.any((r) => r.pubkey != sig.pubkey)) return;
+    if (sig is LocalSigner) {
+      for (final r in rumors) {
+        try {
+          service.publishDmQueued(
+              await giftwrap.bitchatWrap(
+                  rumor: r, senderPrivkey: sig.privkey, recipientPubkey: to),
+              tier: NostrService.rumorTier(r, 1));
+        } catch (_) {}
+      }
+    } else {
+      await _publishSignerBitchatCopy(service, sig, rumors, to);
+    }
+  }
+
+  bool _peerHasBitchatEvidence(String pubkey) {
+    if (_bitchatUsers.contains(pubkey) || (_bitchatSeenAt[pubkey] ?? 0) > 0) {
+      return true;
+    }
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (_nymUsers.contains(pubkey) ||
+        _pqRegistry.isKnownNymchatClient(pubkey, nowSec: nowSec)) {
+      return false;
+    }
+    final user = _ref.read(appStateProvider).users[pubkey];
+    if (user == null) return false;
+    return user.postedIn.any(GeoPresence.isGeohash);
   }
 
   PmSupportTokens? _pmSupportTokens;
@@ -8943,6 +9210,10 @@ class NostrController {
       _sendingWraps[w.id] = nymMessageId;
       service.publishDmQueued(w);
     }
+    final copies = _sentPmBitchat[nymMessageId];
+    if (copies != null) {
+      unawaited(_republishBitchatCopies(service, copies.to, copies.rumors));
+    }
     _armSendOk(nymMessageId);
     return true;
   }
@@ -8952,11 +9223,13 @@ class NostrController {
     required String nymMessageId,
     required UnsignedEvent rumor,
     required String recipientPubkey,
+    List<String> bitchatIds = const [],
   }) {
     _pendingDms[nymMessageId] = _PendingDm(
       rumor: rumor,
       recipientPubkey: recipientPubkey,
       lastAttemptMs: DateTime.now().millisecondsSinceEpoch,
+      bitchatIds: bitchatIds,
     );
     _dmRetryTimer ??= Timer.periodic(
       const Duration(milliseconds: _kDmRetryCheckMs),
@@ -9020,7 +9293,12 @@ class NostrController {
     unawaited(_publishDualPm(
       rumor: pending.rumor,
       recipientPubkey: pending.recipientPubkey,
-    ));
+      bitchatIds: pending.bitchatIds,
+    ).then((ids) {
+      if (pending.bitchatIds.isEmpty && ids.isNotEmpty) {
+        pending.bitchatIds = ids;
+      }
+    }));
   }
 
   /// On reconnect, re-send every unacked PM, bypassing cooldown and cap.
@@ -9043,10 +9321,10 @@ class NostrController {
     }
   }
 
-  List<List<String>> _contentTags(String content, {bool anon = false}) => [
+  List<List<String>> _contentTags(String content) => [
         ..._ref
             .read(liveCustomEmojiProvider.notifier)
-            .emojiTagsForContent(content, anon: anon),
+            .emojiTagsForContent(content),
         ...media_notes.imetaTagsForContent(
             content, _ref.read(mediaFallbacksProvider).fallbacksFor),
         ...quoteTagsForContent(content),
@@ -9159,11 +9437,27 @@ class NostrController {
     if (!laneSend) recordOwnActivity();
     _markDirty(view.storageKey);
 
-    // Offline sends go over the mesh (and mesh-only peers always do); online everything goes to Nostr.
     final meshBridge = _ref.read(meshControllerProvider.notifier).bridge;
-    if (meshBridge != null && meshBridge.shouldSendOverMesh(view)) {
+    final route = meshBridge?.routeFor(view) ?? MeshRoute.nostr;
+    if (meshBridge != null && !laneSend && meshBridge.groupNeedsRadio(view)) {
+      _emitSystemMessage(tr(kMeshNotRunning));
+      return false;
+    }
+    if (meshBridge != null && meshBridge.groupLocked(view)) return false;
+    if (meshBridge != null &&
+        !laneSend &&
+        (route == MeshRoute.meshOnly ||
+            (route == MeshRoute.meshFirst && meshPmFits(trimmed)))) {
       await meshBridge.sendFromComposer(view, trimmed, threadRoot: threadRoot);
       return true;
+    }
+    if (view.kind == ViewKind.channel && isBluetoothMeshChannel(view.id)) {
+      _emitSystemMessage(tr(kMeshNotRunning));
+      return false;
+    }
+    if (meshBridge == null && await _meshOnlyChannel(view)) {
+      _emitSystemMessage(tr(kMeshNotRunning));
+      return false;
     }
 
     if (view.kind == ViewKind.channel) {
@@ -9171,6 +9465,11 @@ class NostrController {
       final echo = appState.sendLocal(trimmed,
           threadRoot: threadRoot, viewOverride: view);
       if (service == null || identity == null) return false;
+      final meshCopy = meshBridge != null &&
+              !laneSend &&
+              meshBridge.wantsChannelMeshCopy(view)
+          ? await meshBridge.sendChannelCopy(view.id, trimmed)
+          : null;
       final isGeo = state.channels
           .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
       final typed = _takeTypingForSend(view);
@@ -9208,6 +9507,9 @@ class NostrController {
           powDifficulty: _ref.read(settingsProvider.notifier).powDifficulty,
           threadRoot: threadRoot,
           queuedKey: echo?.id,
+          extraTags: [
+            if (meshCopy != null) ['nymmesh', meshCopy],
+          ],
         );
         // Swap in the real id and register it so the relay echo dedups; without a signer the echo just stays.
         if (signed != null && echo != null) {
@@ -9285,7 +9587,7 @@ class NostrController {
               content: base.content,
             );
       try {
-        await _publishDualPm(
+        final bitchatIds = await _publishDualPm(
           rumor: rumor,
           recipientPubkey: view.id,
           onWrap: (w) {
@@ -9306,6 +9608,7 @@ class NostrController {
             nymMessageId: nymMessageId,
             rumor: rumor,
             recipientPubkey: view.id,
+            bitchatIds: bitchatIds,
           );
         }
       } catch (_) {
@@ -9471,11 +9774,15 @@ class NostrController {
     for (final c in state.channels) {
       if (c.key == key) entry = c;
     }
-    if (!removeChannel(key)) return;
+    final forgot = _removeChannel(key);
+    if (forgot == null) return;
     final channel = entry?.channel ?? key;
     final geohash = entry?.isGeohash == true ? entry!.geohashKey : '';
     showUndoToast(tr('Left channel #{key}', {'key': key}), () {
       if (_ref.read(appStateProvider).blockedChannels.contains(key)) return;
+      unawaited(forgot.then((was) async {
+        if (was) await _rememberMeshGroup(key);
+      }));
       addChannel(channel, geohash: geohash);
       switchChannel(channel, geohash: geohash);
     });
@@ -9995,8 +10302,9 @@ class NostrController {
     String groupId,
     String targetPubkey,
     String type,
-    List<String> tag,
-  ) async {
+    List<String> tag, {
+    int? nowSec,
+  }) async {
     final identity = _identity;
     final groups = _groups;
     final appState = _ref.read(appStateProvider.notifier);
@@ -10017,6 +10325,7 @@ class NostrController {
       selfPubkey: identity.pubkey,
       type: type,
       extraTags: extraTags,
+      nowSec: nowSec,
     );
     if (ok) {
       appState.applyGroupControl(
@@ -10024,7 +10333,7 @@ class NostrController {
         type: type,
         tags: extraTags,
         senderPubkey: identity.pubkey,
-        ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        ts: nowSec ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
         eventId: GroupLogic.generateGroupId(),
       );
     }
@@ -10047,7 +10356,7 @@ class NostrController {
     final groups = _groups;
     if (group == null || identity == null || groups == null) return;
     if (GroupLogic.rosterHash(groupId, group.members) == advertised) return;
-    final bare = GroupLogic.isBareShell(group, identity.pubkey);
+    final bare = GroupLogic.isPlaceholder(group, identity.pubkey);
     if (!bare && !group.members.contains(senderPubkey)) return;
     final tools = _ref.read(groupToolsProvider);
     if (bare &&
@@ -10313,13 +10622,34 @@ class NostrController {
   // Group owner / membership controls.
 
   /// Leaves [groupId]: notifies members, then drops the group locally and switches away if open.
-  Future<bool> leaveGroup(String groupId, {bool quiet = false}) async {
+  Future<bool> leaveGroup(String groupId,
+      {bool quiet = false, String? newOwner}) async {
     final identity = _identity;
     final groups = _groups;
     final appState = _ref.read(appStateProvider.notifier);
     final group = appState.groupById(groupId);
     if (identity == null || group == null) return false;
     if (groups == null && !quiet) return false;
+
+    var leaveAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (!quiet && GroupLogic.mustHandOverToLeave(group, identity.pubkey)) {
+      if (newOwner == null) return false;
+      if (newOwner == identity.pubkey || !group.members.contains(newOwner)) {
+        _emitSystemMessage(
+            tr("Couldn't transfer ownership, so you're still in the group."));
+        return false;
+      }
+      final transferAt = leaveAt;
+      final handed = await _sendModRoleControl(groupId, newOwner,
+          GroupControlType.transferOwner, ['owner', newOwner],
+          nowSec: transferAt);
+      if (!handed) {
+        _emitSystemMessage(
+            tr("Couldn't transfer ownership, so you're still in the group."));
+        return false;
+      }
+      leaveAt = transferAt + 1;
+    }
 
     // Notify the other members (best-effort; needs a signer).
     final suffix = getPubkeySuffix(identity.pubkey);
@@ -10331,6 +10661,7 @@ class NostrController {
         selfPubkey: identity.pubkey,
         content: leaveContent,
         settings: _msgSettings,
+        nowSec: leaveAt,
       );
     }
 
@@ -10338,7 +10669,6 @@ class NostrController {
     groups?.removeGroup(groupId);
     unawaited(_ref.read(groupInvitesProvider).noteLeft(groupId,
         group.createdBy, List<String>.of(group.mods), {...appState.leftGroups, groupId}));
-    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final selfModTs = group.modTsByTarget[identity.pubkey] ?? 0;
 
     // Drop locally via the always-authorized self-removal path, which persists and syncs the leave.
@@ -10349,7 +10679,7 @@ class NostrController {
         ['kick', identity.pubkey],
       ],
       senderPubkey: identity.pubkey,
-      ts: selfModTs > nowSec ? selfModTs : nowSec,
+      ts: selfModTs > leaveAt ? selfModTs : leaveAt,
       eventId: GroupLogic.generateGroupId(),
     );
 
@@ -10592,6 +10922,8 @@ class NostrController {
       if (p is! String || !hexRe.hasMatch(p)) continue;
       if (c is! String || c.isEmpty) continue;
       if (x is! String || !hexRe.hasMatch(x)) continue;
+      if (PmBlock.textHit(PmBlockStore.state, c)) continue;
+      if (_pmBlockedAuthor(p.toLowerCase())) continue;
       var t = (e['t'] as num?)?.toInt() ?? 0;
       if (t <= 0) continue;
       if (t > nowSec) t = nowSec;
@@ -11226,6 +11558,9 @@ class NostrController {
     final view = state.view;
 
     if (anonLaneEditRefused(messageId)) return false;
+    if (view.kind == ViewKind.channel && isBluetoothMeshChannel(view.id)) {
+      return false;
+    }
 
     if (view.kind == ViewKind.pm && anonSuppressSendTo(view.id)) {
       _emitSystemMessage(tr(
@@ -11273,10 +11608,12 @@ class NostrController {
         nymMessageId: PmLogic.generateSharedEventId(),
       );
       final peerKem = _pqLayeredPeerKey(view.id);
+      final plan = _pmPlanFor(identity, view.id);
       await service.publishPM(
         rumor: _withEditTag(base, messageId),
         recipientPubkey: view.id,
         settings: _msgSettings,
+        sendNymWrap: plan.nym,
         recipientKemPublicKey: peerKem,
         recipientLayered: peerKem != null,
         selfKemPublicKey: pqSelfKey(),
@@ -11443,14 +11780,7 @@ class NostrController {
   String? _geoPresenceSending;
   ProviderSubscription<ChatView>? _geoPresenceViewSub;
 
-  int _geoPresenceLastAt = 0;
-  int _geoPresenceNextAt = 0;
   ProviderSubscription<String>? _presenceSettingsSub;
-  final Map<String, _AnonPresence> _anonPresence = {};
-  final Set<_AnonPresence> _anonPresenceLive = {};
-
-  @visibleForTesting
-  Future<void> Function(NostrEvent event)? anonPresencePublishForTest;
 
   ({String type, String id})? _presenceChannelOf(
       ChatView view, AppState state) {
@@ -11535,7 +11865,6 @@ class NostrController {
   void _syncGeoPresence() => _syncGeoPresenceSend();
 
   void _syncGeoPresenceSend() {
-    _syncAnonPresence();
     final state = _ref.read(appStateProvider);
     final plan = GeoPresence.sendPlan(_geoPresenceInput(state));
     final key = _geoPresenceSendKey(state);
@@ -11559,22 +11888,13 @@ class NostrController {
             ? GeoPresence.loopMs(ch?.type ?? 'geohash',
                 _channelPresenceCount(state, ch), _geoPresenceRng.nextDouble())
             : GeoPresence.delayMs(phase, _geoPresenceRng.nextDouble());
-    _geoPresenceNextAt = now + ms;
     _geoPresenceTimer = Timer(Duration(milliseconds: ms), () {
       unawaited(_fireGeoPresence());
     });
   }
 
-  List<int> _anonPresenceTimes() => [
-        for (final e in _anonPresenceLive) ...[
-          if (e.lastAt > 0) e.lastAt,
-          if (e.nextAt > 0) e.nextAt,
-        ],
-      ];
-
   Future<void> _fireGeoPresence() async {
     _geoPresenceTimer = null;
-    _geoPresenceNextAt = 0;
     final state = _ref.read(appStateProvider);
     final plan = GeoPresence.sendPlan(_geoPresenceInput(state));
     final key = _geoPresenceSendKey(state);
@@ -11583,199 +11903,22 @@ class NostrController {
       _stopGeoPresenceSend();
       return;
     }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final at = GeoPresence.spacedAtMs(now, _anonPresenceTimes());
-    if (at > now) {
-      _scheduleGeoPresence('loop', at);
-      return;
-    }
-    _geoPresenceLastAt = now;
     _scheduleGeoPresence('loop');
     try {
       await _service?.publishChannelPresence(ch.type, ch.id,
-          beforeSend: () => _identityPresenceSpaced(key));
+          beforeSend: () async =>
+              _geoPresenceSendKey(_ref.read(appStateProvider)) == key);
     } catch (_) {}
-  }
-
-  Future<bool> _identityPresenceSpaced(String key) async {
-    final signedAt = DateTime.now().millisecondsSinceEpoch;
-    final sendAt = GeoPresence.spacedAtMs(signedAt, _anonPresenceTimes());
-    _geoPresenceLastAt = sendAt;
-    if (sendAt > signedAt) {
-      await Future<void>.delayed(Duration(milliseconds: sendAt - signedAt));
-    }
-    return _geoPresenceSendKey(_ref.read(appStateProvider)) == key;
-  }
-
-  @visibleForTesting
-  Future<int> identityPresenceSpacedForTest() async {
-    await _identityPresenceSpaced('');
-    return _geoPresenceLastAt;
   }
 
   void _stopGeoPresenceSend() {
     _geoPresenceTimer?.cancel();
     _geoPresenceTimer = null;
-    _geoPresenceNextAt = 0;
     _geoPresenceSending = null;
   }
 
-  void _startAnonPresence(ChatView view, LocalSigner signer) {
-    final state = _ref.read(appStateProvider);
-    final ch = _presenceChannelOf(view, state);
-    final owner = _service?.selfPubkey ?? _identity?.pubkey;
-    if (ch == null || owner == null || owner.isEmpty) return;
-    final e = _AnonPresence('${ch.type}:${ch.id}', ch.type, ch.id, signer,
-        owner, _openAnonLane(), _channelPresenceCount(state, ch));
-    _anonPresence[e.key] = e;
-    _anonPresenceLive.add(e);
-    _scheduleAnonPresence(
-        e,
-        DateTime.now().millisecondsSinceEpoch +
-            GeoPresence.delayMs('first', _geoPresenceRng.nextDouble()));
-  }
-
-  void _scheduleAnonPresence(_AnonPresence e, int atMs) {
-    e.timer?.cancel();
-    e.nextAt = atMs;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    e.timer = Timer(Duration(milliseconds: atMs > now ? atMs - now : 0), () {
-      unawaited(_tickAnonPresence(e));
-    });
-  }
-
-  GeoPresenceAnonTick _anonPresenceVerdict(_AnonPresence e, int now) {
-    final state = _ref.read(appStateProvider);
-    final cur = _presenceChannel(state);
-    final ch = (type: e.type, id: e.id);
-    if (cur == ch) {
-      e.stopAtMs = 0;
-      e.online = _channelPresenceCount(state, cur);
-    } else if (e.stopAtMs == 0) {
-      e.stopAtMs = now + GeoPresence.delayMs('tail', _geoPresenceRng.nextDouble());
-    }
-    final self = _service?.selfPubkey ?? _identity?.pubkey;
-    return GeoPresence.anonTick(GeoPresenceAnonInput(
-      gate: _geoPresenceInput(state, ch),
-      pubkey: e.signer?.pubkey ?? '',
-      newest: _anonPresence[e.key]?.signer?.pubkey ?? '',
-      signedIn: self != null && self == e.owner,
-      nowMs: now,
-      stopAtMs: e.stopAtMs,
-      identityMs: [_geoPresenceLastAt, _geoPresenceNextAt],
-    ));
-  }
-
-  Future<void> _tickAnonPresence(_AnonPresence e) async {
-    e.timer = null;
-    e.nextAt = 0;
-    if (_ownerGone || !_anonPresenceLive.contains(e)) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final v = _anonPresenceVerdict(e, now);
-    if (v.action == 'stop') {
-      _stopAnonPresence(e);
-      return;
-    }
-    if (v.action == 'defer') {
-      _scheduleAnonPresence(e, v.atMs);
-      return;
-    }
-    final next =
-        now + GeoPresence.loopMs(e.type, e.online, _geoPresenceRng.nextDouble());
-    _scheduleAnonPresence(
-        e, e.stopAtMs > 0 && e.stopAtMs < next ? e.stopAtMs : next);
-    if (v.action != 'send') return;
-    final nowSec = now ~/ 1000;
-    final t = e.type == 'named'
-        ? GeoPresence.namedTemplate(e.id, nowSec)
-        : GeoPresence.template(e.id, nowSec);
-    final signer = e.signer;
-    final lane = e.lane;
-    if (t == null || signer == null) return;
-    try {
-      final signed = await signer.sign(UnsignedEvent(
-        pubkey: signer.pubkey,
-        createdAt: nowSec,
-        kind: EventKind.geoPresence,
-        tags: [
-          for (final tag in t['tags'] as List) List<String>.from(tag as List)
-        ],
-        content: '',
-      ));
-      e.lastAt = DateTime.now().millisecondsSinceEpoch;
-      final hook = anonPresencePublishForTest;
-      if (hook != null) {
-        await hook(signed);
-        return;
-      }
-      if (lane == null) return;
-      await lane.publish(signed, geoRelays: _sendAsGeoRelays(signed));
-    } catch (_) {}
-  }
-
-  void _syncAnonPresence() {
-    if (_anonPresenceLive.isEmpty) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    for (final e in _anonPresenceLive.toList()) {
-      final v = _anonPresenceVerdict(e, now);
-      if (v.action == 'stop') {
-        _stopAnonPresence(e);
-      } else if (e.stopAtMs > 0 && e.nextAt > e.stopAtMs) {
-        _scheduleAnonPresence(e, e.stopAtMs);
-      }
-    }
-  }
-
-  void _stopAnonPresence(_AnonPresence e) {
-    e.timer?.cancel();
-    e.timer = null;
-    e.nextAt = 0;
-    _anonPresenceLive.remove(e);
-    if (identical(_anonPresence[e.key], e)) _anonPresence.remove(e.key);
-    e.signer = null;
-    final lane = e.lane;
-    e.lane = null;
-    if (lane != null) _closeAnonLane(lane);
-  }
-
-  void _stopAllAnonPresence() {
-    for (final e in _anonPresenceLive.toList()) {
-      _stopAnonPresence(e);
-    }
-  }
-
-  @visibleForTesting
-  List<({String pubkey, String channel, int stopAtMs})> anonPresenceForTest() =>
-      [
-        for (final e in _anonPresenceLive)
-          (
-            pubkey: e.signer?.pubkey ?? '',
-            channel: e.key,
-            stopAtMs: e.stopAtMs,
-          ),
-      ];
-
-  @visibleForTesting
-  List<String> anonPresenceReasonsForTest() {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    return [
-      for (final e in _anonPresenceLive) _anonPresenceVerdict(e, now).reason
-    ];
-  }
-
-  @visibleForTesting
-  Future<void> tickAnonPresenceForTest() async {
-    for (final e in _anonPresenceLive.toList()) {
-      await _tickAnonPresence(e);
-    }
-  }
-
-  @visibleForTesting
-  void startAnonPresenceForTest(LocalSigner signer) =>
-      _startAnonPresence(_ref.read(appStateProvider).view, signer);
-
   List<String> _geoPresenceOwnKeys() {
-    final own = <String>{..._anonOwnKeys};
+    final own = <String>{};
     final a = _service?.selfPubkey;
     final b = _identity?.pubkey;
     if (a != null) own.add(a);
@@ -11913,6 +12056,7 @@ class NostrController {
     final identity = _identity;
     if (service == null || identity == null) return;
     if (view.kind == ViewKind.channel) {
+      if (isBluetoothMeshChannel(view.id)) return;
       final entry = _ref
           .read(appStateProvider)
           .channels
@@ -12001,6 +12145,7 @@ class NostrController {
     final identity = _identity;
     if (service == null || identity == null) return;
     if (view.kind == ViewKind.channel) {
+      if (isBluetoothMeshChannel(view.id)) return;
       final entry = _ref
           .read(appStateProvider)
           .channels
@@ -12210,7 +12355,14 @@ class NostrController {
     for (final m in messages) {
       if (m.isOwn || m.anonLane || m.spamGated || st.isMessageFiltered(m)) continue;
       final id = m.nymMessageId;
-      if (id == null || id.isEmpty) continue;
+      if (id == null || id.isEmpty) {
+        final bid = m.bitchatMessageId;
+        if (bid != null && bid.isNotEmpty) {
+          unawaited(_sendBitchatReceipt(
+              bitchat.BitchatPacket.readReceipt, bid, peerPubkey));
+        }
+        continue;
+      }
       unawaited(sendReadReceipt(id, peerPubkey));
     }
   }
@@ -12270,9 +12422,9 @@ class NostrController {
         threadRoot: m.threadRoot,
       );
 
-  /// Catch-up read receipts for visible, fresh, non-own messages in the open channel.
   int _channelReceiptPass = 0;
 
+  /// Catch-up read receipts for visible, fresh, non-own messages in the open channel.
   void markVisibleChannelMessagesRead() {
     final state = _ref.read(appStateProvider);
     final view = state.view;
@@ -12295,6 +12447,13 @@ class NostrController {
       if (queue.isNotEmpty) Timer.run(run);
     }
 
+    try {
+      final binding = WidgetsBinding.instance;
+      if (binding.hasScheduledFrame) {
+        binding.addPostFrameCallback((_) => Timer.run(run));
+        return;
+      }
+    } catch (_) {}
     Timer.run(run);
   }
 
@@ -12328,6 +12487,7 @@ class NostrController {
     if (identity == null) return out;
     final state = _ref.read(appStateProvider);
     if (view.kind != ViewKind.channel) return out;
+    if (isBluetoothMeshChannel(view.id)) return out;
     final entry = state.channels.where((c) => c.key == view.id.toLowerCase());
     if (entry.isEmpty) return out;
     final channelKey = entry.first.key;
@@ -12526,8 +12686,7 @@ class NostrController {
 
     final meshBridge = _ref.read(meshControllerProvider.notifier).bridge;
     final meshStable = meshBridge?.bitchatMeshStableId(laneMsg);
-    final meshChannel = state.view.kind == ViewKind.channel &&
-        state.view.id.toLowerCase() == 'mesh';
+    final meshChannel = isBluetoothMeshView(state.view);
     final mesh = meshStable == null &&
             !meshChannel &&
             meshBridge != null &&
@@ -12557,6 +12716,18 @@ class NostrController {
       mesh.sendReaction(state.view, wireId, emoji,
           remove: remove, row: laneMsg);
       return true;
+    }
+
+    if (state.view.kind == ViewKind.channel &&
+        isBluetoothMeshChannel(state.view.id)) {
+      appState.applyReaction(
+        messageId: messageId,
+        emoji: emoji,
+        reactor: self,
+        removed: !remove,
+        reactorNym: state.selfNym,
+      );
+      return false;
     }
 
     final service = _service;
@@ -13110,6 +13281,7 @@ class NostrController {
     if (service == null || identity == null) return null;
     final state = _ref.read(appStateProvider);
     if (state.view.kind != ViewKind.channel) return null;
+    if (isBluetoothMeshChannel(state.view.id)) return null;
     final geohash = state.view.id;
 
     final id8 = PollLogic.generatePollId8();
@@ -13148,6 +13320,7 @@ class NostrController {
     final appState = _ref.read(appStateProvider.notifier);
     final poll = _ref.read(appStateProvider).polls[pollId];
     if (poll == null) return false;
+    if (isBluetoothMeshChannel(poll.geohash)) return false;
     if (poll.votes.containsKey(identity.pubkey)) return false;
 
     final rumor = PollLogic.buildVoteEvent(
@@ -13456,10 +13629,45 @@ class NostrController {
   }
 
   /// Removes [key] (not `#nymchat`) and persists.
-  bool removeChannel(String key) {
+  bool removeChannel(String key) => _removeChannel(key) != null;
+
+  Future<bool>? _removeChannel(String key) {
     final ok = _ref.read(appStateProvider.notifier).removeChannel(key);
-    if (ok) _persistJoinedChannels();
-    return ok;
+    if (!ok) return null;
+    _persistJoinedChannels();
+    return _forgetMeshGroup(key);
+  }
+
+  MeshBridge? get _liveMeshBridge => _ref.exists(meshControllerProvider)
+      ? _ref.read(meshControllerProvider.notifier).bridge
+      : null;
+
+  SealedKeyValue _meshGroupStore() => SealedKeyValue(
+      _ref.read(keyValueStoreProvider),
+      blocked: () => PanicWipe.inProgress);
+
+  Future<bool> _forgetMeshGroup(String key) async {
+    final name = key.toLowerCase();
+    if (isBluetoothMeshChannel(name)) return false;
+    try {
+      final bridge = _liveMeshBridge;
+      if (bridge != null) return bridge.forgetGroup(name);
+      return await editStoredMeshGroups(_meshGroupStore(), name, add: false);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _rememberMeshGroup(String key) async {
+    final name = key.toLowerCase();
+    try {
+      final bridge = _liveMeshBridge;
+      if (bridge != null) {
+        bridge.registerChannel('#$name');
+        return;
+      }
+      await editStoredMeshGroups(_meshGroupStore(), name, add: true);
+    } catch (_) {}
   }
 
   bool unfavoriteChannel(String key) {
@@ -13531,7 +13739,14 @@ class NostrController {
   void _persistJoinedChannels() {
     _syncGeoChannels();
     final kv = _ref.read(keyValueStoreProvider);
-    final channels = _ref.read(appStateProvider).channels;
+    final channels = [
+      for (final c in _ref.read(appStateProvider).channels)
+        if (!isBluetoothMeshChannel(c.key)) c,
+    ];
+    if (kv.getBool(StorageKeys.meshSplitSkipGeo) &&
+        channels.any((c) => c.key == kLegacyMeshChannel)) {
+      unawaited(kv.remove(StorageKeys.meshSplitSkipGeo));
+    }
     final keys = jsonEncode(channels.map((c) => c.key).toList());
     final changed = kv.getString(StorageKeys.userJoinedChannels) != keys;
     kv.setString(StorageKeys.userJoinedChannels, keys);
@@ -14084,6 +14299,7 @@ class NostrController {
     _syncGeoPresence();
     final state = _ref.read(appStateProvider);
     if (state.view.kind != ViewKind.channel) return;
+    if (isBluetoothMeshChannel(state.view.id)) return;
     final entry =
         state.channels.where((c) => c.key == state.view.id.toLowerCase());
     if (entry.isEmpty) return;
@@ -14235,6 +14451,81 @@ class NostrController {
 
   // Persistence hydration / flush.
 
+  @visibleForTesting
+  Future<void> migrateMeshSplitForTest() => _migrateMeshSplit();
+
+  Future<void> _migrateMeshSplit() async {
+    final kv = _ref.read(keyValueStoreProvider);
+    if (kv.getBool(StorageKeys.meshSplitDone)) return;
+    final state = _ref.read(appStateProvider);
+    final legacyStore = '#$kLegacyMeshChannel';
+    final radioSeen =
+        (state.messages[legacyStore] ?? const <Message>[]).any((m) => m.viaMesh);
+    final bluetooth = radioSeen || _ref.read(settingsProvider).meshEnabled;
+    List<String> joined = const [];
+    try {
+      final raw = jsonDecode(kv.getString(StorageKeys.userJoinedChannels) ?? '[]');
+      if (raw is List) joined = raw.whereType<String>().toList();
+    } catch (_) {}
+    final hadGeoRow = state.channels.any((c) => c.key == kLegacyMeshChannel) ||
+        joined.contains(kLegacyMeshChannel);
+    final touched = _ref.read(appStateProvider.notifier).splitLegacyMeshChannel(
+          legacyKey: kLegacyMeshChannel,
+          bluetoothKey: kMeshNearbyChannel,
+          bluetooth: bluetooth,
+        );
+    for (final key in touched) {
+      _markDirty(key);
+    }
+    if (touched.isNotEmpty) await _flush();
+    if (bluetooth) {
+      if (hadGeoRow) await kv.setBool(StorageKeys.meshSplitSkipGeo, true);
+      if (kv.getString(StorageKeys.lastView) == legacyStore) {
+        await kv.setString(StorageKeys.lastView, '#$kMeshNearbyChannel');
+      }
+      try {
+        final cols = jsonDecode(kv.getString(StorageKeys.columnsLayout) ?? '[]');
+        if (cols is List &&
+            cols.any((c) =>
+                c is Map &&
+                c['type'] == 'channel' &&
+                (c['geohash'] == kLegacyMeshChannel ||
+                    (c['geohash'] ?? '') == '' &&
+                        c['channel'] == kLegacyMeshChannel))) {
+          await kv.setString(
+              StorageKeys.columnsLayout,
+              jsonEncode([
+                for (final c in cols)
+                  if (c is Map &&
+                      c['type'] == 'channel' &&
+                      (c['geohash'] == kLegacyMeshChannel ||
+                          (c['geohash'] ?? '') == '' &&
+                              c['channel'] == kLegacyMeshChannel))
+                    {...c, 'channel': kMeshNearbyChannel, 'geohash': ''}
+                  else
+                    c,
+              ]));
+        }
+      } catch (_) {}
+      _persistSet(StorageKeys.pinnedChannels,
+          _ref.read(appStateProvider).pinnedChannels,
+          save: false);
+      _persistJoinedChannels();
+    }
+    try {
+      _loadMeshOutbox();
+      var dropped = false;
+      for (final e in _meshOutbox.due(DateTime.now().millisecondsSinceEpoch)) {
+        if (e.kind == MeshOutboxKind.channel &&
+            e.target.toLowerCase() == kLegacyMeshChannel) {
+          dropped = _meshOutbox.remove(e.localId) || dropped;
+        }
+      }
+      if (dropped) _persistMeshOutbox();
+    } catch (_) {}
+    await kv.setBool(StorageKeys.meshSplitDone, true);
+  }
+
   Future<void> _hydrateFromCache(AppStateNotifier appState) async {
     final gen = _sessionGen;
     bool gone() => gen != _sessionGen;
@@ -14252,7 +14543,12 @@ class NostrController {
       final results = await Future.wait([
         cache.loadAllProfiles(),
         cache.loadAllReactions(),
-        cache.loadAllChannelMessages(onBlob: appState.noteDroppedBlobId),
+        cache.loadAllChannelMessages(
+            onBlob: appState.noteDroppedBlobId,
+            ownPubkeys: {
+              ?_identity?.pubkey,
+              _ref.read(appStateProvider).selfPubkey,
+            }),
         cachePms
             ? cache.loadAllPmMessages()
             : Future.value(<String, List<Message>>{}),
@@ -14266,6 +14562,13 @@ class NostrController {
       _cacheHydrated = true;
       if (profiles.isNotEmpty) appState.hydrateProfiles(profiles);
       // Hydrate cached history before the D1/relay backfills so the view paints instantly and replays dedup.
+      if (!PmBlockStore.state.none) {
+        for (final e in pmMsgs.entries) {
+          final before = e.value.length;
+          e.value.removeWhere(_pmBlockedMessage);
+          if (e.value.length != before) _markDirty(e.key);
+        }
+      }
       if (channelMsgs.isNotEmpty || pmMsgs.isNotEmpty) {
         appState.hydrateAllMessages({...channelMsgs, ...pmMsgs});
       }
@@ -14329,6 +14632,13 @@ class NostrController {
       ]);
       if (gone()) return;
       appState.hydrateTrustSets(trust[0], trust[1], trust[2]);
+      final firstMsgSaved =
+          await cache.loadMetaMap(CacheStore.metaFirstMsgGate);
+      appState.hydrateFirstMsg(
+          firstMsgSaved.isEmpty ? null : firstMsgSaved, channelMsgs,
+          trusted: trust[2]);
+      unawaited(_persistFirstMsg());
+      appState.onFirstMsgChanged = _scheduleFirstMsgPersist;
       // NIP-09 deleted ids survive relaunch so replays can't resurrect deleted messages.
       appState.hydrateDeletedIds(trust[3]);
       appState.onDeletedIdsChanged = _schedulePersistDeletedIds;
@@ -14455,7 +14765,9 @@ class NostrController {
         if (msgs == null) continue;
         // Never persist unreconciled `_optim_*` rows; they'd re-hydrate as stale placeholders.
         channelPayload[key] = _capChannel(msgs
-            .where((m) => !m.optimistic && !m.id.startsWith('_optim_'))
+            .where((m) =>
+                !m.optimistic &&
+                !m.id.startsWith('_optim_'))
             .toList());
       }
       final pmPayload = <String, List<Message>>{};
@@ -14979,6 +15291,7 @@ class NostrController {
     unawaited(checkRemotePanic());
     _service?.probePool(wake: fromBackground);
     _appInForeground = true;
+    _clearCatchUpAlerts();
     _service?.resumePresence();
     notePresenceActivity('visible');
     _onViewOpened(_ref.read(appStateProvider).view);
@@ -15002,11 +15315,13 @@ class NostrController {
   }
 
   void onNetworkChanged() {
+    _ref.read(networkDownProvider.notifier).state = false;
     if (_suspended) return;
     _service?.networkChanged();
   }
 
   void onNetworkLost() {
+    _ref.read(networkDownProvider.notifier).state = true;
     if (_suspended) return;
     _service?.networkLost();
   }
@@ -15017,7 +15332,6 @@ class NostrController {
     _appInForeground = false;
     if (backgrounded) _service?.appBackgrounded();
     _stopGeoPresenceSend();
-    _stopAllAnonPresence();
     if (_botChannelRuns.isNotEmpty) _botChannelRunsSave();
     if (backgrounded) {
       _lossAtMs = DateTime.now().millisecondsSinceEpoch;
@@ -15043,6 +15357,33 @@ class NostrController {
 
   /// During a background catch-up, the timestamp a message must beat to notify; null otherwise.
   int? _catchUpAlertCutoffMs;
+
+  final Set<Object> _catchUpAlertHolds = <Object>{};
+
+  void _endCatchUpAlerts(Object hold) {
+    if (_catchUpAlertHolds.remove(hold) && _catchUpAlertHolds.isEmpty) {
+      _catchUpAlertCutoffMs = null;
+    }
+  }
+
+  void _clearCatchUpAlerts() {
+    _catchUpAlertHolds.clear();
+    _catchUpAlertCutoffMs = null;
+  }
+
+  Future<void> _endCatchUpAlertsAfter(
+      Object hold, List<Future<void>> work, Duration limit) async {
+    final until = DateTime.now().add(limit);
+    try {
+      await Future.wait([for (final f in work) f.catchError((Object _) {})])
+          .timeout(limit);
+      final left = until.difference(DateTime.now());
+      if (_pmPieceHolds.isNotEmpty && left > Duration.zero) {
+        await Future<void>.delayed(pmPieceHold < left ? pmPieceHold : left);
+      }
+    } catch (_) {}
+    _endCatchUpAlerts(hold);
+  }
 
   static Future<T?> awaitBootValue<T>(
     T? Function() read, {
@@ -15076,6 +15417,7 @@ class NostrController {
     final kv = _ref.read(keyValueStoreProvider);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final background = !_lifecycleActive();
+    final hold = Object();
     if (background) {
       final storedSec =
           kv.getInt(StorageKeys.backgroundCatchUpTs, defaultValue: 0);
@@ -15083,9 +15425,11 @@ class NostrController {
         storedWatermarkMs: storedSec > 0 ? storedSec * 1000 : 0,
         nowMs: nowMs,
       );
+      _catchUpAlertHolds.add(hold);
       _appInForeground = false;
     }
     var finished = true;
+    final lateWork = <Future<void>>[];
 
     /// Runs a stage only if [needs] remains; [cap] bounds its share so a slow stage can't starve later ones.
     Future<void> stage(
@@ -15099,8 +15443,12 @@ class NostrController {
         return;
       }
       final slice = (cap != null && cap < left) ? cap : left;
+      final running = work();
       try {
-        await work().timeout(slice);
+        await running.timeout(slice);
+      } on TimeoutException {
+        finished = false;
+        lateWork.add(running);
       } catch (_) {
         finished = false;
       }
@@ -15131,7 +15479,11 @@ class NostrController {
       );
     } finally {
       if (background) {
-        _catchUpAlertCutoffMs = null;
+        if (lateWork.isEmpty && _pmPieceHolds.isEmpty) {
+          _endCatchUpAlerts(hold);
+        } else {
+          unawaited(_endCatchUpAlertsAfter(hold, lateWork, budget));
+        }
         if (finished) {
           await kv.setInt(StorageKeys.backgroundCatchUpTs, nowMs ~/ 1000);
         }
@@ -15292,6 +15644,7 @@ class NostrController {
       void Function(NostrEvent event)? onRestored}) async {
     final sync = _storageSync;
     if (sync == null || channelKey.isEmpty) return;
+    if (isBluetoothMeshChannel(channelKey)) return;
     final name = channelKey.toLowerCase();
     final inFlight = _channelBackfillInFlight[name];
     if (inFlight != null) {
@@ -15389,11 +15742,14 @@ class NostrController {
     final gh = geohash.toLowerCase();
     if (sync == null || !isGeoGeohash(gh)) return null;
     bool stop() => isCancelled?.call() ?? false;
-    final rows = await sync.channelPeek(gh).timeout(
-          const Duration(seconds: 10),
-          onTimeout: () => const <Map<String, dynamic>>[],
-        );
+    List<Map<String, dynamic>>? read;
+    try {
+      read = await sync.channelPeek(gh).timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      read = null;
+    }
     if (stop()) return null;
+    final rows = read ?? const <Map<String, dynamic>>[];
     final selfPk = _identity?.pubkey;
     final verified = (await verifiedRows(rows, _verifyArchived))
         .where((ev) => !archivedSpam(ev, selfPk,
@@ -15404,10 +15760,19 @@ class NostrController {
     final state = _ref.read(appStateProvider);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final roomBlocked = state.isChannelBlockedKey(gh);
+    final posts = <String, Set<String>>{};
+    for (final ev in verified) {
+      posts.putIfAbsent(ev.pubkey, () => <String>{}).add(ev.id);
+      appAttestRegistry.ingest(ev, appAttestAuthority);
+    }
+    bool held(NostrEvent ev) =>
+        ev.pubkey != selfPk &&
+        state.firstMsgHeldEvent(ev, posts: posts[ev.pubkey]?.length ?? 0);
     return summarizeGeoPeek(
       [
         for (final ev in verified)
           if (!roomBlocked &&
+              !held(ev) &&
               !state.isRefHidden(
                   pubkey: ev.pubkey,
                   author: receivedNymBase(ev.tagValue('n'), ev.pubkey),
@@ -15418,7 +15783,8 @@ class NostrController {
               ...ev.toJson(),
               'content': state.stripBlockedQuotes(
                   ev.content, Message.quotedFromTags(ev.tags)),
-            }
+            },
+        if (!roomBlocked) ..._peekHeldEvents(state, gh, nowMs ~/ 1000),
       ],
       geohash: gh,
       nowSec: nowMs ~/ 1000,
@@ -15429,8 +15795,43 @@ class NostrController {
             u.pubkey,
       ],
       capped: geoPeekCapped(rows),
+      partial: read == null,
       verifyLabel: tr(kBitchatVerifyLabel),
     );
+  }
+
+  static final RegExp _peekEventId = RegExp(r'^[0-9a-f]{64}$');
+
+  List<Map<String, dynamic>> _peekHeldEvents(
+      AppState state, String gh, int nowSec) {
+    final list = state.messages['#$gh'];
+    if (list == null || list.isEmpty) return const [];
+    final canFilter = channelFilterActive(state);
+    final floor = channelWindowFloorSec();
+    return [
+      for (final m in list)
+        if (!m.isPM &&
+            !m.isGroup &&
+            !m.optimistic &&
+            m.deliveryStatus != DeliveryStatus.failed &&
+            m.createdAt >= floor &&
+            _peekEventId.hasMatch(m.id) &&
+            (m.geohash ?? '').toLowerCase() == gh &&
+            channelMessageShown(state, m, list,
+                canFilter: canFilter, nowSec: nowSec))
+          {
+            'id': m.id,
+            'pubkey': m.pubkey,
+            'created_at': m.createdAt,
+            'kind': 20000,
+            'tags': [
+              ['g', gh],
+              ['n', m.author],
+            ],
+            'content':
+                state.stripBlockedQuotes(m.content, m.quoted),
+          },
+    ];
   }
 
   /// Restores other members' group messages from the ephemeral-key D1 inbox; one pass at a time, idempotent.
@@ -16250,6 +16651,120 @@ class NostrController {
   @visibleForTesting
   void processGiftWrapForTest(GiftWrapUnwrapped u) => _processGiftWrap(u);
 
+  void onRumorMessageForTest(GiftWrapUnwrapped u) => _onRumorMessage(
+      u,
+      _ref.read(appStateProvider.notifier),
+      _service?.selfPubkey ?? identity?.pubkey ?? '',
+      profileChecked: true);
+
+  void Function()? _pmBlockOff;
+
+  bool _pmBlockExempt(String pk) =>
+      PmBlock.canonicalKey(pk) &&
+      (_isAnonBotPubkey(pk) || isVerifiedBot(pk));
+
+  bool _pmBlockKeepGroup(String groupId, String pk) {
+    if (_ref.read(appStateProvider.notifier).groupById(groupId) != null) {
+      return true;
+    }
+    try {
+      return _ref.read(groupToolsProvider).isPendingJoinFrom(groupId, pk);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _pmBlockedSender(Map<String, dynamic> rumor, String self,
+      {bool verified = false}) {
+    final st = PmBlockStore.state;
+    if (st.keys.isEmpty) return false;
+    return PmBlock.senderHit(st, rumor,
+        self: self.isNotEmpty ? self : (identity?.pubkey ?? ''),
+        exempt: _pmBlockExempt,
+        verified: verified,
+        keepGroup: _pmBlockKeepGroup);
+  }
+
+  bool _pmBlocked(Map<String, dynamic> rumor, String self,
+      {bool verified = false}) {
+    final st = PmBlockStore.state;
+    if (st.none) return false;
+    if (_pmBlockedSender(rumor, self, verified: verified)) return true;
+    if (st.empty) return false;
+    return PmBlock.rumorHit(st, rumor,
+        self: self.isNotEmpty ? self : (identity?.pubkey ?? ''),
+        exempt: _pmBlockExempt,
+        verified: verified);
+  }
+
+  bool _pmBlockedText(String pubkey, String text, {bool verified = false}) {
+    final st = PmBlockStore.state;
+    if (st.empty) return false;
+    if (verified && PmBlock.canonicalKey(pubkey)) {
+      final self = _service?.selfPubkey ?? identity?.pubkey ?? '';
+      if (pubkey == self || _pmBlockExempt(pubkey)) return false;
+    }
+    return PmBlock.textHit(st, text);
+  }
+
+  bool _pmBlockedMessage(Message m) {
+    if (m.isOwn) return false;
+    final st = PmBlockStore.state;
+    if (st.none) return false;
+    final verified = m.senderVerified != false;
+    if (st.keys.isNotEmpty &&
+        _pmBlockedSender({'pubkey': m.pubkey, 'tags': const <dynamic>[]}, '',
+            verified: verified)) {
+      return true;
+    }
+    return _pmBlockedText(m.pubkey, m.content, verified: verified);
+  }
+
+  bool _pmBlockedAuthor(String? pubkey) =>
+      pubkey != null &&
+      PmBlockStore.state.keys.isNotEmpty &&
+      _pmBlockedSender({'pubkey': pubkey, 'tags': const <dynamic>[]}, '',
+          verified: true);
+
+  void _purgePmBlocked() {
+    if (PmBlockStore.state.none) return;
+    final appState = _ref.read(appStateProvider.notifier);
+    final goneIds = <String>{};
+    final changed = appState.purgePmBlocked((m) {
+      if (!_pmBlockedMessage(m)) return false;
+      goneIds.add(m.id);
+      final x = m.nymMessageId;
+      if (x != null) goneIds.add(x);
+      return true;
+    });
+    for (final k in changed) {
+      _markDirty(k);
+    }
+    _ref.read(notificationHistoryProvider.notifier).removeWhere((e) =>
+        (e.type == 'pm' || e.type == 'group' || e.type == 'group-invite') &&
+        ((e.eventId != null && goneIds.contains(e.eventId)) ||
+            _pmBlockedAuthor(e.senderPubkey) ||
+            _pmBlockedText(e.senderPubkey ?? '', e.body, verified: true) ||
+            _pmBlockedText(e.senderPubkey ?? '', e.title, verified: true)));
+    try {
+      final svc = _ref.read(groupInvitesProvider);
+      for (final i in svc.items) {
+        final r = i['rumor'];
+        final gid = i['gid'];
+        if (r is! Map || gid is! String) continue;
+        final self = _service?.selfPubkey ?? identity?.pubkey ?? '';
+        final rumor = r.cast<String, dynamic>();
+        if (_pmBlocked(rumor, self) ||
+            _pmBlockedSender(rumor, self, verified: true)) {
+          svc.remove(gid);
+          _ref
+              .read(notificationHistoryProvider.notifier)
+              .removeByEventId(GroupInvites.notifyId(gid));
+        }
+      }
+    } catch (_) {}
+  }
+
   @visibleForTesting
   void startChatNavForTest() => _startChatNav();
 
@@ -16271,7 +16786,7 @@ class NostrController {
     if (to == null || to.isEmpty || to == self) return false;
     final o = _anonKeysOverride;
     if (o != null && o().contains(to)) return true;
-    if (_isAnonBotPubkey(to) || _anonOwnKeys.contains(to)) return true;
+    if (_isAnonBotPubkey(to)) return true;
     try {
       return _ref.read(ghostModeProvider).pubkeys.contains(to);
     } catch (_) {
@@ -16617,11 +17132,6 @@ class NostrController {
       _trimForStore(msgs, limit);
 
   @visibleForTesting
-  Future<NostrEvent?> Function(
-          String content, LocalSigner signer, String nym, String? threadRoot)?
-      pseudonymousPublishForTest;
-
-  @visibleForTesting
   Future<void> Function(NostrEvent event)? botReplyPublishForTest;
 
   @visibleForTesting
@@ -16641,9 +17151,6 @@ class NostrController {
 
   @visibleForTesting
   set apiForTest(ApiClient api) => _api = api;
-
-  @visibleForTesting
-  ApiClient Function()? anonApiFactory;
 
   @visibleForTesting
   set storageSyncForTest(StorageSync sync) => _adoptStorageSync(sync);
@@ -17413,9 +17920,15 @@ class NostrController {
     }
     final userJoined = p['userJoinedChannels'];
     if (userJoined is List) {
+      final skipGeoMesh = _ref
+          .read(keyValueStoreProvider)
+          .getBool(StorageKeys.meshSplitSkipGeo);
       final keys = <String>{
         for (final raw in userJoined.whereType<String>())
-          if (raw.isNotEmpty) (raw == 'nym' ? 'nymchat' : raw),
+          if (raw.isNotEmpty &&
+              !isBluetoothMeshChannel(raw) &&
+              !(skipGeoMesh && raw == kLegacyMeshChannel))
+            (raw == 'nym' ? 'nymchat' : raw),
       };
       joinedEntries = [
         for (final k in keys)
@@ -17458,10 +17971,13 @@ class NostrController {
           for (final ch in [...st.channels]) {
             if (keep.contains(ch.key) ||
                 ch.key == kDefaultChannel ||
+                isBluetoothMeshChannel(ch.key) ||
                 ch.key == open) {
               continue;
             }
-            appState.removeChannel(ch.key);
+            if (appState.removeChannel(ch.key)) {
+              unawaited(_forgetMeshGroup(ch.key));
+            }
           }
         }
         if (joinedEntries != null) _persistJoinedChannels();
@@ -17679,13 +18195,22 @@ class NostrController {
       } catch (_) {}
     }
 
-    stamped('spamFilter', const ['spamFilterEnabled', 'spamFilterAggressive'],
-        () => p['spamFilterEnabled'] is bool || p['spamFilterAggressive'] is bool,
-        (ts) {
+    stamped(
+        'spamFilter',
+        const ['spamFilterEnabled', 'spamFilterAggressive', 'firstMsgFilter'],
+        () =>
+            p['spamFilterEnabled'] is bool ||
+            p['spamFilterAggressive'] is bool ||
+            p['firstMsgFilter'] is bool, (ts) {
       final en = p['spamFilterEnabled'];
       final ag = p['spamFilterAggressive'];
+      final fm = p['firstMsgFilter'];
       if (en is bool) kv.setBool(StorageKeys.spamFilterEnabled, en);
       if (ag is bool) kv.setBool(StorageKeys.spamFilterAggressive, ag);
+      if (fm is bool) {
+        kv.setBool(StorageKeys.firstMsgFilter, fm);
+        _ref.read(appStateProvider.notifier).setFirstMsgFilter(fm);
+      }
       setAppSpamFilter(
           enabled: c.spamFilterEnabled, aggressive: c.spamFilterAggressive);
       PrefStamps.set(kv, 'spamFilter', ts);
@@ -18094,8 +18619,9 @@ class NostrController {
   ChatNavBlockContext scheduleBlockContext(String key) {
     final view = chatViewForKey(key);
     final bridge = _ref.read(meshControllerProvider.notifier).bridge;
-    final meshOnly =
-        view != null && bridge != null && bridge.shouldSendOverMesh(view);
+    final meshOnly = view != null &&
+        (isBluetoothMeshView(view) ||
+            (bridge != null && bridge.meshOnly(view)));
     return ChatNavBlockContext(
       meshOnly: meshOnly,
       server: _storageSync != null && _identity != null,
@@ -18191,6 +18717,7 @@ class NostrController {
     final service = _service;
     final identity = _identity;
     if (service == null || identity == null) throw StateError('session');
+    if (isBluetoothMeshChannel(key)) throw StateError('bluetooth');
     final atMs = at * 1000;
     final expiration = _msgSettings.expirationFor(at);
     if (key.startsWith('pm-') || key.startsWith('group-')) {
@@ -19135,6 +19662,11 @@ class NostrController {
     final identity = _identity;
     final sig = _signer;
     if (identity == null || sig == null) return null;
+    final refused = avifUploadRefusal(bytes, contentType);
+    if (refused != null) {
+      lastUploadFailure = refused;
+      return null;
+    }
 
     onProgress?.call(0.15);
     // SHA-256 for the BUD-02 `x` tag.
@@ -19209,6 +19741,11 @@ class NostrController {
   }) async {
     final identity = _identity;
     final service = _service;
+    final here = _ref.read(appStateProvider).view;
+    if (isBluetoothMeshView(here)) {
+      _emitSystemMessage(tr(kMeshNotRunning));
+      return;
+    }
     final p2p = _ref.read(p2pServiceProvider);
     p2p.start();
     final offer = p2p.shareFile(bytes: bytes, name: name, type: type);
@@ -19324,7 +19861,12 @@ class NostrController {
     );
     final sig = _signer;
     if (sig == null) return;
-    final signed = await sig.sign(unsigned);
+    final userPow = _ref.read(settingsProvider.notifier).powDifficulty;
+    final mined = await pow.mineNonce(
+      unsigned,
+      userPow > pow.kNymchatPowFloor ? userPow : pow.kNymchatPowFloor,
+    );
+    final signed = await sig.sign(mined);
     await service.pool.publish(signed);
     // Reconcile the echo with the real id so the relay echo dedups.
     if (echo != null) {
@@ -19822,7 +20364,7 @@ class NostrController {
 
   Future<Map<String, dynamic>?> _botChannelRequest(
       String rawText, Message? threadTarget,
-      {bool anon = false, String? sendAsSelf}) async {
+      {String? sendAsSelf}) async {
     final view = _ref.read(appStateProvider).view;
     final body = _quoteBody(rawText);
     var content =
@@ -19866,16 +20408,10 @@ class NostrController {
       if (conversation.isEmpty) {
         conversation = _extractQuoteChain(rawText);
         final own = sendAsSelf ?? _identity?.pubkey;
-        if (!anon && own != null) {
+        if (own != null) {
           conversation = markOwnBotEntries(
               conversation, _ref.read(appStateProvider), storageKey, own);
         }
-      }
-      if (anon) {
-        conversation = [
-          for (final e in conversation)
-            {'author': e['author'] ?? '', 'text': e['text'] ?? ''},
-        ];
       }
     }
 
@@ -19889,14 +20425,14 @@ class NostrController {
       final asOther = sendAsSelf != null;
       if (cmd == 'ask' && parsed.args.isNotEmpty) {
         final referenced = await _resolveReferencedChannels(parsed.args,
-            fetch: !asOther && !anon, exactOnly: asOther);
+            fetch: !asOther, exactOnly: asOther);
         if (referenced.isNotEmpty) contextKeys = referenced;
       }
       final ctxState = _ref.read(appStateProvider);
       channelMessages = _botChannelMessages(ctxState, contextKeys,
           allChannels: memory && !asOther,
           unlimited: memory,
-          markPending: anon || asOther);
+          markPending: asOther);
       activeUsers = _botActiveUsers(ctxState, contextKeys,
           allUsers: memory && !asOther, bare: memory);
       if (sendAsSelf != null) {
@@ -19912,15 +20448,6 @@ class NostrController {
                 ? _sendAsViewerShop(u, sendAsSelf)
                 : u,
         ];
-      }
-      if (anon) {
-        final scrubbed = anonNymbotScrubContext(
-          messages: channelMessages,
-          users: activeUsers,
-          self: [?_identity?.pubkey, ctxState.selfPubkey],
-        );
-        channelMessages = scrubbed.messages;
-        activeUsers = scrubbed.users;
       }
     }
 
@@ -19997,14 +20524,16 @@ class NostrController {
             if (limit is num && limit > 0 && limit <= 600000) {
               _botChannelRunExtend(run, limit.toInt());
             }
-            if (!run.ended && !run.anon) _botChannelRunsSave();
+            if (!run.ended) _botChannelRunsSave();
             _paintBotThinking(storageKey);
           } else if (state == 'failed') {
             final status = line['status'];
             final reason = line['reason'];
             finish(_BotChannelOutcome(
               status: status is num ? status.toInt() : 0,
-              reason: reason == 'rate' || reason == 'timeout'
+              reason: reason == 'rate' ||
+                      reason == 'timeout' ||
+                      reason == 'blocked'
                   ? reason as String
                   : 'error',
             ));
@@ -20072,18 +20601,6 @@ class NostrController {
     }
   }
 
-  Stream<Map<String, dynamic>> _anonBotChannelLines(
-      Map<String, dynamic> body) async* {
-    final api = anonApiFactory?.call() ?? ApiClient();
-    try {
-      yield* api.botChannelLines(body);
-    } finally {
-      try {
-        api.dispose();
-      } catch (_) {}
-    }
-  }
-
   Future<void> _relayBotTyping(Map<String, dynamic> raw, String storageKey,
       Future<void> Function(NostrEvent event)? publish) async {
     final NostrEvent ev;
@@ -20112,10 +20629,9 @@ class NostrController {
     } catch (_) {}
   }
 
-  _BotChannelRun _botChannelRunBegin(String storageKey, {bool anon = false}) {
+  _BotChannelRun _botChannelRunBegin(String storageKey) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final run =
-        _BotChannelRun(storageKey, anon, now, now + _kBotChannelRunMaxMs);
+    final run = _BotChannelRun(storageKey, now, now + _kBotChannelRunMaxMs);
     _botChannelRuns.putIfAbsent(storageKey, () => <_BotChannelRun>{}).add(run);
     _botChannelRunArm(run);
     _botChannelRunsSave();
@@ -20257,15 +20773,13 @@ class NostrController {
     final out = <Map<String, Object>>[];
     for (final set in _botChannelRuns.values) {
       for (final r in set) {
-        if (!r.anon) {
-          out.add({
-            'key': r.key,
-            'startedAt': r.startedAt,
-            'deadline': r.deadline,
-            'seenAt': r.goneAt ?? now,
-            'runId': ?r.remoteId,
-          });
-        }
+        out.add({
+          'key': r.key,
+          'startedAt': r.startedAt,
+          'deadline': r.deadline,
+          'seenAt': r.goneAt ?? now,
+          'runId': ?r.remoteId,
+        });
       }
     }
     try {
@@ -20322,7 +20836,7 @@ class NostrController {
 
   void _botChannelRunRestore(
       String key, int startedAt, int deadline, String runId, int goneAt) {
-    final run = _BotChannelRun(key, false, startedAt, deadline)
+    final run = _BotChannelRun(key, startedAt, deadline)
       ..remoteId = runId
       ..goneAt = goneAt;
     run.onTimeout = () {
@@ -20341,6 +20855,7 @@ class NostrController {
       text = 'Too many requests to Nymbot right now. Try again in a minute.';
     } else if (outcome.reason == 'timeout' ||
         outcome.reason == 'lost' ||
+        outcome.reason == 'blocked' ||
         outcome.status == 0 ||
         outcome.status >= 500 ||
         outcome.status == 200) {
@@ -20437,6 +20952,7 @@ class NostrController {
           .where((m) =>
               !m.spamGated &&
               !(m.optimistic && !m.isOwn) &&
+              !(m.isOwn && m.deliveryStatus == DeliveryStatus.failed) &&
               !state.isMessageFiltered(m))
           .toList();
       final start =
@@ -20588,6 +21104,15 @@ class NostrController {
 
   Future<void> dispose() async {
     _answersClosed = true;
+    _dmRetryTimer?.cancel();
+    _dmRetryTimer = null;
+    _pendingDms.clear();
+    for (final t in _sendOkTimers.values) {
+      t.cancel();
+    }
+    _sendOkTimers.clear();
+    _pmBlockOff?.call();
+    _pmBlockOff = null;
     _cancelTypingTimers();
     _stopGeoPresenceSend();
     _geoPresenceViewSub?.close();
@@ -20606,6 +21131,8 @@ class NostrController {
     _settingsSyncTimer?.cancel();
     _replayReadStateTimer?.cancel();
     _profileBackfillTimer?.cancel();
+    _dmRetryTimer?.cancel();
+    _dmRetryTimer = null;
     _pqRootWaitTimer?.cancel();
     _pqRootWaitTimer = null;
     _pqRootWaiters.clear();
@@ -20966,9 +21493,8 @@ int _botChannelEndAt(int deadline, int? goneAt) {
 const String _kBotChannelRunsKey = 'nym_bot_channel_runs';
 
 class _BotChannelRun {
-  _BotChannelRun(this.key, this.anon, this.startedAt, this.deadline);
+  _BotChannelRun(this.key, this.startedAt, this.deadline);
   final String key;
-  final bool anon;
   final int startedAt;
   int deadline;
   Timer? timer;
@@ -21041,20 +21567,4 @@ class _TrayPost {
         eventId: eventId,
         ts: ts.toInt());
   }
-}
-
-class _AnonPresence {
-  _AnonPresence(this.key, this.type, this.id, this.signer, this.owner,
-      this.lane, this.online);
-  final String key;
-  final String type;
-  final String id;
-  LocalSigner? signer;
-  final String owner;
-  AnonLane? lane;
-  int online;
-  Timer? timer;
-  int nextAt = 0;
-  int lastAt = 0;
-  int stopAtMs = 0;
 }

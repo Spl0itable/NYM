@@ -15,6 +15,7 @@ import 'live_sub_retry.dart';
 import 'relay_connection.dart';
 import 'relay_message.dart';
 import 'relay_stats.dart';
+import 'session_bans.dart';
 
 /// Bounded seen-id set that surfaces cross-relay duplicates once; evicts oldest first.
 class EventDeduper {
@@ -590,6 +591,39 @@ class RelayPool implements PoolTransport {
     }
   }
 
+  final LinkedHashMap<String, int> _sentKinds = LinkedHashMap<String, int>();
+
+  final Map<String, Set<int>> _writeRefused = {};
+
+  void _noteSentKind(NostrEvent event) {
+    if (event.id.isEmpty || event.kind == 1059) return;
+    _sentKinds.remove(event.id);
+    _sentKinds[event.id] = event.kind;
+    while (_sentKinds.length > 1000) {
+      _sentKinds.remove(_sentKinds.keys.first);
+    }
+  }
+
+  bool _refusesWrite(String url, int kind) =>
+      _writeRefused[url]?.contains(kind) ?? false;
+
+  void _noteWriteRefusal(
+      String relayUrl, String eventId, bool accepted, String reason) {
+    if (!isWriteRefusal(accepted, reason)) return;
+    if (relayUrl == RelayConfig.appRelay) return;
+    if (RelayConfig.defaultRelays.contains(relayUrl)) return;
+    if (_added.contains(relayUrl)) return;
+    final kind = _sentKinds[eventId];
+    if (kind == null) return;
+    final kinds = _writeRefused[relayUrl];
+    if (kinds == null) {
+      if (_writeRefused.length >= 256) return;
+      _writeRefused[relayUrl] = {kind};
+    } else if (kinds.length < 64) {
+      kinds.add(kind);
+    }
+  }
+
   static const int sendWaitMax = 64;
 
   static const Duration sendWait = Duration(seconds: 15);
@@ -789,6 +823,7 @@ class RelayPool implements PoolTransport {
   void connectAll() {
     _disposed = false;
     _started = true;
+    _sessionBans.resume();
     _startSampler();
     for (final conn in _connections.values) {
       conn.connect();
@@ -811,8 +846,23 @@ class RelayPool implements PoolTransport {
   static const Duration wakeStep = Duration(milliseconds: 250);
   Timer? _wakeTimer;
 
-  void wake() {
+  bool Function()? holdSessionBans;
+
+  late final SessionBans _sessionBans = SessionBans(() => relayClock(),
+      _releaseSessionBans, () => holdSessionBans?.call() ?? false);
+
+  void _releaseSessionBans(List<String> urls) {
+    for (final url in urls) {
+      _bannedRelays.remove(url);
+      if (_disposed || !_started) continue;
+      if (!_wanted.contains(url) || _connections.containsKey(url)) continue;
+      addRelay(url);
+    }
+  }
+
+  void wake({bool network = false}) {
     if (_disposed || !_started || _livenessHeld) return;
+    if (network) _sessionBans.expire(all: true);
     _wakeTimer?.cancel();
     final queue = ListQueue<String>.from([
       for (final u in _connections.keys)
@@ -859,6 +909,7 @@ class RelayPool implements PoolTransport {
   @override
   Future<void> disconnectAll() async {
     _disposed = true;
+    _sessionBans.stop();
     _liveRetry.dispose();
     _started = false;
     for (final c in _connections.values) {
@@ -998,9 +1049,11 @@ class RelayPool implements PoolTransport {
     }
     final geoTagged = (event.tagValue('g') ?? '').isNotEmpty;
     _noteDm(event);
+    _noteSentKind(event);
     final futures = <Future<OkMessage>>[];
     for (final entry in _connections.entries) {
       if (_anonEventFor(entry.key, event)) continue;
+      if (_refusesWrite(entry.key, event.kind)) continue;
       if (_geoOnly(entry.key) &&
           !(geoTargets?.contains(entry.key) ?? geoTagged)) {
         continue;
@@ -1071,9 +1124,11 @@ class RelayPool implements PoolTransport {
         if (!_scopedOn(relayUrl, parent)) {
           _dropIfRelayWideRejection(relayUrl, reason);
         }
-      case OkMessage(:final id, :final message):
+      case OkMessage(:final id, :final accepted, :final message):
         // OKs are handled per connection via publish() futures.
-        if (!_dmIds.contains(id)) _dropIfRelayWideRejection(relayUrl, message);
+        if (!_dmIds.contains(id)) {
+          _noteWriteRefusal(relayUrl, id, accepted, message);
+        }
       case NoticeMessage(:final message):
         _dropIfRelayWideRejection(relayUrl, message);
     }
@@ -1118,12 +1173,14 @@ class RelayPool implements PoolTransport {
 
   void _dropIfRelayWideRejection(String relayUrl, String reason) {
     if (_authReason.hasMatch(reason)) return;
+    if (isRateLimitReason(reason)) return;
     if (isUnsupportedKindRejection(reason)) return;
     if (!isRelayWideRejection(reason)) return;
     if (relayUrl == RelayConfig.appRelay) return;
     if (RelayConfig.defaultRelays.contains(relayUrl)) return;
     if (_added.contains(relayUrl)) return;
     if (!_bannedRelays.add(relayUrl)) return;
+    _sessionBans.note(relayUrl);
     debugPrint('[RelayPool] dropping $relayUrl for the session: $reason');
     unawaited(removeRelay(relayUrl));
   }

@@ -11,10 +11,20 @@ const HELD_SENDS_MAX = 200;
 const COMPOSER_CONN_TEXT = {
     connecting: 'Connecting… messages will send when connected',
     offline: 'Offline – messages will send when you reconnect',
-    mesh: 'Offline – sending over the Bluetooth mesh'
+    mesh: 'Offline – sending over the Bluetooth mesh',
+    meshWaiting: 'No mesh device in range — waiting for Bluetooth range.'
+};
+const COMPOSER_CONN_CUE = {
+    connecting: '',
+    offline: 'Offline – messages will send when you reconnect',
+    mesh: 'Offline – sending over the Bluetooth mesh',
+    meshWaiting: 'No mesh device in range — waiting for Bluetooth range.'
 };
 const COMPOSER_QUEUED_LABEL = 'Waiting to send';
 const CONN_NOTICE_GRACE_MS = 2000;
+const CONN_NOTICE_HOLD_MS = 5000;
+const CONN_OFFLINE_TIP = 'No internet. Relays reconnect on their own when the network is back.';
+const CONN_STATS_TIP = 'View network stats';
 const CONN_STATUS_OFFLINE = /Failed|Disconnected/;
 const POOL_QUIET_MS = 60000;
 const POOL_PROBE_TIMEOUT_MS = 10000;
@@ -33,6 +43,10 @@ const POOL_CONNECT_TIMEOUT_MS = 12000;
 const RECONNECT_QUICK_MAX_MS = 250;
 const RECONNECT_QUICK_AFTER_OPEN_MS = 2000;
 const RATE_LIMIT_RECONNECT_STEP = 4;
+const DIRECT_REPAIR_SLOW_MS = 5 * 60 * 1000;
+const DIRECT_REPAIR_ALL_DOWN_MS = 60 * 1000;
+const SESSION_BAN_TTL_MS = 60 * 60 * 1000;
+const POOL_RETURN_REDIAL_GAP_MS = 2000;
 
 Object.assign(NYM.prototype, {
 
@@ -233,7 +247,9 @@ Object.assign(NYM.prototype, {
         const msg = JSON.stringify(['EVENT', signedEvent]);
 
         const trySend = () => {
+            const refused = this._writeRefusedFor(signedEvent.kind);
             for (const url of geoUrls) {
+                if (refused.has(url)) continue;
                 const relay = this.relayPool.get(url);
                 if (relay && relay.ws && relay.ws.readyState === WebSocket.OPEN) {
                     try { relay.ws.send(msg); } catch (_) {}
@@ -735,12 +751,8 @@ Object.assign(NYM.prototype, {
                     }
 
                     if (this.useRelayProxy) {
-                        if (this._isAnyWorkerPoolOpen()) {
-                            this._poolSubscribe({ onReturn: true });
-                            this._ensureAllShardsConnected();
-                        } else if (!this._poolReconnecting && navigator.onLine) {
-                            this._schedulePoolReconnect();
-                        }
+                        if (this._isAnyWorkerPoolOpen()) this._poolSubscribe({ onReturn: true });
+                        this._poolRedialOnReturn();
                     } else {
                         setTimeout(() => this.resubscribeAllRelays(), 250);
                         if (this._poolFallbackActive && navigator.onLine) {
@@ -781,6 +793,11 @@ Object.assign(NYM.prototype, {
         window.addEventListener('resume', () => {
             this._probePoolsNow({ fresh: true });
             this._catchUpLiveGap();
+        });
+        window.addEventListener('pageshow', (e) => {
+            if (!e || !e.persisted) return;
+            this._probePoolsNow({ fresh: true });
+            if (this.useRelayProxy) this._poolRedialOnReturn();
         });
         window.addEventListener('offline', () => { this._netChangedAt = Date.now(); });
         window.addEventListener('online', () => this._probePoolsNow({ fresh: true }));
@@ -846,12 +863,8 @@ Object.assign(NYM.prototype, {
                     }
 
                     if (this.useRelayProxy) {
-                        if (this._isAnyWorkerPoolOpen()) {
-                            this._poolSubscribe({ onReturn: true });
-                            this._ensureAllShardsConnected();
-                        } else if (!this._poolReconnecting && navigator.onLine) {
-                            this._schedulePoolReconnect();
-                        }
+                        if (this._isAnyWorkerPoolOpen()) this._poolSubscribe({ onReturn: true });
+                        this._poolRedialOnReturn();
                     } else {
                         setTimeout(() => this.resubscribeAllRelays(), 250);
                         if (this._poolFallbackActive && navigator.onLine) {
@@ -865,6 +878,14 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _poolRedialOnReturn() {
+        const now = Date.now();
+        if (this._poolReturnRedialAt && now - this._poolReturnRedialAt < POOL_RETURN_REDIAL_GAP_MS) return;
+        this._poolReturnRedialAt = now;
+        if (this._isAnyWorkerPoolOpen()) this._ensureAllShardsConnected({ quick: true });
+        else if (!this._poolReconnecting && navigator.onLine) this._schedulePoolReconnect();
+    },
+
     _netSignature() {
         const c = typeof navigator !== 'undefined' ? navigator.connection : null;
         return c ? `${c.type || ''}|${c.effectiveType || ''}` : '';
@@ -872,6 +893,7 @@ Object.assign(NYM.prototype, {
 
     clearRelayBlocksForReconnection() {
         this.failedRelays.clear();
+        this._forgetRelayFailures();
 
         // Preserve permanent rejections (auth-required, unsupported filter); those won't change.
         const keep = this._permanentBlacklist || new Set();
@@ -1000,7 +1022,9 @@ Object.assign(NYM.prototype, {
         this.reconnectionInterval = null;
 
         window.addEventListener('online', () => {
+            if (this._launchWaitWake) this._launchWaitWake();
             this.reconnectionAttempts = 0;
+            this._expireSessionBans(true);
 
             this.updateConnectionStatus('Reconnecting...');
 
@@ -1009,13 +1033,15 @@ Object.assign(NYM.prototype, {
                 this._poolReconnectRetries = 0;
                 this._lastPoolReconnectSchedule = 0;
                 this._schedulePoolReconnect();
-                this._ensureAllShardsConnected();
+                this._ensureAllShardsConnected({ quick: true });
                 return;
             }
 
             if (this._poolFallbackActive) {
                 this._schedulePoolReconnectInBackground(true);
             }
+
+            this._forgetRelayFailures();
 
             if (this.reconnectionInterval) {
                 clearInterval(this.reconnectionInterval);
@@ -1116,15 +1142,18 @@ Object.assign(NYM.prototype, {
             return;
         }
 
-        if (this.reconnectionAttempts >= this.maxReconnectionAttempts) {
+        const slow = this.reconnectionAttempts >= this.maxReconnectionAttempts;
+        if (slow) {
             this.updateConnectionStatus('Disconnected - Click to reconnect');
-            return;
+            if (!this._directRepairOn() || Date.now() - (this._slowReconnectAt || 0) < DIRECT_REPAIR_ALL_DOWN_MS) return;
+            this._slowReconnectAt = Date.now();
         }
 
         this.isReconnecting = true;
-        this.reconnectionAttempts++;
-
-        this.updateConnectionStatus(`Reconnecting (${this.reconnectionAttempts}/${this.maxReconnectionAttempts})...`);
+        if (!slow) {
+            this.reconnectionAttempts++;
+            this.updateConnectionStatus(`Reconnecting (${this.reconnectionAttempts}/${this.maxReconnectionAttempts})...`);
+        }
 
         try {
             this.relayPool.forEach((relay, url) => {
@@ -1183,6 +1212,8 @@ Object.assign(NYM.prototype, {
         const load = async () => {
             try {
                 const d = await this._storageApiRequest('filter-get', {}, false);
+                if (typeof this._setGlobalPmBlocks === 'function') this._setGlobalPmBlocks(d);
+                if (typeof this._setGlobalChannelBlocks === 'function') this._setGlobalChannelBlocks(d);
                 this._quiet = new Set([].concat(d.p || [], d.e || []));
                 this._dropQuietFromView();
                 if (typeof this._setGlobalEmojiBlocks === 'function') this._setGlobalEmojiBlocks(d && d.ep, d && d.epu);
@@ -1234,7 +1265,15 @@ Object.assign(NYM.prototype, {
                             const base = Math.min(2000 * Math.pow(2, attempt - 1), 8000);
                             const delay = this._jitter(base);
                             this.updateConnectionStatus(`Reconnecting (attempt ${attempt + 1})...`);
-                            await new Promise(r => setTimeout(r, delay));
+                            await new Promise(r => {
+                                const wake = () => {
+                                    if (this._launchWaitWake === wake) this._launchWaitWake = null;
+                                    clearTimeout(timer);
+                                    r();
+                                };
+                                const timer = setTimeout(wake, delay);
+                                this._launchWaitWake = wake;
+                            });
                         }
                         await this._connectToRelayPool();
                         poolConnected = true;
@@ -1728,6 +1767,7 @@ Object.assign(NYM.prototype, {
 
     _ensureChannelTypingSub(channelKey, channelType, force) {
         if (!channelKey) return;
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(channelKey)) return;
         const isCurrent = channelKey === this.currentChannel || channelKey === this.currentGeohash;
         if (!isCurrent && !force) return;
         if (!this._channelTypingSubs) this._channelTypingSubs = new Map();
@@ -1789,6 +1829,7 @@ Object.assign(NYM.prototype, {
     },
 
     loadChannelFromRelays(channelKey, channelType) {
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(channelKey)) return;
         if (this.channelLoadedFromRelays.has(channelKey)) {
             this._ensureChannelTypingSub(channelKey, channelType);
             return;
@@ -1822,7 +1863,7 @@ Object.assign(NYM.prototype, {
             if (s && s.fails >= 3) {
                 const coolDown = Math.min(
                     5 * 60 * 1000 * Math.pow(2, s.fails - 3),
-                    6 * 60 * 60 * 1000
+                    this._directRepairOn() ? DIRECT_REPAIR_SLOW_MS : 6 * 60 * 60 * 1000
                 );
                 if (Date.now() - s.lastFail < coolDown) return false;
             }
@@ -1831,6 +1872,28 @@ Object.assign(NYM.prototype, {
         const failedAttempt = this.failedRelays.get(relayUrl);
         if (!failedAttempt) return true;
         return Date.now() - failedAttempt > this.relayRetryDelay;
+    },
+
+    _directRepairOn() {
+        return !(this.settings && this.settings.lowDataMode);
+    },
+
+    _relayDialable(relayUrl) {
+        if (this.blacklistedRelays.has(relayUrl) && !this.isBlacklistExpired(relayUrl)) return false;
+        return this.shouldRetryRelay(relayUrl);
+    },
+
+    _forgetRelayFailures() {
+        if (!this._directRepairOn()) return;
+        const stats = this._getRelayStats();
+        let changed = false;
+        for (const s of stats.values()) {
+            if (s && s.fails > 0) {
+                s.fails = 0;
+                changed = true;
+            }
+        }
+        if (changed) this._saveRelayStats();
     },
 
     trackRelayFailure(relayUrl) {
@@ -1971,11 +2034,27 @@ Object.assign(NYM.prototype, {
             this._schedulePoolReconnect({ quick: true, closed: true });
         }
         if (this._shardBackoffWaits) {
-            for (const [id, w] of this._shardBackoffWaits) {
+            for (const [id, w] of [...this._shardBackoffWaits]) {
+                if (!w.frameless) continue;
                 waits.push(w);
+                this._shardBackoffWaits.delete(id);
                 if (this._shardBackoffStep) this._shardBackoffStep.delete(id);
             }
-            this._shardBackoffWaits.clear();
+        }
+        for (const w of waits) {
+            clearTimeout(w.timer);
+            w.fire();
+        }
+    },
+
+    _cutShardWaits() {
+        if (!this.useRelayProxy || !this._shardBackoffWaits) return;
+        const waits = [];
+        for (const [id, w] of [...this._shardBackoffWaits]) {
+            if (w.rateLimited || w.frameless) continue;
+            if (this._shardBackoffStep && (this._shardBackoffStep.get(id) || 0) >= RATE_LIMIT_RECONNECT_STEP) continue;
+            waits.push(w);
+            this._shardBackoffWaits.delete(id);
         }
         for (const w of waits) {
             clearTimeout(w.timer);
@@ -1994,6 +2073,9 @@ Object.assign(NYM.prototype, {
         l.online = true;
         l.graceUntil = now + this.PROXY_DOWN.resumeGraceMs;
         l.epoch++;
+        this._cutFramelessWaits();
+        this._cutShardWaits();
+        if (this._launchWaitWake) this._launchWaitWake();
     },
 
     _proxyDownSuccess() {
@@ -2407,7 +2489,7 @@ Object.assign(NYM.prototype, {
         }
         const blocked = new Set(['wss://relay.nosflare.com', 'wss://relay.nostraddress.com', 'wss://nostr-server-production.up.railway.app']);
         const permanent = this._permanentBlacklist || new Set();
-        const isValid = (url) => typeof url === 'string' && url.startsWith('wss://') && !blocked.has(url) && !permanent.has(url);
+        const isValid = (url) => typeof url === 'string' && url.startsWith('wss://') && !blocked.has(url);
 
         const geoSet = new Set((geoRelayUrls || []).filter(isValid));
         const appRelay = this.appRelay;
@@ -2468,7 +2550,7 @@ Object.assign(NYM.prototype, {
             shards.push({ id: `discovered-${i}`, role: 'discovered', relays: chunk, dmRelays: [] });
         });
 
-        const kept = NymRelayBlock.filterShards(shards, this._blockedRelaySet());
+        const kept = NymRelayBlock.filterShards(NymRelayBlock.filterShards(shards, permanent), this._blockedRelaySet());
         if (kept.length === 0) kept.push({ id: 'critical-0', role: 'critical', relays: [], dmRelays: [] });
         return kept;
     },
@@ -2522,7 +2604,22 @@ Object.assign(NYM.prototype, {
         } catch (_) { }
     },
 
-    _noteEdgeResponse(resp) {
+    _noteServerClock(resp, opts) {
+        if (!resp || !resp.headers || typeof resp.headers.get !== 'function') return;
+        if (!opts || String(opts.method || '').toUpperCase() !== 'POST') return;
+        const at = Date.parse(resp.headers.get('date') || '');
+        if (!Number.isFinite(at)) return;
+        const age = Number(resp.headers.get('age'));
+        const ahead = Date.now() - (at + (Number.isFinite(age) && age > 0 ? age * 1000 : 0));
+        this._clockAheadMs = ahead > 5000 ? ahead : 0;
+    },
+
+    _serverNowSec() {
+        return Math.floor((Date.now() - (this._clockAheadMs > 0 ? this._clockAheadMs : 0)) / 1000);
+    },
+
+    _noteEdgeResponse(resp, opts) {
+        this._noteServerClock(resp, opts);
         if (!resp || resp.status !== 403 || !resp.headers || typeof resp.headers.get !== 'function') return resp;
         if (resp.headers.get('cf-mitigated') !== 'challenge') return resp;
         const now = Date.now();
@@ -2541,7 +2638,7 @@ Object.assign(NYM.prototype, {
 
     async _edgeFetch(url, opts) {
         const resp = await fetch(url, opts);
-        return this._noteEdgeResponse(resp);
+        return this._noteEdgeResponse(resp, opts);
     },
 
     _proxyUnreachable(errOrResponse) {
@@ -2727,10 +2824,8 @@ Object.assign(NYM.prototype, {
                     });
             };
             const timer = setTimeout(fire, delay);
-            if (cuttable && !quick) {
-                if (!this._shardBackoffWaits) this._shardBackoffWaits = new Map();
-                this._shardBackoffWaits.set(shardId, { timer, fire });
-            }
+            if (!this._shardBackoffWaits) this._shardBackoffWaits = new Map();
+            this._shardBackoffWaits.set(shardId, { timer, fire, frameless: cuttable && !quick, rateLimited: !!(opts && opts.rateLimited) });
         };
 
         const cuttable = !!(opts && opts.frameless && !opts.rateLimited);
@@ -2762,12 +2857,13 @@ Object.assign(NYM.prototype, {
     },
 
     // Reconnect any expected shard that's missing, not OPEN, or a "zombie".
-    _ensureAllShardsConnected() {
+    _ensureAllShardsConnected(opts) {
         if (!this.useRelayProxy) return;
         if (!this._getApiHost()) return;
         if (!navigator.onLine) return;
         if (!this._isAnyPoolOpen()) return;
 
+        if (opts && opts.quick) this._cutShardWaits();
         const ZOMBIE_MS = 45000;
         const now = Date.now();
         const expectedShards = this._computeExpectedShards();
@@ -2775,7 +2871,8 @@ Object.assign(NYM.prototype, {
             const existing = this.poolSockets.find(p => p.id === shard.id);
             const isOpen = existing && existing.ws && existing.ws.readyState === WebSocket.OPEN;
             if (!isOpen) {
-                this._reconnectPoolShard(shard);
+                const stepped = !!(this._shardBackoffStep && this._shardBackoffStep.get(shard.id));
+                this._reconnectPoolShard(shard, opts && opts.quick && !stepped ? { quick: true } : undefined);
                 continue;
             }
 
@@ -3041,6 +3138,7 @@ Object.assign(NYM.prototype, {
 
     _liveSubRetryable(reason) {
         if (typeof reason !== 'string' || !reason.trim()) return false;
+        if (this._isRateLimitReason(reason)) return true;
         if (this._isUnsupportedKind(reason) || this._isRelayWideRejection(reason)) return false;
         return !/^\s*(auth-required|restricted|blocked|invalid|unsupported)\b/i.test(reason);
     },
@@ -3712,6 +3810,107 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _ownNymChannelRow(m) {
+        return !!m && m.isOwn === true && !m.isPM && !!this.pubkey && m.pubkey === this.pubkey;
+    },
+
+    _ownChannelRowFind(eventId) {
+        if (!eventId || !(this.messages instanceof Map)) return null;
+        for (const [key, list] of this.messages) {
+            if (!Array.isArray(list) || !list.length) continue;
+            const idx = typeof this._msgIndexOf === 'function' ? this._msgIndexOf(list) : null;
+            const m = idx && !idx.clash ? idx.map.get(eventId) : list.find((x) => x && x.id === eventId);
+            if (m && m.id === eventId && this._ownNymChannelRow(m)) return { key, list, msg: m };
+        }
+        return null;
+    },
+
+    _ownChannelSendFind(eventId) {
+        const kind = this._sentEventKinds && this._sentEventKinds.get(eventId);
+        if (kind !== 20000 && kind !== 23333) return null;
+        return this._ownChannelRowFind(eventId);
+    },
+
+    _ownChannelSendAnswered(eventId, accepted, reason, fromRelay) {
+        if (!this._ownSendTaken) this._ownSendTaken = new Set();
+        if (!this._ownSendFailedIds) this._ownSendFailedIds = new Set();
+        if (accepted) {
+            this._ownSendTaken.add(eventId);
+            if (this._ownSendTaken.size > 500) this._ownSendTaken.delete(this._ownSendTaken.values().next().value);
+            if (!this._ownSendFailedIds.delete(eventId)) return;
+            const hit = this._ownChannelSendFind(eventId);
+            if (hit && hit.msg.deliveryStatus === 'failed') {
+                delete hit.msg.deliveryStatus;
+                const el = typeof this.findMessageElementAnywhere === 'function' ? this.findMessageElementAnywhere(eventId) : null;
+                const mark = el && el.querySelector('.delivery-status.failed');
+                if (mark) mark.remove();
+                if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(hit.key);
+            }
+            return;
+        }
+        if (fromRelay || this._ownSendTaken.has(eventId)) return;
+        const badge = /^restricted:\s*attestation badge required/i.test(reason);
+        if (!badge && !/^restricted:\s*channel message limit reached/i.test(reason) && !/^rate-limited\b/i.test(reason)) return;
+        const hit = this._ownChannelSendFind(eventId);
+        if (!hit || hit.msg.deliveryStatus === 'failed') return;
+        hit.msg.deliveryStatus = 'failed';
+        this._ownSendFailedIds.add(eventId);
+        if (this._ownSendFailedIds.size > 500) this._ownSendFailedIds.delete(this._ownSendFailedIds.values().next().value);
+        if (typeof this._updateDeliveryStatusEl === 'function') this._updateDeliveryStatusEl(eventId, 'failed', eventId);
+        if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(hit.key);
+        if (badge && typeof this.ensureAttestBadge === 'function') {
+            const now = Date.now();
+            const force = !(this._ownSendBadgeForcedAt > now - 600000);
+            if (force) this._ownSendBadgeForcedAt = now;
+            try { Promise.resolve(this.ensureAttestBadge(force ? { force: true } : undefined)).catch(() => { }); } catch (_) { }
+        }
+    },
+
+    _channelRetryMarkHtml(message) {
+        if (!message || message.deliveryStatus !== 'failed' || !this._ownNymChannelRow(message)) return '';
+        return `<span class="delivery-status failed nm-pointer" title="${this.escapeHtml(this.uiText('Failed to send - click to retry'))}" data-retry-event-id="${this.escapeHtml(String(message.id || ''))}">!</span>`;
+    },
+
+    _channelRetryFailed(eventId) {
+        const hit = this._ownChannelRowFind(eventId);
+        if (!hit || hit.msg.deliveryStatus !== 'failed') return false;
+        const { key, list, msg } = hit;
+        const at = list.indexOf(msg);
+        if (at < 0) return false;
+        list.splice(at, 1);
+        if (this._msgIndex) this._msgIndex.delete(list);
+        if (this._ownSendFailedIds) this._ownSendFailedIds.delete(eventId);
+        if (this.channelDOMCache) this.channelDOMCache.delete(key);
+        if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(key);
+        const el = typeof this.findMessageElementAnywhere === 'function' ? this.findMessageElementAnywhere(eventId) : null;
+        if (el) el.remove();
+        this.publishMessage(msg.content, msg.geohash || msg.channel || key, msg.geohash || '', null, msg.threadRoot || null);
+        return true;
+    },
+
+    _recordWriteRefusal(relayUrl, eventId) {
+        if (typeof relayUrl !== 'string' || !relayUrl.startsWith('wss://')) return;
+        if (relayUrl === this.appRelay || this._coreRelayUrls().includes(relayUrl)) return;
+        const kind = this._sentEventKinds && this._sentEventKinds.get(eventId);
+        if (typeof kind !== 'number' || kind === 1059) return;
+        if (!this._relayWriteRefused) this._relayWriteRefused = new Map();
+        let kinds = this._relayWriteRefused.get(relayUrl);
+        if (!kinds) {
+            if (this._relayWriteRefused.size >= 256) return;
+            kinds = new Set();
+            this._relayWriteRefused.set(relayUrl, kinds);
+        }
+        if (kinds.size < 64) kinds.add(kind);
+        this._recordEventKindRejection(relayUrl, eventId);
+    },
+
+    _writeRefusedFor(kind) {
+        const out = new Set();
+        if (typeof kind !== 'number' || !this._relayWriteRefused) return out;
+        for (const [url, kinds] of this._relayWriteRefused) if (kinds.has(kind)) out.add(url);
+        return out;
+    },
+
     _recordEventKindRejection(relayUrl, eventId) {
         if (!relayUrl || relayUrl === 'relay-pool' || !eventId) return;
         const kind = this._sentEventKinds && this._sentEventKinds.get(eventId);
@@ -3863,7 +4062,8 @@ Object.assign(NYM.prototype, {
         const nowSec = Math.floor(Date.now() / 1000);
         const channelMode = !this.settings.groupChatPMOnlyMode;
         const d1Available = this._d1Backed();
-        const chSince = d1Available ? nowSec : ((typeof channelSince === 'number') ? channelSince : since24h);
+        const serverNow = typeof this._serverNowSec === 'function' ? this._serverNowSec() : nowSec;
+        const chSince = d1Available ? Math.min(nowSec, serverNow) : ((typeof channelSince === 'number') ? channelSince : since24h);
         const lim = (n) => d1Available ? 1 : n;
 
         if (this.pubkey) {
@@ -5211,7 +5411,8 @@ Object.assign(NYM.prototype, {
                     }
 
                     // Pool mode handles its own reconnections; previously connected relays skip the blacklist check.
-                    if (!this.useRelayProxy && this.connected && (wasConnected || !this.blacklistedRelays.has(relayUrl))) {
+                    const repairFirstFail = !wasConnected && relayUrl !== this.appRelay && this._directRepairOn();
+                    if (!this.useRelayProxy && this.connected && (wasConnected || repairFirstFail || !this.blacklistedRelays.has(relayUrl))) {
                         if (!this.reconnectingRelays) {
                             this.reconnectingRelays = new Set();
                         }
@@ -5224,12 +5425,15 @@ Object.assign(NYM.prototype, {
 
                         const isAppRelay = relayUrl === this.appRelay;
                         const attemptReconnect = (attempt = 0) => {
-                            const maxAttempts = isAppRelay ? Infinity : 10;
+                            const repair = this._directRepairOn();
+                            const maxAttempts = isAppRelay || repair ? Infinity : 10;
                             // Faster initial delay for previously connected relays (1s vs 5s).
                             const baseDelay = (wasConnected || isAppRelay) ? 1000 : 5000;
                             const maxDelay = (wasConnected || isAppRelay) ? 30000 : 60000;
 
-                            const delay = Math.min(baseDelay * Math.pow(1.5, attempt), maxDelay);
+                            const delay = repair && !isAppRelay && attempt >= 10
+                                ? DIRECT_REPAIR_SLOW_MS
+                                : Math.min(baseDelay * Math.pow(1.5, attempt), maxDelay);
 
                             setTimeout(() => {
                                 if (!navigator.onLine) {
@@ -5241,6 +5445,11 @@ Object.assign(NYM.prototype, {
                                 if (!this.connected || this.isRelayBlocked(relayUrl) || this._relayDropped(relayUrl)) {
                                     this.reconnectingRelays.delete(relayUrl);
                                     this.updateConnectionStatus();
+                                    return;
+                                }
+
+                                if (!isAppRelay && this._directRepairOn() && !this._relayDialable(relayUrl)) {
+                                    attemptReconnect(attempt);
                                     return;
                                 }
 
@@ -6081,13 +6290,23 @@ Object.assign(NYM.prototype, {
         return COMPOSER_CONN_TEXT[state] || '';
     },
 
+    _composerConnCueText(state) {
+        return COMPOSER_CONN_CUE[state] || '';
+    },
+
+    _composerConnCue() {
+        if (!this.pubkey || !this._connNoticeArmed()) return '';
+        const s = this._composerConnState();
+        return s === 'mesh' || s === 'meshWaiting' || s === 'offline' ? s : '';
+    },
+
     _composerQueuedLabel() {
         return COMPOSER_QUEUED_LABEL;
     },
 
     _composerConnStateFor(o) {
         if (o.relayOpen) return '';
-        if (o.meshCarries) return 'mesh';
+        if (o.meshCarries) return o.meshLinked === false ? 'meshWaiting' : 'mesh';
         if (o.deviceOffline || o.connectFailed) return 'offline';
         return 'connecting';
     },
@@ -6096,12 +6315,21 @@ Object.assign(NYM.prototype, {
         return !!(o.everConnected || o.statusFailed);
     },
 
+    _composerMeshCarriesView() {
+        if (this.inPMMode) {
+            if (this.currentGroup) return false;
+            return !this.connected && typeof this.meshPmPeerId === 'function' && !!this.meshPmPeerId(this.currentPM);
+        }
+        return typeof this.meshShouldCarry === 'function' && !!this.meshShouldCarry(this.currentGeohash || this.currentChannel);
+    },
+
     _composerConnState() {
-        const relayOpen = this._anyRelayOpen();
+        const relayOpen = !!this.connected && this._anyRelayOpen();
         if (relayOpen) this._connEverOpen = true;
         return this._composerConnStateFor({
             relayOpen,
-            meshCarries: typeof this.meshShouldCarry === 'function' && !!this.meshShouldCarry(this.currentGeohash || this.currentChannel),
+            meshCarries: this._composerMeshCarriesView(),
+            meshLinked: !!(this._mesh && this._mesh.linkCount > 0),
             deviceOffline: typeof navigator !== 'undefined' && navigator.onLine === false,
             connectFailed: this._composerConnectFailedFor({
                 everConnected: !!this._connEverOpen,
@@ -6114,12 +6342,27 @@ Object.assign(NYM.prototype, {
         return CONN_NOTICE_GRACE_MS;
     },
 
+    _connNoticeHoldMs() {
+        return CONN_NOTICE_HOLD_MS;
+    },
+
     _connNoticeStep(memo, t, state, restart) {
-        if (!state) return { since: null, armed: false, shown: '' };
+        if (!state) return { since: null, armed: false, armedAt: null, key: '', shown: '' };
         const m = memo && !restart ? memo : { since: null, armed: false };
         const since = m.since == null ? t : m.since;
-        const armed = !!m.armed || t - since >= CONN_NOTICE_GRACE_MS;
-        return { since, armed, shown: armed ? state : '' };
+        let armed = !!m.armed;
+        let armedAt = m.armedAt == null ? null : m.armedAt;
+        let key = m.key || '';
+        if (!armed && t - since >= CONN_NOTICE_GRACE_MS) {
+            armed = true;
+            armedAt = since + CONN_NOTICE_GRACE_MS;
+            key = state;
+        } else if (armed) {
+            if (armedAt == null) armedAt = since + CONN_NOTICE_GRACE_MS;
+            if (key && key !== state) armedAt = t;
+            key = state;
+        }
+        return { since, armed, armedAt, key, shown: armed && t - armedAt < CONN_NOTICE_HOLD_MS ? state : '' };
     },
 
     _connNoticeNow() {
@@ -6132,17 +6375,24 @@ Object.assign(NYM.prototype, {
 
     _armConnNoticeTimer(g) {
         const due = g.since != null && !g.armed ? g.since + CONN_NOTICE_GRACE_MS : null;
-        if (this._connNoticeDue === due) return;
+        const hide = g.armed && g.shown && g.armedAt != null ? g.armedAt + CONN_NOTICE_HOLD_MS : null;
+        const next = due != null ? due : hide;
+        if (this._connNoticeDue === next) return;
         if (this._connNoticeTimer) clearTimeout(this._connNoticeTimer);
         this._connNoticeTimer = null;
-        this._connNoticeDue = due;
-        if (due == null) return;
+        this._connNoticeDue = next;
+        if (next == null) return;
         this._connNoticeTimer = setTimeout(() => {
             this._connNoticeTimer = null;
             this._connNoticeDue = null;
-            if (this._connNotice && this._connNotice.since != null) this._connNotice.armed = true;
+            const n = this._connNotice;
+            if (n && n.since != null && !n.armed) {
+                n.armed = true;
+                n.armedAt = n.since + CONN_NOTICE_GRACE_MS;
+                n.key = '';
+            }
             this._syncComposerConnHint();
-        }, Math.max(0, due - this._connNoticeNow()));
+        }, Math.max(0, next - this._connNoticeNow()));
     },
 
     _restartConnNotice() {
@@ -6166,6 +6416,7 @@ Object.assign(NYM.prototype, {
         this._connNotice = g;
         this._armConnNoticeTimer(g);
         this._paintConnStatus();
+        if (typeof this._syncComposerPlaceholder === 'function') this._syncComposerPlaceholder();
         const el = document.getElementById('composerConnHint');
         if (!el) return;
         const state = g.shown;
@@ -6511,15 +6762,17 @@ Object.assign(NYM.prototype, {
         const wideFanout = evt && (evt.kind === 0 || evt.kind === 5 || evt.kind === 7 || evt.kind === 20000 || evt.kind === 23333 || evt.kind === 9734 || evt.kind === 9735 || evt.kind === 1059 || evt.kind === 25051 || evt.kind === 25052 || is30078Fanout);
 
         const writeOnly = this.writeOnlyRelays || new Set();
+        const refused = this._writeRefusedFor(evt && evt.kind);
         const writeOnlyTargets = [];
         writeOnly.forEach(url => {
+            if (refused.has(url)) return;
             const r = this.relayPool.get(url);
             if (r && r.ws && r.ws.readyState === WebSocket.OPEN) writeOnlyTargets.push(r);
             else this._queueWriteOnly(url, msg);
         });
 
         if (wideFanout) {
-            const sent = new Set(writeOnly);
+            const sent = new Set([...writeOnly, ...refused]);
             const geoTargets = [];
             const otherTargets = [];
             const geohashTag = evt && evt.tags && evt.tags.find(t => t[0] === 'g');
@@ -6527,7 +6780,7 @@ Object.assign(NYM.prototype, {
                 const closestRelays = this.getClosestRelaysForGeohash(geohashTag[1]);
                 for (const r of closestRelays) {
                     const relay = this.relayPool.get(r.url);
-                    if (relay && relay.ws && relay.ws.readyState === WebSocket.OPEN) {
+                    if (relay && relay.ws && relay.ws.readyState === WebSocket.OPEN && !refused.has(r.url)) {
                         geoTargets.push(relay);
                         sent.add(r.url);
                     }
@@ -6806,6 +7059,7 @@ Object.assign(NYM.prototype, {
         if (msg[0] === 'EVENT') {
             const ev = msg[2];
             if (this._quietHit(ev)) return;
+            if (typeof this._channelBlockHit === 'function' && this._clientGatesActive() && this._channelBlockHit(ev)) return;
             if (typeof this._bridgeBlocked === 'function' && this._bridgeBlocked(ev)) return;
             const source = (typeof msg[3] === 'string' && msg[3].startsWith('wss://'))
                 ? msg[3]
@@ -6928,14 +7182,20 @@ Object.assign(NYM.prototype, {
                     ? data[3] : relayUrl;
                 const r = typeof reason === 'string' ? reason : '';
                 const hasEventId = typeof okEventId === 'string' && okEventId.length > 0;
+                if (hasEventId && relayUrl === 'relay-pool') this._ownChannelSendAnswered(okEventId, accepted === true, r, typeof data[3] === 'string');
                 if (accepted === true && hasEventId && this._dmInflight) this._dmInflight.delete(okEventId);
                 if (accepted === true && hasEventId && typeof this._pmWrapAccepted === 'function') this._pmWrapAccepted(okEventId);
                 if (this._isAuthRejection(reason)) {
+                } else if (this._isRateLimitReason(r)) {
+                    if (accepted === false) {
+                        if (hasEventId) this._dmOutboxRefused(okEventId);
+                        this._noteRateLimit(attributedRelay);
+                        this._recordRelayError(attributedRelay, reason);
+                    }
                 } else if (this._isUnsupportedKind(reason)) {
                     if (hasEventId) this._recordEventKindRejection(attributedRelay, okEventId);
-                    else this._permanentlyBlacklistRelay(attributedRelay, reason);
                 } else if (this._isRelayWideRejection(reason)) {
-                    if (!(hasEventId && this._sentEventIsDm(okEventId))) this._permanentlyBlacklistRelay(attributedRelay, reason);
+                    if (hasEventId && accepted === false && !this._sentEventIsDm(okEventId)) this._recordWriteRefusal(attributedRelay, okEventId);
                 } else if (accepted === false) {
                     if (this._isPermanentRejection(reason)) {
                         if (hasEventId) this._recordEventKindRejection(attributedRelay, okEventId);
@@ -6991,7 +7251,10 @@ Object.assign(NYM.prototype, {
                     if (fromRelay) this._resplitRelayReq(relayUrl, closedSubId, reason);
                     break;
                 }
-                if (this._isAuthRejection(reason) || (this._isRelayWideRejection(reason) && this._subIsScoped(closedSubId))) {
+                if (this._isRateLimitReason(reason)) {
+                    this._noteRateLimit(attributedRelay);
+                    this._recordRelayError(attributedRelay, reason);
+                } else if (this._isAuthRejection(reason) || (this._isRelayWideRejection(reason) && this._subIsScoped(closedSubId))) {
                     if (fromRelay) this._noteRelayRefusal(relayUrl, closedSubId);
                 } else if (this._isUnsupportedKind(reason)) {
                     this._recordUnsupportedKindRejection(attributedRelay, closedSubId, reason);
@@ -7012,6 +7275,9 @@ Object.assign(NYM.prototype, {
                 const attributedRelay = (typeof data[1] === 'string' && data[1].startsWith('wss://'))
                     ? data[1] : relayUrl;
                 if (this._isAuthRejection(notice)) {
+                } else if (this._isRateLimitReason(notice)) {
+                    this._noteRateLimit(attributedRelay);
+                    this._recordRelayError(attributedRelay, notice);
                 } else if (this._isUnsupportedKind(notice)) {
                     // Per-REQ only: don't blacklist the relay for other kinds.
                 } else if (this._isRelayWideRejection(notice)) {
@@ -7046,6 +7312,9 @@ Object.assign(NYM.prototype, {
         try {
             this._renderConnectionStatus(status);
         } finally {
+            const now = !!this.connected;
+            if (now && !this._connEdgeWas) setTimeout(() => this.flushMeshOutbox && this.flushMeshOutbox(), 2500);
+            this._connEdgeWas = now;
             if (typeof this._syncComposerConnHint === 'function') this._syncComposerConnHint();
             if (this.connected && typeof this.notePresenceActivity === 'function') this.notePresenceActivity('connect');
         }
@@ -7111,10 +7380,17 @@ Object.assign(NYM.prototype, {
         const statusEl = document.getElementById('connectionStatus');
         const dot = document.getElementById('statusDot');
         const held = !this._connNoticeArmed();
-        const text = held && CONN_STATUS_OFFLINE.test(cur.text) ? 'Connecting...' : cur.text;
-        const color = held && cur.color === 'var(--danger)' ? 'var(--warning)' : cur.color;
+        const offline = !held && typeof navigator !== 'undefined' && navigator.onLine === false && !this._anyRelayOpen();
+        const text = offline ? 'Offline' : (held && CONN_STATUS_OFFLINE.test(cur.text) ? 'Connecting...' : cur.text);
+        const color = offline ? 'var(--text-dim)' : (held && cur.color === 'var(--danger)' ? 'var(--warning)' : cur.color);
         if (statusEl && statusEl.textContent !== text) statusEl.textContent = text;
         if (dot && color && dot.style.background !== color) dot.style.background = color;
+        const row = statusEl && statusEl.parentElement;
+        const hint = offline ? CONN_OFFLINE_TIP : CONN_STATS_TIP;
+        if (row && typeof row.setAttribute === 'function' && row.getAttribute('data-conn-hint') !== hint) {
+            row.setAttribute('data-conn-hint', hint);
+            row.setAttribute('data-tip', typeof this.uiText === 'function' ? this.uiText(hint) : hint);
+        }
     },
 
     _jitter(baseMs, spread = 0.25) {
@@ -7190,6 +7466,10 @@ Object.assign(NYM.prototype, {
         return /kinds?\s*not\s*supported/i.test(reason)
             || /\bNIP[\s\-_:]*\d+\b/i.test(reason)
             || /\bkinds?[\s\-_:]*\d+\b/i.test(reason);
+    },
+
+    _isRateLimitReason(reason) {
+        return typeof reason === 'string' && /rate[\s_-]?limit/i.test(reason);
     },
 
     _isAuthRejection(reason) {
@@ -7281,6 +7561,9 @@ Object.assign(NYM.prototype, {
         if (!this._permanentBlacklist) this._permanentBlacklist = new Set();
         if (this._permanentBlacklist.has(relayUrl)) return;
         this._permanentBlacklist.add(relayUrl);
+        if (!this._sessionBanAt) this._sessionBanAt = new Map();
+        this._sessionBanAt.set(relayUrl, Date.now());
+        this._scheduleSessionBanExpiry();
 
         // Far-future timestamp so existing skip checks (shouldRetryRelay etc.) honor it.
         this.blacklistedRelays.add(relayUrl);
@@ -7302,6 +7585,46 @@ Object.assign(NYM.prototype, {
         if (this.useRelayProxy && typeof this._poolSendRelayConfig === 'function') {
             this._poolSendRelayConfig();
         }
+    },
+
+    _scheduleSessionBanExpiry() {
+        if (this._sessionBanTimer || !this._sessionBanAt || this._sessionBanAt.size === 0) return;
+        let first = Infinity;
+        for (const at of this._sessionBanAt.values()) if (at < first) first = at;
+        const wait = Math.max(1000, first + SESSION_BAN_TTL_MS - Date.now());
+        this._sessionBanTimer = setTimeout(() => {
+            this._sessionBanTimer = null;
+            this._expireSessionBans(false);
+        }, wait);
+    },
+
+    _expireSessionBans(all) {
+        if (!this._sessionBanAt || this._sessionBanAt.size === 0) return;
+        if (this.settings && this.settings.lowDataMode) {
+            if (!this._sessionBanTimer) {
+                this._sessionBanTimer = setTimeout(() => {
+                    this._sessionBanTimer = null;
+                    this._expireSessionBans(false);
+                }, SESSION_BAN_TTL_MS);
+            }
+            return;
+        }
+        const now = Date.now();
+        let changed = false;
+        for (const [url, at] of [...this._sessionBanAt]) {
+            if (!all && now - at < SESSION_BAN_TTL_MS) continue;
+            this._sessionBanAt.delete(url);
+            if (this._permanentBlacklist) this._permanentBlacklist.delete(url);
+            this.blacklistedRelays.delete(url);
+            if (this.blacklistTimestamps) this.blacklistTimestamps.delete(url);
+            changed = true;
+        }
+        if (all && this._sessionBanTimer) {
+            clearTimeout(this._sessionBanTimer);
+            this._sessionBanTimer = null;
+        }
+        if (changed && this.useRelayProxy && typeof this._poolSendRelayConfig === 'function') this._poolSendRelayConfig();
+        this._scheduleSessionBanExpiry();
     },
 
     // Serializes ephemeral-pubkey REQs so they don't burst in parallel.

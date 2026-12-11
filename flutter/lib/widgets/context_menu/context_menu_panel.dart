@@ -83,6 +83,7 @@ CtxTarget enrichCtxTarget(AppState s, CtxTarget target, {bool? reportable}) {
     translatable: target.translatable,
     anonLane: target.anonLane,
     reportable: reportable ?? target.reportable,
+    bluetooth: target.bluetooth,
   );
 }
 
@@ -767,14 +768,12 @@ class ContextMenuPanel extends ConsumerWidget {
         controller.toggleBlockUser(t.pubkey);
         break;
       case CtxAction.slap:
-        // Sending the `/me …` line through sendCurrent shares the composer's action rate limiter, like `cmdSlap`.
         onClose();
-        unawaited(controller.sendCurrent(
-            '/me slaps @$fullNym around a bit with a large trout 🐟'));
+        unawaited(controller.sendCurrent('/slap @$fullNym'));
         break;
       case CtxAction.hug:
         onClose();
-        unawaited(controller.sendCurrent('/me gives @$fullNym a warm hug 🫂'));
+        unawaited(controller.sendCurrent('/hug @$fullNym'));
         break;
       case CtxAction.addToGroup:
         // An empty name lets the groups slice fall back to its default naming.

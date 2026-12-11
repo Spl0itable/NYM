@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../chat_nav/chat_nav.dart' show bottomShown;
 import '../day_separators/day_separator.dart';
+import '../layout/info_dock.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/theme/nym_theme_swap.dart';
@@ -52,6 +53,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   final _scroll = ScrollController();
   final AnchoredUnits _anchors = AnchoredUnits();
   final ReaderAway _reader = ReaderAway();
+  late final HoldCatchUp _catchUp;
   late final RowHold _hold = RowHold(units: _anchors, away: () => _reader.away);
   late final BottomFollow _follow = BottomFollow()..hold = _hold.delta;
 
@@ -64,6 +66,10 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   @override
   void initState() {
     super.initState();
+    _catchUp = HoldCatchUp(
+        reader: _reader,
+        atBottom: () => _scroll.hasClients && _scroll.offset <= ReaderAway.bottom,
+        toBottom: _scrollToBottom);
     _scroll.addListener(_onScrolled);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -88,6 +94,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
 
   @override
   void dispose() {
+    _catchUp.dispose();
     _runsTimer?.cancel();
     _scroll.dispose();
     _showScrollButton.dispose();
@@ -154,7 +161,8 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     // Below the shared chat header: control bar, thread, typing strip and composer; transparent so the wallpaper shows.
     return Column(
       children: [
-        _BotControlBar(
+        InfoDockClear(
+          child: _BotControlBar(
           isPro: state.isPro,
           // Pinned Pro model label, else "Auto-routed".
           modelLabel: state.proModel?.label ?? tr('Auto-routed'),
@@ -181,6 +189,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             final runs = ref.read(botChatControllerProvider.notifier);
             runs.runsEngine.stopAll();
           },
+          ),
         ),
         Expanded(
           // Tapping the messages region drops focus when nothing else consumes the tap.
@@ -195,9 +204,11 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
         ),
         // "Nymbot is thinking" strip above the composer; the thread view renders its own.
         if (_openThread == null)
-          const TypingIndicatorRow(storageKey: 'pm-$kNymbotPubkey'),
+          const InfoDockClear(
+              child: TypingIndicatorRow(storageKey: 'pm-$kNymbotPubkey')),
         if (state.priceRetry != null)
-          BotPriceRetryBar(
+          InfoDockClear(
+            child: BotPriceRetryBar(
             colors: c,
             busy: state.sending,
             onRetry: () => ref
@@ -206,6 +217,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
             onDismiss: () => ref
                 .read(botChatControllerProvider.notifier)
                 .dismissPriceRetry(),
+            ),
           ),
       ],
     );
@@ -364,14 +376,16 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
               },
             ))),
           ),
-          Positioned(
-            right: 24,
-            bottom: 16,
-            child: ValueListenableBuilder<bool>(
-              valueListenable: _showScrollButton,
-              builder: (context, show, _) => show
-                  ? _ScrollToBottomButton(onTap: _scrollToBottom)
-                  : const SizedBox.shrink(),
+          Builder(
+            builder: (context) => Positioned(
+              right: 24 + InfoDockInset.of(context).right,
+              bottom: 16,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _showScrollButton,
+                builder: (context, show, _) => show
+                    ? _ScrollToBottomButton(onTap: _scrollToBottom)
+                    : const SizedBox.shrink(),
+              ),
             ),
           ),
         ],

@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -106,6 +107,10 @@ class MainActivity : FlutterFragmentActivity() {
                 "stop" -> {
                     stopBackgroundService()
                     result.success(null)
+                }
+                "networkState" -> {
+                    val manager = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    result.success(manager?.let { it.activeNetwork != null })
                 }
                 else -> result.notImplemented()
             }

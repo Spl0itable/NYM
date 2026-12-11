@@ -537,6 +537,8 @@ import flutter_webrtc
       case "stop":
         self.endBackgroundTask()
         result(nil)
+      case "networkState":
+        result(self.networkKey.map { !$0.isEmpty })
       default:
         result(FlutterMethodNotImplemented)
       }

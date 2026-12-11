@@ -12,6 +12,8 @@ import '../../features/channels/geohash_place_cache.dart';
 import '../../features/settings/settings_helpers.dart';
 import '../../models/channel.dart';
 import '../../features/chat_nav/chat_nav_ui.dart';
+import '../../features/i18n/i18n.dart';
+import '../../features/mesh/mesh_channel.dart';
 import '../nym_icons.dart';
 import 'row_preview.dart';
 import 'sidebar_chrome.dart';
@@ -52,7 +54,10 @@ class ChannelListItem extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
-    final name = '#${entry.isGeohash ? entry.geohashKey : entry.channel}';
+    final bluetooth = isBluetoothMeshChannel(entry.key);
+    final name = bluetooth
+        ? kMeshNearbyLabel
+        : '#${entry.isGeohash ? entry.geohashKey : entry.channel}';
     final showPinned = pinned && !active;
     final location = entry.isGeohash ? geohashLocationLabel(entry.geohashKey) : '';
 
@@ -110,6 +115,19 @@ class ChannelListItem extends ConsumerWidget {
         if (preview.text.isNotEmpty)
           rowPreviewLine(context, preview.text, 'channel', preview.dim,
               preview.sender, preview.bodyAt, null, textSize)
+        else if (bluetooth)
+          Text(
+            tr('Bluetooth mesh'),
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: c.textDim,
+              fontSize: textSize - 3,
+              height: math.max(kSidebarSubLine, (textSize - 3) * 1.3) /
+                  (textSize - 3),
+            ),
+          )
         else if (!entry.isGeohash)
           _ChannelLocationLine(
             geohash: entry.geohashKey,
@@ -153,7 +171,7 @@ class ChannelListItem extends ConsumerWidget {
                           ? nameBlock
                           : NymTooltip(message: location, child: nameBlock),
                     ),
-                    if (mesh) ...[
+                    if (mesh || bluetooth) ...[
                       const SizedBox(width: 5),
                       NymSvgIcon(NymIcons.bluetooth,
                           size: 12, color: c.primary),

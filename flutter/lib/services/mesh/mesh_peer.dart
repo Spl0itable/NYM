@@ -65,6 +65,10 @@ class MeshPeer {
   /// True once an authenticated peer-state advertised the `privateMedia` bit.
   bool supportsPrivateMedia;
 
+  Uint8List? authSigningPublicKey;
+  List<Uint8List>? directNeighbors;
+  String? bridgeGeohash;
+
   DateTime lastSeen;
 
   /// Announced nickname, or a short peerID fallback.

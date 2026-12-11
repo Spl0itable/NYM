@@ -1,9 +1,14 @@
+import 'nick_parse.dart';
+
 class BitchatAction {
-  const BitchatAction(this.kind, this.target, this.text);
+  const BitchatAction(this.kind, this.pre, this.target, this.post);
 
   final String kind;
+  final String pre;
   final String target;
-  final String text;
+  final String post;
+
+  String get text => '$pre$target$post';
 }
 
 const String _hug = '\u{1FAC2}';
@@ -41,7 +46,7 @@ BitchatAction? parseBitchatAction(String content,
   if (inner.startsWith(hugPrefix)) {
     final target = inner.substring(hugPrefix.length);
     return _nameToken(target, _targetMax)
-        ? BitchatAction('hug', target, 'hugs $target $_hug')
+        ? BitchatAction('hug', 'hugs ', target, ' $_hug')
         : null;
   }
   final slapPrefix = '$_fish $actor slaps ';
@@ -51,11 +56,11 @@ BitchatAction? parseBitchatAction(String content,
     final target =
         inner.substring(slapPrefix.length, inner.length - _trout.length);
     return _nameToken(target, _targetMax)
-        ? BitchatAction('slap', target, 'slaps $target$_trout $_fish')
+        ? BitchatAction('slap', 'slaps ', target, '$_trout $_fish')
         : null;
   }
   if (isPM && inner == '$actor took a screenshot') {
-    return const BitchatAction('screenshot', '', 'took a screenshot');
+    return const BitchatAction('screenshot', 'took a screenshot', '', '');
   }
   return null;
 }
@@ -70,6 +75,66 @@ bool bitchatActionMentions(String target,
   return suffix != null &&
       suffix.isNotEmpty &&
       lower == '$base#$suffix'.toLowerCase();
+}
+
+bool bitchatActionTargets(String content,
+    {required String me, String? suffix}) {
+  final base = bitchatActionBase(me);
+  if (base.isEmpty) return false;
+  final s = content.trim();
+  if (s.length < 5 || !s.startsWith('* ') || !s.endsWith(' *')) return false;
+  var inner = s.substring(2, s.length - 2);
+  final String lead;
+  final String verb;
+  if (inner.startsWith('$_hug ')) {
+    lead = '$_hug ';
+    verb = ' hugs ';
+  } else if (inner.startsWith('$_fish ') && inner.endsWith(_trout)) {
+    lead = '$_fish ';
+    verb = ' slaps ';
+    inner = inner.substring(0, inner.length - _trout.length);
+  } else {
+    return false;
+  }
+  final lower = inner.toLowerCase();
+  final names = [
+    base,
+    if (suffix != null && suffix.isNotEmpty) '$base#$suffix',
+  ];
+  for (final name in names) {
+    final tail = '$verb$name'.toLowerCase();
+    if (!lower.endsWith(tail) || inner.length < lead.length + tail.length) {
+      continue;
+    }
+    final actor = inner.substring(lead.length, inner.length - tail.length);
+    if (actor.isNotEmpty &&
+        actor != 'you' &&
+        _nameToken(actor, _actorMax) &&
+        _nameToken(inner.substring(inner.length - name.length), _targetMax)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+final RegExp _hex64 = RegExp(r'^[0-9a-fA-F]{64}$');
+final RegExp _suffixed = RegExp(r'^(.+)#([0-9a-fA-F]{4})$');
+
+String? resolveBitchatTarget(String target,
+    {required NickHit? Function(String name, String suffix) bySuffix,
+    Iterable<NickUser> participants = const []}) {
+  if (target.isEmpty || target == 'you') return null;
+  String? hex(NickHit? h) {
+    final pk = h?.pubkey;
+    if (h == null || h.isAmbiguous || pk == null || !_hex64.hasMatch(pk)) {
+      return null;
+    }
+    return pk.toLowerCase();
+  }
+
+  final m = _suffixed.firstMatch(target);
+  if (m != null) return hex(bySuffix(m[1]!, m[2]!.toLowerCase()));
+  return hex(resolveMentionIn(target, null, participants));
 }
 
 String? buildBitchatAction(String kind, String actor, String target) {

@@ -11,6 +11,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../day_separators/day_separator.dart';
+import '../layout/info_dock.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/utils/nym_utils.dart';
@@ -34,6 +35,7 @@ import '../chat_nav/chat_nav.dart';
 import '../chat_nav/chat_nav_providers.dart';
 import '../chat_nav/chat_nav_ui.dart' show ChatFloatInset, ChatNavDivider, ChatNavFabRow;
 import 'thread_nav.dart';
+import '../mesh/mesh_channel.dart';
 
 /// Focuses the conversation first so the shared composer targets it, then swaps the message area to [m]'s thread.
 void openMessageThread(WidgetRef ref, Message m,
@@ -173,6 +175,7 @@ class _ThreadPosition extends ScrollPositionWithSingleContext {
       return false;
     }
     if (owner.pinned &&
+        !ListHold.instance.active &&
         hasPixels &&
         _pinPasses < 6 &&
         (pixels - maxScrollExtent).abs() > 0.01) {
@@ -264,6 +267,7 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
   ({int at, String id})? _split;
   bool _splitSet = false;
   final ReaderAway _reader = ReaderAway();
+  late final HoldCatchUp _catchUp;
   int _lastReplyCount = -1;
   final ValueNotifier<int> _fabs = ValueNotifier(0);
   final ValueNotifier<bool> _showBottom = ValueNotifier(false);
@@ -281,6 +285,8 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
   bool _queued = false;
   bool _hold = false;
   bool _jumping = false;
+  String? _landingId;
+  String? _wantLand;
   String? _chatLastId;
   int _chatLastAt = 0;
 
@@ -291,6 +297,10 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
   @override
   void initState() {
     super.initState();
+    _catchUp = HoldCatchUp(
+        reader: _reader,
+        atBottom: () => _scroll.hasClients && atBottom(_gap),
+        toBottom: () => unawaited(_toBottom()));
     _scroll.addListener(_queue);
     widget.screenChanges?.addListener(_queue);
   }
@@ -306,6 +316,7 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
 
   @override
   void dispose() {
+    _catchUp.dispose();
     widget.screenChanges?.removeListener(_queue);
     _scroll.removeListener(_queue);
     _scroll.dispose();
@@ -548,17 +559,45 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
     if (!atBottom(_gap)) _reader.away = true;
     if (!ok) _hold = true;
     _track();
+    _landNext();
   }
 
   Future<void> _landAt(ThreadNavEntry e, String id) async {
     e.landed = true;
     _landing = true;
+    _landingId = id;
     final ok = await _bring(id, (v) => v.top + v.height * 0.4);
     if (!mounted) return;
     _landing = false;
+    _landingId = null;
     if (!atBottom(_gap)) _reader.away = true;
     if (!ok) _hold = true;
     _track();
+    _landNext();
+  }
+
+  bool _onScreen(String id) {
+    final view = _rectOf(_viewKey);
+    final s = _sliceOf(id);
+    if (view == null || s == null) return false;
+    return s.$1 >= view.top + ChatJump.landPx - 0.5 && s.$2 <= view.bottom + 0.5;
+  }
+
+  void _landReply(String id) {
+    final e = _entry;
+    if (e == null || !_scroll.hasClients || _groupIndexOf(id) < 0) return;
+    if (_landing || _jumping) {
+      if (id != _landingId) _wantLand = id;
+      return;
+    }
+    if (_onScreen(id)) return;
+    unawaited(_landAt(e, id));
+  }
+
+  void _landNext() {
+    final id = _wantLand;
+    _wantLand = null;
+    if (id != null && mounted) _landReply(id);
   }
 
   Future<void> _jumpFirst() async {
@@ -588,8 +627,8 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
       }
       e.scrolled = true;
       _reader.away = true;
-      ref.read(flashedMessageProvider.notifier).flash(id);
       _jumping = true;
+      ref.read(flashedMessageProvider.notifier).flash(id);
       final bool ok;
       try {
         ok = await _bring(id, (v) => v.top + v.height * 0.4, animate: true);
@@ -605,6 +644,7 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
       break;
     }
     _refresh();
+    _landNext();
   }
 
   void _noteChat(List<Message> list, String storageKey, AppState app) {
@@ -681,6 +721,7 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
     final view = widget.thread.view;
     switch (view.kind) {
       case ViewKind.channel:
+        if (isBluetoothMeshChannel(view.id)) return kMeshNearbyLabel;
         return '#${view.id}';
       case ViewKind.group:
         final g = ref.read(appStateProvider.notifier).groupById(view.id);
@@ -699,6 +740,14 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
     final c = context.nym;
     final settings = ref.watch(settingsProvider);
     ref.watch(appStateProvider.select((s) => s.displayRev));
+    ref.listen<String?>(flashedMessageProvider, (prev, next) {
+      if (next == null || next == prev) return;
+      _landReply(next);
+    });
+    ref.listen<ThreadLand?>(threadLandProvider, (_, next) {
+      if (next == null || next.thread != widget.thread) return;
+      _landReply(next.id);
+    });
     final app = ref.read(appStateProvider);
     final storageKey = widget.thread.view.storageKey;
     final rawRoot = threadRootMessage(app, storageKey, widget.thread.rootId);
@@ -726,13 +775,12 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
 
     if (replies.length != _lastReplyCount) {
       final first = _lastReplyCount < 0;
-      if (!first &&
+      final own = !first &&
           replies.length > _lastReplyCount &&
           replies
               .skip(_lastReplyCount)
-              .any((m) => m.isOwn && !m.isHistorical)) {
-        _reader.reset();
-      }
+              .any((m) => m.isOwn && !m.isHistorical);
+      if (own) _reader.reset();
       if (!first) {
         final away = _reader.away ||
             !ref.read(appStateProvider.notifier).appVisible ||
@@ -749,9 +797,11 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
       final target = want != null && _rowIndex.containsKey(want) ? want : null;
       final land = first && target == null && store.shouldLand(entry);
       if (first && !land && target == null) _scroll.pinned = true;
-      if (first || !_reader.away) {
+      if (first || own || !(_reader.away || _landing || _jumping)) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !_scroll.hasClients || (!first && _reader.away)) {
+          if (!mounted ||
+              !_scroll.hasClients ||
+              (!first && !own && (_reader.away || _landing || _jumping))) {
             return;
           }
           if (target != null) {
@@ -994,28 +1044,35 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
               ],
             )))),
             ),
-            Positioned(
-              left: widget.columnsMode
-                  ? ChatFabs.rightColumn
-                  : ChatFabs.rightPhone,
-              right: widget.columnsMode
-                  ? fabRight(0, true)
-                  : fabRight(MediaQuery.sizeOf(context).width, false),
-              bottom: 0,
-              child: ChatFloatInset(
-                child: Align(
-                  alignment: Alignment.bottomRight,
-                  child: _fabRow(context),
+            Builder(builder: (context) {
+              final dock = InfoDockInset.of(context);
+              return Positioned(
+                left: (widget.columnsMode
+                        ? ChatFabs.rightColumn
+                        : ChatFabs.rightPhone) +
+                    dock.left,
+                right: (widget.columnsMode
+                        ? fabRight(0, true)
+                        : fabRight(MediaQuery.sizeOf(context).width, false)) +
+                    dock.right,
+                bottom: 0,
+                child: ChatFloatInset(
+                  child: Align(
+                    alignment: Alignment.bottomRight,
+                    child: _fabRow(context),
+                  ),
                 ),
-              ),
-            ),
+              );
+            }),
             ],
             ),
           ),
           if (widget.showTyping)
-            TypingIndicatorRow(
-                storageKey: widget.thread.view.storageKey,
-                threadRoot: widget.thread.rootId),
+            InfoDockClear(
+              child: TypingIndicatorRow(
+                  storageKey: widget.thread.view.storageKey,
+                  threadRoot: widget.thread.rootId),
+            ),
         ],
       ),
     );

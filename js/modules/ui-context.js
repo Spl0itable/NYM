@@ -1206,12 +1206,13 @@ Object.assign(NYM.prototype, {
         if (!meta || (!meta.title && !meta.description)) return '';
 
         // Cached entries may predate the extractor's scheme check, so re-guard here.
-        const imageSrc = this.safeUrl(meta.image);
+        const noAvif = (u) => (u && typeof this._mediaIsAvif === 'function' && this._mediaIsAvif(u) ? '' : u);
+        const imageSrc = noAvif(this.safeUrl(meta.image));
         const imageHtml = imageSrc
             ? `<img src="${this.escapeHtml(this.getProxiedMediaUrl(imageSrc))}" class="link-preview-image" decoding="async" loading="lazy" data-error-action="errorHideElement">`
             : '';
 
-        const faviconSrc = this.safeUrl(meta.favicon);
+        const faviconSrc = noAvif(this.safeUrl(meta.favicon));
         const faviconHtml = faviconSrc
             ? `<img src="${this.escapeHtml(this.getProxiedMediaUrl(faviconSrc))}" class="link-preview-favicon" decoding="async" loading="lazy" data-error-action="errorHideElement">`
             : '';
@@ -1270,6 +1271,7 @@ Object.assign(NYM.prototype, {
             if (typeof link.closest === 'function' && link.closest('.spoiler, blockquote')) continue;
             // Skip media URLs (already embedded inline).
             if (/\.(jpg|jpeg|png|gif|webp|mp4|webm|ogg|mov)(\?.*)?$/i.test(href)) continue;
+            if (typeof this._mediaIsAvif === 'function' && this._mediaIsAvif(href)) continue;
             seen.add(href);
             hrefs.push(href);
         }
@@ -1346,7 +1348,7 @@ Object.assign(NYM.prototype, {
         document.addEventListener('click', (e) => {
             if (!e.target.closest) return;
             const mentionEl = e.target.closest('.nm-mention');
-            if (!mentionEl || !mentionEl.closest('.message-content')) return;
+            if (!mentionEl || !mentionEl.closest('.message-content, .me-message')) return;
             if (e.target.closest('a, button, .reaction-badge, .add-reaction-btn')) return;
             const hit = this._mentionLookup(mentionEl);
             if (hit && hit.ambiguous) {
@@ -1785,15 +1787,19 @@ Object.assign(NYM.prototype, {
                 if (quickCtxMenu) quickCtxMenu.classList.add('active');
             });
 
+            if (typeof this._rowHold === 'function') this._rowHold(msgEl, 'menu', () => popup.isConnected);
+
             const cleanupHighlight = () => {
                 document.querySelectorAll('.messages-container.has-long-press-highlight').forEach(el => el.classList.remove('has-long-press-highlight'));
                 msgEl.classList.remove('long-press-highlight');
+                document.querySelectorAll('.message.long-press-highlight').forEach(el => el.classList.remove('long-press-highlight'));
             };
 
-            const closeAll = () => {
+            const closeAll = (stay) => {
                 popup.remove();
                 if (quickCtxMenu) quickCtxMenu.remove();
                 cleanupHighlight();
+                if (typeof this._rowRelease === 'function') this._rowRelease('menu', stay === true);
             };
 
             if (quickCtxMenu) {
@@ -1826,8 +1832,6 @@ Object.assign(NYM.prototype, {
                 ev.stopPropagation();
                 const popupLeft = popup.style.left;
                 const popupTop = popup.style.top;
-                closeAll();
-                removeCloseListeners();
 
                 const tempButton = document.createElement('button');
                 tempButton.style.position = 'fixed';
@@ -1838,6 +1842,8 @@ Object.assign(NYM.prototype, {
                 document.body.appendChild(tempButton);
 
                 this.showEnhancedReactionPicker(messageId, tempButton);
+                closeAll();
+                removeCloseListeners();
                 setTimeout(() => tempButton.remove(), 100);
             };
             expandBtn.addEventListener('click', openFullPicker);
@@ -1869,26 +1875,40 @@ Object.assign(NYM.prototype, {
             // Ignore closes within 400ms of opening; they come from the opening long-press gesture.
             const openedAt = Date.now();
             const closePopup = (ev) => {
+                if (!popup.isConnected) { removeCloseListeners(); return; }
                 if (popup.contains(ev.target)) return;
                 if (quickCtxMenu && quickCtxMenu.contains(ev.target)) return;
                 if (Date.now() - openedAt < 400) return;
                 closeAll();
                 removeCloseListeners();
             };
-            const closeOnScroll = () => {
+            const closeOnWheel = (ev) => {
+                if (!popup.isConnected) { removeCloseListeners(); return; }
+                if (popup.contains(ev.target)) return;
+                if (quickCtxMenu && quickCtxMenu.contains(ev.target)) return;
                 if (Date.now() - openedAt < 400) return;
-                closeAll();
+                closeAll(true);
+                removeCloseListeners();
+            };
+            const closeOnKeyScroll = (ev) => {
+                if (!popup.isConnected) { removeCloseListeners(); return; }
+                const t = ev.target;
+                if (!['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(ev.key)) return;
+                if (t && t.nodeType === 1 && (popup.contains(t) || (quickCtxMenu && quickCtxMenu.contains(t)) || t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) return;
+                closeAll(true);
                 removeCloseListeners();
             };
             const removeCloseListeners = () => {
                 document.removeEventListener('mousedown', closePopup);
                 document.removeEventListener('touchstart', closePopup);
-                document.removeEventListener('scroll', closeOnScroll, { capture: true });
+                document.removeEventListener('wheel', closeOnWheel, { capture: true });
+                document.removeEventListener('keydown', closeOnKeyScroll, true);
             };
             // Close on the start of a new gesture, not the end of the opening one.
             document.addEventListener('mousedown', closePopup);
             document.addEventListener('touchstart', closePopup);
-            document.addEventListener('scroll', closeOnScroll, { passive: true, capture: true });
+            document.addEventListener('wheel', closeOnWheel, { passive: true, capture: true });
+            document.addEventListener('keydown', closeOnKeyScroll, true);
         };
 
         this.openMessageActions = (msgEl, e) => showQuickReactPopup(msgEl, e || {});

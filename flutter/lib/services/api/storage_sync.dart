@@ -268,6 +268,7 @@ class StorageSync {
       'remotePanic',
       'spamFilterEnabled',
       'spamFilterAggressive',
+      'firstMsgFilter',
       'spamFilterTs',
     ],
     'messaging': [
@@ -547,6 +548,8 @@ class StorageSync {
           kv.getBool(StorageKeys.spamFilterEnabled, defaultValue: true);
       flat['spamFilterAggressive'] =
           kv.getBool(StorageKeys.spamFilterAggressive, defaultValue: true);
+      flat['firstMsgFilter'] =
+          kv.getBool(StorageKeys.firstMsgFilter, defaultValue: true);
       flat['spamFilterTs'] = stamps['spamFilter'] ?? 0;
       flat['hidePreviewsTs'] = stamps['hidePreviews'] ?? 0;
       flat['colorfulMessagesTs'] = stamps['colorfulMessages'] ?? 0;
@@ -4021,7 +4024,7 @@ class StorageSync {
     });
   }
 
-  Future<List<Map<String, dynamic>>> channelPeek(String channel) async {
+  Future<List<Map<String, dynamic>>?> channelPeek(String channel) async {
     final name = channel.toLowerCase();
     if (name.isEmpty) return const [];
     StorageStream stream;
@@ -4031,7 +4034,11 @@ class StorageSync {
         'channel': name,
       });
     } catch (_) {
-      return const [];
+      return null;
+    }
+    if ((stream.headers['x-nymchat-archive'] ?? '').toLowerCase() ==
+        'partial') {
+      return null;
     }
     return [
       for (final item in stream.items)

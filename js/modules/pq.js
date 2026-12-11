@@ -1210,6 +1210,9 @@
             const kemPk = bitchat ? null : announced;
 
             const rec = this._pqEntry(recipientPubkey);
+            const seenOnNymchat = provenNym
+                || !!(this.nymUsers && this.nymUsers.has(recipientPubkey))
+                || !!(this.nymchatPubkeys && this.nymchatPubkeys.has(recipientPubkey));
             return {
                 pq: !!kemPk,
                 kemPk: kemPk || null,
@@ -1218,8 +1221,7 @@
                 // Root-seeded peer key, for the badge only; not used for routing.
                 rootSeeded: !!kemPk && this.pqPeerIsRootSeeded(recipientPubkey),
                 bitchat,
-                // Always: layered when the peer can open it, ordinary NIP-44 otherwise.
-                nym: true,
+                nym: !(bitchat && knownBitchat && !seenOnNymchat),
                 // Surfaced for tests and diagnostics; not used for routing.
                 provenNym
             };

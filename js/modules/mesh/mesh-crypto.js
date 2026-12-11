@@ -357,30 +357,69 @@
         }
     }
 
+    const HANDSHAKE_INITIATOR_TIMEOUT_MS = 10000;
+    const HANDSHAKE_RESPONDER_TIMEOUT_MS = 20000;
+    const HANDSHAKE_MAX_PER_MINUTE = 10;
+
     class NoiseSessionManager {
-        constructor(identity) { this.identity = identity; this.sessions = new Map(); }
+        constructor(identity) { this.identity = identity; this.sessions = new Map(); this.now = null; this.initiations = new Map(); this.incoming = new Map(); }
+        _now() { return this.now ? this.now() : Date.now(); }
         isEstablished(peerID) { const s = this.sessions.get(peerID); return !!s && s.isEstablished; }
-        isHandshaking(peerID) { const s = this.sessions.get(peerID); return !!s && s.state === 'handshaking'; }
+        isHandshaking(peerID) {
+            const s = this.sessions.get(peerID);
+            if (!s || s.state !== 'handshaking') return false;
+            const limit = s.isInitiator ? HANDSHAKE_INITIATOR_TIMEOUT_MS : HANDSHAKE_RESPONDER_TIMEOUT_MS;
+            if (this._now() - (s.startedAt || 0) > limit) { this.sessions.delete(peerID); return false; }
+            return true;
+        }
+        canInitiate(peerID) {
+            const now = this._now();
+            const recent = (this.initiations.get(peerID) || []).filter(t => now - t < 60000);
+            this.initiations.set(peerID, recent);
+            return recent.length < HANDSHAKE_MAX_PER_MINUTE;
+        }
+        incomingLimited(peerID) {
+            const now = this._now();
+            return (this.incoming.get(peerID) || []).filter(t => now - t < 60000).length >= HANDSHAKE_MAX_PER_MINUTE;
+        }
+        _noteIncoming(peerID) {
+            const now = this._now();
+            const recent = (this.incoming.get(peerID) || []).filter(t => now - t < 60000);
+            if (recent.length >= HANDSHAKE_MAX_PER_MINUTE) { this.incoming.set(peerID, recent); return false; }
+            recent.push(now);
+            this.incoming.delete(peerID);
+            this.incoming.set(peerID, recent);
+            while (this.incoming.size > 500) this.incoming.delete(this.incoming.keys().next().value);
+            return true;
+        }
         session(peerID) { return this.sessions.get(peerID); }
         remove(peerID) { this.sessions.delete(peerID); }
-        clear() { this.sessions.clear(); }
+        clear() { this.sessions.clear(); this.initiations.clear(); this.incoming.clear(); }
 
         async initiateHandshake(peerID) {
             const s = new NoiseSession(peerID, true, this.identity.staticPrivate, this.identity.staticPublic);
+            s.startedAt = this._now();
             this.sessions.set(peerID, s);
+            const recent = this.initiations.get(peerID) || [];
+            recent.push(s.startedAt);
+            this.initiations.set(peerID, recent);
             return s.startHandshake();
         }
 
         async handleHandshake(peerID, data) {
+            if (data.length === 32 && !this._noteIncoming(peerID)) return null;
             const existing = this.sessions.get(peerID);
             // Simultaneous open: settle by peerID so exactly one side stays the initiator.
             if (existing && existing.isInitiator && existing.state === 'handshaking' && data.length === 32) {
                 if (this.identity.peerID > peerID) return null;
                 this.sessions.delete(peerID);
+            } else if (existing && data.length === 32) {
+                this.sessions.delete(peerID);
             }
             let s = this.sessions.get(peerID);
             if (!s) {
                 s = new NoiseSession(peerID, false, this.identity.staticPrivate, this.identity.staticPublic);
+                s.startedAt = this._now();
                 this.sessions.set(peerID, s);
             }
             const response = await s.processHandshakeMessage(data);

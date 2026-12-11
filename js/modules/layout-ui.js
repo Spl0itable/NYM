@@ -1138,7 +1138,8 @@
     }
 
     function syncStatusTips() {
-        statusTip(document.querySelector('#sidebar .status-indicator'), document.getElementById('connectionStatus'), null, 'View network stats');
+        var net = document.querySelector('#sidebar .status-indicator');
+        statusTip(net, document.getElementById('connectionStatus'), null, (net && net.getAttribute('data-conn-hint')) || 'View network stats');
         statusTip(document.getElementById('meshStatusRow'), document.getElementById('meshStatusLabel'), document.getElementById('meshStatusLinks'), 'Bluetooth mesh');
     }
 
@@ -1236,10 +1237,22 @@
 
 
     var COLUMN_KEY = 'nym_column_width';
+    var columnText = null;
+
+    function textSizePx() {
+        var v = parseFloat(document.documentElement.style.getPropertyValue('--user-text-size'));
+        return isFinite(v) ? v : 15;
+    }
+
+    function savedColumnWidth() {
+        var saved = lsGet(COLUMN_KEY);
+        return saved ? Number(saved) : (LM() ? LM().COLUMN_DEFAULT : 360);
+    }
 
     function setColumnWidth(w, save) {
         if (!LM()) return 0;
-        var px = LM().clampColumnWidth(w);
+        columnText = textSizePx();
+        var px = LM().clampColumnWidth(w, columnText);
         document.documentElement.style.setProperty('--cv-col-w', px + 'px');
         if (save) lsSet(COLUMN_KEY, String(px));
         return px;
@@ -1262,8 +1275,12 @@
     }
 
     function bootColumnResize() {
-        var saved = lsGet(COLUMN_KEY);
-        setColumnWidth(saved ? Number(saved) : (LM() ? LM().COLUMN_DEFAULT : 360), false);
+        setColumnWidth(savedColumnWidth(), false);
+        if (typeof MutationObserver !== 'undefined') {
+            new MutationObserver(function () {
+                if (textSizePx() !== columnText) setColumnWidth(savedColumnWidth(), false);
+            }).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+        }
         var watchStrip = function () {
             var strip = document.getElementById('columnsStrip');
             if (!strip || strip._lyResize || typeof MutationObserver === 'undefined') return;

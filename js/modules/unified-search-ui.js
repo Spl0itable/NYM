@@ -450,7 +450,7 @@
             if (r.channels.total || r.join) {
                 let body = '';
                 for (const it of r.channels.items) {
-                    const label = it.kind === 'group' ? it.name : '#' + it.name;
+                    const label = it.kind === 'group' ? it.name : (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(it.key) ? window.NymMeshChannel.LABEL : '#' + it.name);
                     const sub = it.kind === 'group' ? this._us('group') : (it.joined ? this._us('joined') : this._us('notJoined'));
                     body += row('channel', { item: it, rid: 'channel-' + it.kind + '-' + it.key }, label + ', ' + sub,
                         `${this._usConvHtml(it.kind === 'group' ? 'group-' + it.key : (it.kind === 'geohash' ? '#' + it.key : it.key))}<span class="us-name">${this._usHighlight(label, S().highlight(label, q.nameTokens))}</span><span class="us-sub">${esc(sub)}</span>`);
@@ -622,40 +622,106 @@
             if (typeof this._updateNavButtons === 'function') this._updateNavButtons();
         },
 
+        _usJumpPlan(key, msg) {
+            const isPM = key.startsWith('pm-') || key.startsWith('group-');
+            const store = isPM ? this.pmMessages : this.messages;
+            const list = (store && store.get(key)) || [];
+            const rootKey = msg.threadRoot || '';
+            const threadsOn = typeof this.threadsEnabled === 'function' && this.threadsEnabled() && typeof this.openThreadView === 'function';
+            const root = rootKey ? list.find((x) => x && !x.threadRoot && this.threadKeyForMessage(x) === rootKey) : null;
+            const same = (x) => !!x && (x === msg || x.id === msg.id);
+            const pool = root && threadsOn ? this._threadRepliesFor(root) : (isPM ? this.getFilteredPMMessages(key) : this.getFilteredMessages(key));
+            return S().jumpPlan({ reply: !!rootKey, threadsOn, rootHere: !!root, shown: pool.some(same) });
+        },
+
+        _usHoldPlace(key) {
+            const col = this._cvActive && typeof this._cvColumnForKey === 'function' ? this._cvColumnForKey(key) : null;
+            if (col) col._atBottom = false;
+            for (const entry of this._usNavEntries(key)) { entry.landed = true; entry.scrolled = true; }
+            return col;
+        },
+
+        _usNavEntries(key) {
+            const thread = typeof this._tnFor === 'function' ? this._tnFor(key) : null;
+            const chat = typeof this._cnEntries === 'function' ? this._cnEntries().get(key) : null;
+            return [thread, chat].filter(Boolean);
+        },
+
+        _usShowRendered(key, id) {
+            if (this._usNavEntries(key).some((e) => e.landing)) return false;
+            if (typeof this._threadRevealReply === 'function') this._threadRevealReply(id);
+            const els = typeof this.findMessageElementsAnywhere === 'function' ? this.findMessageElementsAnywhere(id) : [];
+            const shown = els.filter((el) => el && el.isConnected && el.getClientRects().length > 0);
+            const col = this._usHoldPlace(key);
+            const home = col && (col.el || col.listEl);
+            const el = (home && shown.find((x) => home.contains(x))) || shown[0];
+            if (!el) return false;
+            this._readerJumpTo(el);
+            el.classList.add('message-scroll-flash');
+            setTimeout(() => el.classList.remove('message-scroll-flash'), 1600);
+            return true;
+        },
+
+        _usFlashWhenRendered(key, id, attempts = 12) {
+            requestAnimationFrame(() => {
+                if (this._usShowRendered(key, id)) return;
+                if (attempts > 1) { this._usFlashWhenRendered(key, id, attempts - 1); return; }
+                this.displaySystemMessage(this._us('gone'));
+            });
+        },
+
+        _usLand(key, msg, isPM, domId, tries = 12) {
+            const col = this._cvActive && typeof this._cvColumnForKey === 'function' ? this._cvColumnForKey(key) : null;
+            if (this._cvActive && !(col && col.listEl && col.listEl.querySelector('[data-message-id]')) && tries > 1) {
+                requestAnimationFrame(() => this._usLand(key, msg, isPM, domId, tries - 1));
+                return;
+            }
+            this._usRenderUpTo(key, msg, isPM);
+            this._usFlashWhenRendered(key, domId);
+        },
+
+        _usRenderUpTo(key, msg, isPM) {
+            const col = this._cvActive && typeof this._cvColumnForKey === 'function' ? this._cvColumnForKey(key) : null;
+            if (this._cvActive && !(col && col.listEl)) return;
+            this._usHoldPlace(key);
+            if (col) this._cvLoadCtx = { container: col.listEl, scroller: col.scrollerEl };
+            try {
+                if (!col && !isPM && typeof this._chWinJumpTo === 'function') this._chWinJumpTo(key, msg.id);
+                const shown = isPM ? this.getFilteredPMMessages(key) : this.getFilteredMessages(key);
+                const idx = shown.findIndex((x) => x === msg || x.id === msg.id);
+                const startMap = isPM ? this.pmRenderedStart : this.channelRenderedStart;
+                if (idx < 0 || !startMap) return;
+                let safety = 200;
+                while (safety-- > 0) {
+                    if ((startMap.get(key) || 0) <= idx) break;
+                    const advanced = isPM ? this.loadOlderPMMessages(key, msg.id) : this.loadOlderChannelMessages(key, msg.id);
+                    if (!advanced) break;
+                }
+            } finally {
+                if (col) this._cvLoadCtx = null;
+            }
+        },
+
         unifiedSearchJump(key, msg) {
             if (!key || !msg) return;
             const isPM = key.startsWith('pm-') || key.startsWith('group-');
             const domId = (msg.isPM && msg.nymMessageId) ? msg.nymMessageId : msg.id;
+            const plan = this._usJumpPlan(key, msg);
             if (window.innerWidth <= 1024 && typeof this.closeSidebar === 'function') this.closeSidebar();
-            if (this._usCurrentKey() !== key) this._usSwitchTo(key);
-            const store = isPM ? this.pmMessages : this.messages;
-            const list = (store && store.get(key)) || [];
-            const rootKey = msg.threadRoot;
-            const rootHere = !!rootKey && list.some((x) => x && !x.threadRoot && this.threadKeyForMessage(x) === rootKey);
-            if (rootHere && typeof this.threadsEnabled === 'function' && this.threadsEnabled() && typeof this.openThreadView === 'function') {
+            if (this._cvActive || this._usCurrentKey() !== key) this._usSwitchTo(key);
+            if (plan.open === 'thread') {
                 requestAnimationFrame(() => {
-                    this.openThreadView(rootKey, this._usThreadCtx(key));
-                    this._scrollWhenRendered(domId);
+                    this.openThreadView(msg.threadRoot, this._usThreadCtx(key));
+                    this._usFlashWhenRendered(key, domId);
                 });
                 return;
             }
             if (this.activeThread && typeof this.closeThreadView === 'function') this._usLeaveThread();
-            requestAnimationFrame(() => {
-                if (!isPM && typeof this._chWinJumpTo === 'function') this._chWinJumpTo(key, msg.id);
-                const shown = isPM ? this.getFilteredPMMessages(key) : this.getFilteredMessages(key);
-                const idx = shown.findIndex((x) => x === msg || x.id === msg.id);
-                const startMap = isPM ? this.pmRenderedStart : this.channelRenderedStart;
-                if (idx >= 0 && startMap) {
-                    let safety = 200;
-                    while (safety-- > 0) {
-                        const start = startMap.get(key) || 0;
-                        if (start <= idx) break;
-                        const advanced = isPM ? this.loadOlderPMMessages(key, msg.id) : this.loadOlderChannelMessages(key, msg.id);
-                        if (!advanced) break;
-                    }
-                }
-                this._scrollWhenRendered(domId);
-            });
+            if (!plan.highlight) {
+                this.displaySystemMessage(this._us('gone'));
+                return;
+            }
+            requestAnimationFrame(() => this._usLand(key, msg, isPM, domId));
         },
 
         cmdSearch(args) {

@@ -555,8 +555,7 @@ class PqPmPlan {
     return PqPmPlan(
       kemPublicKey: usableKem,
       bitchat: bitchat,
-      // Always send the Nymchat wrap; a Bitchat client just ignores it.
-      nym: true,
+      nym: !(bitchat && bitchatIsCurrent && !proven && !knownNym),
       provenNym: proven,
       layered: usableKem != null,
     );

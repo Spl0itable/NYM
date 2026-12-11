@@ -38,9 +38,10 @@ class LiveSubRetry {
 
   static bool retries(String reason) =>
       reason.trim().isNotEmpty &&
-      !isUnsupportedKindRejection(reason) &&
-      !isRelayWideRejection(reason) &&
-      !_skip.hasMatch(reason);
+      (isRateLimitReason(reason) ||
+          (!isUnsupportedKindRejection(reason) &&
+              !isRelayWideRejection(reason) &&
+              !_skip.hasMatch(reason)));
 
   static Duration delayFor(String reason, int attempt) {
     final base = _slow.hasMatch(reason) ? slowBaseMs : baseMs;

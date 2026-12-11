@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../features/messages/avif.dart';
+
 class WallpaperCache {
   WallpaperCache._();
 
@@ -44,6 +46,10 @@ class WallpaperCache {
     try {
       final file = File('$dir/${_fileNameFor(url)}');
       if (file.existsSync() && file.lengthSync() > 0) {
+        if (_isAvifFileSync(file)) {
+          file.deleteSync();
+          return null;
+        }
         _resolved[url] = file;
         return file;
       }
@@ -51,9 +57,19 @@ class WallpaperCache {
     return null;
   }
 
+  static bool _isAvifFileSync(File file) {
+    final raf = file.openSync();
+    try {
+      return isAvifBytes(raf.readSync(64));
+    } finally {
+      raf.closeSync();
+    }
+  }
+
   /// Called at upload time so the picking device never fetches the image back.
   static Future<File?> store(String url, Uint8List bytes) async {
     if (url.isEmpty || bytes.isEmpty) return null;
+    if (isAvifUrl(url) || isAvifData(bytes)) return null;
     try {
       final file = File('${(await _dir()).path}/${_fileNameFor(url)}');
       await file.writeAsBytes(bytes, flush: true);
@@ -71,7 +87,7 @@ class WallpaperCache {
     String url, {
     Future<Uint8List?> Function(String url)? fetch,
   }) {
-    if (url.isEmpty) return Future.value(null);
+    if (url.isEmpty || isAvifUrl(url)) return Future.value(null);
     final hit = _resolved[url];
     if (hit != null) return Future.value(hit);
     return _inflight.putIfAbsent(url, () => _resolveUncached(url, fetch));
@@ -84,12 +100,17 @@ class WallpaperCache {
     try {
       final file = File('${(await _dir()).path}/${_fileNameFor(url)}');
       if (await file.exists() && await file.length() > 0) {
+        if (await _isAvifFile(file)) {
+          await file.delete();
+          _inflight.remove(url);
+          return null;
+        }
         _resolved[url] = file;
         return file;
       }
       if (fetch == null) return null;
       final bytes = await fetch(url);
-      if (bytes == null || bytes.isEmpty) {
+      if (bytes == null || bytes.isEmpty || isAvifData(bytes)) {
         // Let a later attempt retry rather than caching the failure.
         _inflight.remove(url);
         return null;
@@ -100,6 +121,15 @@ class WallpaperCache {
     } catch (_) {
       _inflight.remove(url);
       return null;
+    }
+  }
+
+  static Future<bool> _isAvifFile(File file) async {
+    final raf = await file.open();
+    try {
+      return isAvifBytes(await raf.read(64));
+    } finally {
+      await raf.close();
     }
   }
 

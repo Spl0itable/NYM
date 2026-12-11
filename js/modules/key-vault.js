@@ -20,6 +20,8 @@ Object.assign(NYM.prototype, {
   // Prefixes of extra secrets encrypted alongside the identity keys (per-pubkey group ephemeral keys).
   _VAULT_EXTRA_PREFIXES: ['nym_ephemeral_keys_', 'nym_sidebar_folders:', 'nym_search_history:', 'nym_group_invites_'],
 
+  _VAULT_SEALED_ONLY: ['nym_mesh_group_pw'],
+
   _vaultExtraKeyNames() {
     const names = [];
     try {
@@ -277,6 +279,7 @@ Object.assign(NYM.prototype, {
     }
     await this._vaultProtectExtras();
     await this._vaultProtectPmCache();
+    try { if (typeof this._meshPwKeepSession === 'function') this._meshPwKeepSession(); } catch (e) {}
     try {
       localStorage.setItem('nym_vault_salt', this._vb64(salt));
       localStorage.setItem('nym_vault_method', this._vaultIsWebAuthn(method) ? method : 'password');
@@ -311,6 +314,7 @@ Object.assign(NYM.prototype, {
     }
     await this._vaultUnprotectExtras();
     await this._vaultUnprotectPmCache();
+    for (const name of this._VAULT_SEALED_ONLY) { try { localStorage.removeItem(name); } catch (e) {} }
     try {
       localStorage.removeItem('nym_vault_enabled');
       localStorage.removeItem('nym_vault_salt');
@@ -380,6 +384,7 @@ Object.assign(NYM.prototype, {
       // Nothing encrypted to verify against: the freshly-enabled empty-identity case.
     }
     this._vaultMem = mem;
+    try { if (typeof this._meshRestoreGroupKeys === 'function') this._meshRestoreGroupKeys().catch(() => {}); } catch (e) {}
     return true;
   },
 
@@ -397,7 +402,7 @@ Object.assign(NYM.prototype, {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const key = await this._deriveKeyFromPassword(String(next), salt);
     const writes = new Map();
-    for (const name of [...this._VAULT_KEYS, ...this._vaultExtraKeyNames()]) {
+    for (const name of [...this._VAULT_KEYS, ...this._vaultExtraKeyNames(), ...this._VAULT_SEALED_ONLY]) {
       const blob = localStorage.getItem(name);
       if (!blob || !String(blob).startsWith('enc:v1:')) continue;
       writes.set(name, await this._vaultEncWith(key, await this._vaultDecWith(oldKey, blob)));
@@ -436,6 +441,7 @@ Object.assign(NYM.prototype, {
     try { if (typeof this.pqRootWipe === 'function') this.pqRootWipe(); } catch (e) {}
     // Extras and PM cache records under the discarded key are unrecoverable, so drop them.
     this._vaultDiscardExtras();
+    for (const name of this._VAULT_SEALED_ONLY) { try { localStorage.removeItem(name); } catch (e) {} }
     try { if (typeof this.clearPMCache === 'function') this.clearPMCache(); } catch (e) {}
     try {
       localStorage.removeItem('nym_vault_enabled');

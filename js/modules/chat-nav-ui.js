@@ -11,7 +11,6 @@
         arrowUp: '<svg class="cn-ico" width="8.26" height="10" viewBox="3.25 2.25 9.5 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="13" x2="8" y2="3"/><polyline points="4 7 8 3 12 7"/></svg>',
         arrowDown: '<svg class="cn-ico" width="8.26" height="10" viewBox="3.25 2.25 9.5 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="3" x2="8" y2="13"/><polyline points="4 9 8 13 12 9"/></svg>',
         at: '<svg class="cn-ico cn-at" width="10" height="10" viewBox="0.625 0.625 22.75 22.75" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>',
-        anon: ico('<circle cx="8" cy="6" r="3"/><path d="M2.5 14c.8-2.6 2.9-4 5.5-4s4.7 1.4 5.5 4"/><line x1="2.5" y1="2.5" x2="13.5" y2="13.5"/>'),
     };
     const MENTION_SAVE_MS = 400;
     const HTTP_ADD_BYTES = 200000;
@@ -1001,7 +1000,7 @@
                 }
                 e.scrolled = true;
                 e.pin = null;
-                el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                this._readerJumpTo(el);
                 el.classList.remove('cn-flash');
                 void el.offsetWidth;
                 el.classList.add('cn-flash');
@@ -1039,7 +1038,7 @@
                 }
                 const entry = this._cnEntries().get(k);
                 if (entry) entry.scrolled = true;
-                el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                this._readerJumpTo(el);
                 el.classList.remove('cn-flash');
                 void el.offsetWidth;
                 el.classList.add('cn-flash');
@@ -2330,9 +2329,6 @@
         _slSendMenu(x, y) {
             if (typeof this.openComposerSendMenu === 'function') { this.openComposerSendMenu(); return; }
             const items = this.pendingEdit ? [] : [{ label: this._cn(N().STRINGS.sendLater), svg: ICONS.clock, action: () => this.openSendLater() }];
-            if (typeof this._composerCanSendAnon === 'function' && this._composerCanSendAnon()) {
-                items.push({ label: this._cn('Send anonymously'), svg: ICONS.anon, action: () => this.sendMessagePseudonymous() });
-            }
             if (items.length && typeof this._showSidebarActionMenu === 'function') this._showSidebarActionMenu(items, x, y);
         },
 

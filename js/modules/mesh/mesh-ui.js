@@ -2,16 +2,171 @@
 
 // `NYM` is read as the lexical global from app.js (loaded first), never `window.NYM`, which is always undefined.
 (function () {
-    const MESH_CHANNEL = 'mesh';
+    const MESH_CHANNEL = '~mesh';
+    const LEGACY_MESH = 'mesh';
+    const MESH_SPLIT_FLAG = 'nym_meshsplit_v1';
+    const MESH_SPLIT_MSGS_FLAG = 'nym_meshsplit_msgs_v1';
+    const BT_GLYPH = '<polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"></polyline>';
+
+    function isBluetoothMeshChannel(key) {
+        if (typeof key !== 'string' || !key) return false;
+        return (key.charAt(0) === '#' ? key.slice(1) : key) === MESH_CHANNEL;
+    }
+
+    function isLegacyBluetoothMessage(m) {
+        if (!m) return false;
+        if (m.isMesh) return true;
+        const id = typeof m.id === 'string' ? m.id : '';
+        if (id.indexOf('mesh-') === 0 || id.indexOf('_optim_mesh') === 0) return true;
+        return typeof m.pubkey === 'string' && m.pubkey.indexOf('mesh:') === 0;
+    }
+
+    const G = (typeof window !== 'undefined' ? window : globalThis);
+    G.NymMeshChannel = Object.freeze({
+        KEY: MESH_CHANNEL,
+        LEGACY: LEGACY_MESH,
+        LABEL: '#' + LEGACY_MESH,
+        isBluetoothMeshChannel,
+        isLegacyBluetoothMessage,
+        glyphSvg(size) {
+            const px = size || 16;
+            return `<svg class="channel-glyph mesh-bt-glyph" viewBox="0 0 24 24" width="${px}" height="${px}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${BT_GLYPH}</svg>`;
+        },
+    });
     const MESH_GOSSIP_KEY = 'nym_mesh_gossip_archive';
     // A private half lost on reload is mail nobody can open, so it outlives the session.
     const MESH_PREKEYS_KEY = 'nym_mesh_prekeys_v1';
     // The peer's announce may be minutes old; silence is an answer, not a hang.
     const MESH_PING_TIMEOUT_MS = 10 * 1000;
+    const MESH_FAILOVER_MS = 4000;
+    const MESH_REACH_VERIFIED_MS = 60 * 1000;
+    const MESH_REACH_UNVERIFIED_MS = 45 * 1000;
+    const MESH_PM_MAX_BYTES = 255;
+    const MESH_GROUPS_KEY = 'nym_mesh_groups';
+    const MESH_GROUP_KINDS_KEY = 'nym_mesh_group_kinds';
+    const MESH_GROUP_PW_KEY = 'nym_mesh_group_pw';
+    const MESH_ENABLED_KEY = 'nym_mesh_enabled';
+    const MESH_PREFER_KEY = 'nym_mesh_prefer';
+    const MESH_NOT_RUNNING = "The Bluetooth mesh isn't running.";
+    const MESH_CHANNEL_RECENT_MS = 10 * 60 * 1000;
+    const MESH_REACH_TICK_MS = 15 * 1000;
+    const MESH_BT_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>';
     const BITCHAT_ACCOUNTS_KEY = 'nym_bitchat_account_peers';
     const hexOf = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0')).join('');
 
     Object.assign(NYM.prototype, {
+
+        isBluetoothMeshChannel(key) {
+            return isBluetoothMeshChannel(key);
+        },
+
+        _meshSplitMoveKey(map, from, to) {
+            if (!map || typeof map.has !== 'function' || !map.has(from)) return false;
+            if (!map.has(to)) map.set(to, map.get(from));
+            map.delete(from);
+            return true;
+        },
+
+        _meshSplitMigrateState() {
+            let done = null;
+            try { done = localStorage.getItem(MESH_SPLIT_FLAG); } catch (_) { }
+            if (done) return;
+            const joined = !!(this.userJoinedChannels && this.userJoinedChannels.has(LEGACY_MESH));
+            try {
+                const raw = localStorage.getItem('nym_mesh_outbox');
+                const list = raw ? JSON.parse(raw) : null;
+                if (Array.isArray(list) && list.some((e) => e && e.target === LEGACY_MESH)) {
+                    localStorage.setItem('nym_mesh_outbox', JSON.stringify(list.filter((e) => !(e && e.target === LEGACY_MESH))));
+                    this._meshOutbox = null;
+                }
+            } catch (_) { }
+            if (!joined) {
+                if (this.pinnedChannels && this.pinnedChannels.has(LEGACY_MESH)) {
+                    this.pinnedChannels.delete(LEGACY_MESH);
+                    this.pinnedChannels.add(MESH_CHANNEL);
+                    try { localStorage.setItem('nym_pinned_channels', JSON.stringify(Array.from(this.pinnedChannels))); } catch (_) { }
+                }
+                let moved = false;
+                for (const map of [this.unreadCounts, this.channelLastRead, this.channelLastActivity]) {
+                    if (this._meshSplitMoveKey(map, '#' + LEGACY_MESH, '#' + MESH_CHANNEL)) moved = true;
+                    if (this._meshSplitMoveKey(map, LEGACY_MESH, MESH_CHANNEL)) moved = true;
+                }
+                if (moved && typeof this._persistUnreadCounts === 'function') this._persistUnreadCounts(true);
+                try {
+                    if (localStorage.getItem('nym_last_view') === '#' + LEGACY_MESH) localStorage.setItem('nym_last_view', '#' + MESH_CHANNEL);
+                } catch (_) { }
+                try {
+                    const saved = JSON.parse(localStorage.getItem('nym_auto_ephemeral_channel') || 'null');
+                    if (saved && (saved.geohash || saved.channel) === LEGACY_MESH) {
+                        localStorage.setItem('nym_auto_ephemeral_channel', JSON.stringify({ channel: MESH_CHANNEL, geohash: MESH_CHANNEL }));
+                    }
+                } catch (_) { }
+                try {
+                    const cols = JSON.parse(localStorage.getItem('nym_columns_layout') || 'null');
+                    if (Array.isArray(cols) && cols.some((c) => c && c.type === 'channel' && (c.geohash || c.channel) === LEGACY_MESH)) {
+                        const next = cols.map((c) => (c && c.type === 'channel' && (c.geohash || c.channel) === LEGACY_MESH) ? Object.assign({}, c, { channel: MESH_CHANNEL, geohash: MESH_CHANNEL }) : c);
+                        localStorage.setItem('nym_columns_layout', JSON.stringify(next));
+                        if (Array.isArray(this.columnsLayout)) this.columnsLayout = next;
+                    }
+                } catch (_) { }
+            }
+            try { localStorage.setItem(MESH_SPLIT_FLAG, '1'); } catch (_) { }
+        },
+
+        _meshSplitMigrateMessages() {
+            let done = null;
+            try { done = localStorage.getItem(MESH_SPLIT_MSGS_FLAG); } catch (_) { }
+            if (done || this._meshSplitMsgsPending || !this.messages) return null;
+            const joined = !!(this.userJoinedChannels && this.userJoinedChannels.has(LEGACY_MESH));
+            const oldKey = '#' + LEGACY_MESH;
+            const newKey = '#' + MESH_CHANNEL;
+            const legacy = this.messages.get(oldKey);
+            const writes = [];
+            if (Array.isArray(legacy) && legacy.length) {
+                const radio = [];
+                const relay = [];
+                for (const m of legacy) (isLegacyBluetoothMessage(m) ? radio : relay).push(m);
+                if (radio.length) {
+                    const into = (this.messages.get(newKey) || []).slice();
+                    const seen = new Set(into.map((m) => m && m.id));
+                    for (const m of radio) {
+                        if (seen.has(m.id)) continue;
+                        m.channel = MESH_CHANNEL;
+                        m.geohash = MESH_CHANNEL;
+                        m.isMesh = true;
+                        into.push(m);
+                    }
+                    if (typeof this._compareMessages === 'function') into.sort((a, b) => this._compareMessages(a, b));
+                    this.messages.set(newKey, into);
+                    if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(newKey);
+                    writes.push(this._meshSplitWriteBucket(newKey));
+                }
+                if (joined) {
+                    if (radio.length) this.messages.set(oldKey, relay);
+                } else {
+                    this.messages.delete(oldKey);
+                }
+                if (radio.length || !joined) {
+                    if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(oldKey);
+                    writes.push(this._meshSplitWriteBucket(oldKey));
+                }
+                if (this.channelDOMCache && typeof this.channelDOMCache.delete === 'function') {
+                    this.channelDOMCache.delete(oldKey);
+                    this.channelDOMCache.delete(newKey);
+                }
+            }
+            const mark = () => { try { localStorage.setItem(MESH_SPLIT_MSGS_FLAG, '1'); } catch (_) { } };
+            if (!writes.length) { mark(); return null; }
+            this._meshSplitMsgsPending = true;
+            return Promise.all(writes).then(mark, () => { }).finally(() => { this._meshSplitMsgsPending = false; });
+        },
+
+        _meshSplitWriteBucket(key) {
+            if (typeof this._cachePut !== 'function' || typeof this._cacheDelete !== 'function') return Promise.resolve();
+            const list = this.messages.get(key);
+            if (!Array.isArray(list) || !list.length) return Promise.resolve(this._cacheDelete('channels', key));
+            return Promise.resolve(this._cachePut('channels', { key, messages: list.map((m) => this._serialiseMessage(m)) }));
+        },
 
         meshSupported() {
             return !!(window.NymMeshTransport && window.NymMeshTransport.isSupported());
@@ -31,6 +186,437 @@
             row.classList.remove('nm-hidden');
             this._meshLog = [];
             this._renderMeshStatusRow();
+            if (this._meshRestoreAsked) this.meshRestoreOnLoad().catch(() => { });
+        },
+
+        meshRememberSwitch(on) {
+            try { localStorage.setItem(MESH_ENABLED_KEY, on ? '1' : '0'); } catch (_) { }
+        },
+
+        async meshRestoreOnLoad() {
+            this._meshRestoreAsked = true;
+            if (!this._meshAvailable) return false;
+            let on = false;
+            try { on = localStorage.getItem(MESH_ENABLED_KEY) === '1'; } catch (_) { }
+            if (!on) return false;
+            const bt = typeof navigator !== 'undefined' ? navigator.bluetooth : null;
+            if (!bt || typeof bt.getDevices !== 'function') return false;
+            if (this._mesh && this._mesh.running) return true;
+            await this.startMesh();
+            return true;
+        },
+
+        meshPreferOn() {
+            try { return localStorage.getItem(MESH_PREFER_KEY) !== '0'; } catch (_) { return true; }
+        },
+
+        setMeshPrefer(on) {
+            try { localStorage.setItem(MESH_PREFER_KEY, on ? '1' : '0'); } catch (_) { }
+        },
+
+        meshPmFits(content) {
+            return new TextEncoder().encode(String(content || '')).length <= MESH_PM_MAX_BYTES;
+        },
+
+        _meshGroupSet() {
+            if (this._meshGroups) return this._meshGroups;
+            const set = new Set();
+            try {
+                const raw = JSON.parse(localStorage.getItem(MESH_GROUPS_KEY) || '[]');
+                if (Array.isArray(raw)) {
+                    for (const g of raw) if (typeof g === 'string' && g) set.add(g);
+                }
+            } catch (_) { }
+            this._meshGroups = set;
+            return set;
+        },
+
+        _meshGroupsSave() {
+            try { localStorage.setItem(MESH_GROUPS_KEY, JSON.stringify([...this._meshGroupSet()].sort())); } catch (_) { }
+            try { localStorage.setItem(MESH_GROUP_KINDS_KEY, JSON.stringify(this._meshGroupKinds())); } catch (_) { }
+        },
+
+        _meshGroupKinds() {
+            if (this._meshKinds) return this._meshKinds;
+            const kinds = Object.create(null);
+            let raw = null;
+            try { raw = localStorage.getItem(MESH_GROUP_KINDS_KEY); } catch (_) { raw = null; }
+            if (raw == null) {
+                for (const g of this._meshGroupSet()) kinds[g] = '?';
+            } else {
+                try {
+                    const p = JSON.parse(raw);
+                    if (p && typeof p === 'object' && !Array.isArray(p)) {
+                        for (const k of Object.keys(p)) if (k && (p[k] === 'pw' || p[k] === '?')) kinds[k] = p[k];
+                    }
+                } catch (_) { }
+            }
+            this._meshKinds = kinds;
+            if (raw == null) this._meshGroupsSave();
+            return kinds;
+        },
+
+        _meshVaultOn() {
+            return typeof this.vaultEnabled === 'function' && this.vaultEnabled() && !!this._vaultKey
+                && typeof this._vaultEncrypt === 'function' && typeof this._vaultDecrypt === 'function';
+        },
+
+        async _meshPwRead() {
+            let raw = null;
+            try { raw = localStorage.getItem(MESH_GROUP_PW_KEY); } catch (_) { return null; }
+            if (!raw) return {};
+            if (!String(raw).startsWith('enc:v1:')) {
+                try { localStorage.removeItem(MESH_GROUP_PW_KEY); } catch (_) { }
+                return {};
+            }
+            if (!this._meshVaultOn()) return null;
+            try {
+                const p = JSON.parse(await this._vaultDecrypt(raw));
+                return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
+            } catch (_) { return null; }
+        },
+
+        _meshPwQueue(job) {
+            const next = (this._meshPwChain || Promise.resolve()).then(job, job).catch(() => { });
+            this._meshPwChain = next;
+            return next;
+        },
+
+        _meshPwStore(name, password) {
+            return this._meshPwQueue(async () => {
+                if (!this._meshVaultOn()) return;
+                const map = await this._meshPwRead();
+                if (!map) return;
+                map[name] = password;
+                const blob = await this._vaultEncrypt(JSON.stringify(map));
+                if (this._meshVaultOn() && this._meshGroupSet().has(name)) localStorage.setItem(MESH_GROUP_PW_KEY, blob);
+            });
+        },
+
+        _meshPwDrop(name) {
+            return this._meshPwQueue(async () => {
+                const map = await this._meshPwRead();
+                if (!map || !this._meshVaultOn()) {
+                    if (map === null || Object.prototype.hasOwnProperty.call(map, name)) localStorage.removeItem(MESH_GROUP_PW_KEY);
+                    return;
+                }
+                if (!Object.prototype.hasOwnProperty.call(map, name)) return;
+                delete map[name];
+                if (!Object.keys(map).length) {
+                    localStorage.removeItem(MESH_GROUP_PW_KEY);
+                    return;
+                }
+                localStorage.setItem(MESH_GROUP_PW_KEY, await this._vaultEncrypt(JSON.stringify(map)));
+            });
+        },
+
+        _meshPwKeepSession() {
+            if (!this._meshPwMem || !this._meshVaultOn()) return;
+            for (const [g, pw] of this._meshPwMem) {
+                if (this._meshGroupSet().has(g)) this._meshPwStore(g, pw);
+            }
+        },
+
+        async _meshRestoreGroupKeys() {
+            const mesh = this._mesh;
+            if (!mesh || typeof mesh.setChannelPassword !== 'function' || typeof mesh.hasChannelKey !== 'function') return;
+            const kinds = this._meshGroupKinds();
+            const groups = this._meshGroupSet();
+            const want = Object.keys(kinds).filter((g) => kinds[g] === 'pw' && groups.has(g) && !mesh.hasChannelKey('#' + g));
+            if (!want.length) return;
+            const mem = this._meshPwMem || new Map();
+            const map = want.some((g) => !mem.has(g)) ? await this._meshPwRead() : null;
+            for (const g of want) {
+                let pw = mem.get(g) || '';
+                if (!pw && map && Object.prototype.hasOwnProperty.call(map, g) && typeof map[g] === 'string') pw = map[g];
+                if (!pw || !this._meshGroupSet().has(g)) continue;
+                try { await mesh.setChannelPassword('#' + g, pw); } catch (_) { }
+            }
+        },
+
+        meshGroupLocked(channel) {
+            if (!channel || isBluetoothMeshChannel(channel) || !this._meshGroupSet().has(channel)) return false;
+            if (!this._meshGroupKinds()[channel]) return false;
+            const mesh = this._mesh;
+            return !(mesh && typeof mesh.hasChannelKey === 'function' && mesh.hasChannelKey('#' + channel));
+        },
+
+        async meshPromptGroupPassword(channel) {
+            try { await this._meshRestoreGroupKeys(); } catch (_) { }
+            if (!this.meshGroupLocked(channel)) return false;
+            this.openMeshJoin(channel);
+            return true;
+        },
+
+        meshReachableNow(pubkey) {
+            const mesh = this._mesh;
+            if (!mesh || !mesh.running || !pubkey) return false;
+            const list = Array.isArray(mesh.peerList) ? mesh.peerList : [];
+            const peer = list.find((p) => p && p.nostrPubkey === pubkey);
+            if (!peer) return false;
+            if (peer.isDirectLink) return true;
+            if (!(mesh.linkCount > 0)) return false;
+            const age = Date.now() - (peer.lastSeen || 0);
+            return age <= (peer.isVerified ? MESH_REACH_VERIFIED_MS : MESH_REACH_UNVERIFIED_MS);
+        },
+
+        meshForgetGroup(name) {
+            const groups = this._meshGroupSet();
+            if (!name || isBluetoothMeshChannel(name) || !groups.has(name)) return false;
+            groups.delete(name);
+            const kinds = this._meshGroupKinds();
+            if (kinds[name]) {
+                if (!this._meshForgotPw) this._meshForgotPw = new Set();
+                this._meshForgotPw.add(name);
+                delete kinds[name];
+            }
+            if (this._meshPwMem) this._meshPwMem.delete(name);
+            this._meshGroupsSave();
+            this._meshPwDrop(name);
+            const mesh = this._mesh;
+            if (mesh && typeof mesh.leaveChannel === 'function') {
+                try { mesh.leaveChannel('#' + name); } catch (_) { }
+            }
+            if (this._meshChannelAt instanceof Map) this._meshChannelAt.delete(name);
+            return true;
+        },
+
+        meshRememberGroup(name) {
+            if (!name || isBluetoothMeshChannel(name)) return;
+            const groups = this._meshGroupSet();
+            if (groups.has(name)) return;
+            groups.add(name);
+            if (this._meshForgotPw && this._meshForgotPw.delete(name)) this._meshGroupKinds()[name] = 'pw';
+            this._meshGroupsSave();
+        },
+
+        meshChannelRecent(channel) {
+            if (!channel) return false;
+            if (isBluetoothMeshChannel(channel)) return true;
+            const at = this._meshChannelAt instanceof Map ? this._meshChannelAt.get(channel) : 0;
+            return !!at && Date.now() - at < MESH_CHANNEL_RECENT_MS;
+        },
+
+        _meshNoteChannelTraffic(channel) {
+            if (!channel || isBluetoothMeshChannel(channel)) return;
+            if (!(this._meshChannelAt instanceof Map)) this._meshChannelAt = new Map();
+            const fresh = !this.meshChannelRecent(channel);
+            this._meshChannelAt.set(channel, Date.now());
+            if (fresh) this._meshRefreshGlyphs();
+        },
+
+        meshWantsChannelCopy(channel, claim) {
+            const mesh = this._mesh;
+            if (!channel || isBluetoothMeshChannel(channel) || !mesh || !mesh.running || !this.connected) return false;
+            if (mesh.ghostEnabled) return false;
+            if (claim && claim.pubkey && claim.pubkey !== this.pubkey) return false;
+            if (this._meshGroupSet().has(channel)) return false;
+            return this.meshChannelRecent(channel);
+        },
+
+        async meshChannelPublishOpts(channel, content, opts) {
+            if (!this.meshWantsChannelCopy(channel, opts && opts.claim)) return opts;
+            let id = null;
+            try { id = await this._mesh.sendPublicMessage(content, channel); } catch (_) { id = null; }
+            if (!id) return opts;
+            const base = opts || {};
+            const extra = Array.isArray(base.extraTags) ? base.extraTags : [];
+            return { ...base, extraTags: [...extra, ['nymmesh', id]] };
+        },
+
+        meshReachOf(pubkey) {
+            if (!this.meshReachableNow(pubkey)) return '';
+            const list = this._mesh && Array.isArray(this._mesh.peerList) ? this._mesh.peerList : [];
+            const p = list.find((x) => x && x.nostrPubkey === pubkey);
+            return p && p.isDirectLink ? 'direct' : 'relayed';
+        },
+
+        _meshGlyphSpan(message, layoutClass) {
+            if (!message || !message.isMesh) return '';
+            return `<span class="mesh-glyph ${layoutClass}" aria-hidden="true">${MESH_BT_SVG}</span>`;
+        },
+
+        _meshSetReachGlyph(host, pubkey, reach) {
+            if (!host) return;
+            const kids = Array.from(host.children || []);
+            let el = kids.find((c) => c && typeof c.className === 'string' && c.className.split(' ').includes('mesh-reach'));
+            const state = reach === undefined ? this.meshReachOf(pubkey) : reach;
+            if (!state) {
+                if (el) el.remove();
+                return;
+            }
+            if (!el) {
+                el = document.createElement('span');
+                el.className = 'mesh-reach';
+                el.setAttribute('aria-hidden', 'true');
+                el.innerHTML = MESH_BT_SVG;
+                if (typeof host.insertBefore === 'function') host.insertBefore(el, host.firstChild || null);
+            }
+            if (el.dataset.reach !== state) el.dataset.reach = state;
+        },
+
+        _meshRefreshGlyphs() {
+            if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+            try {
+                for (const item of document.querySelectorAll('.pm-item[data-pubkey]')) {
+                    this._meshSetReachGlyph(item.querySelector('.channel-badges'), item.dataset.pubkey);
+                }
+                this._meshRefreshHeaderGlyph();
+                for (const item of document.querySelectorAll('.channel-item[data-channel]')) {
+                    const key = item.dataset.geohash || item.dataset.channel;
+                    this._meshSetReachGlyph(item.querySelector('.channel-badges'), '', this.meshChannelRecent(key) ? 'direct' : '');
+                }
+            } catch (_) { }
+        },
+
+        _meshRefreshHeaderGlyph() {
+            if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+            const header = document.querySelector('#currentChannel .pm-header-row');
+            if (!header) return;
+            const pk = this.inPMMode && !this.currentGroup ? this.currentPM : '';
+            this._meshSetReachGlyph(header, pk, pk ? undefined : '');
+        },
+
+        _meshStartGlyphTick() {
+            if (this._meshGlyphTimer) return;
+            this._meshGlyphTimer = setInterval(() => this._meshRefreshGlyphs(), MESH_REACH_TICK_MS);
+        },
+
+        _meshStopGlyphTick() {
+            if (this._meshGlyphTimer) clearInterval(this._meshGlyphTimer);
+            this._meshGlyphTimer = null;
+            if (this._meshChannelAt instanceof Map) this._meshChannelAt.clear();
+            this._meshRefreshGlyphs();
+        },
+
+        meshRouteFor(target) {
+            const mesh = this._mesh;
+            const running = !!(mesh && mesh.running);
+            if (target && typeof target === 'object') {
+                const pubkey = String(target.pubkey || '');
+                if (/^mesh:/.test(pubkey)) return 'meshOnly';
+                if (!running || typeof this.meshPmPeerId !== 'function' || !this.meshPmPeerId(pubkey)) return 'nostr';
+                if (!this.connected) return 'meshOnly';
+                if (mesh.ghostEnabled) return 'nostr';
+                if (this.meshPreferOn() && this.meshReachableNow(pubkey)) return 'meshFirst';
+                return 'nostr';
+            }
+            const channel = String(target || '');
+            if (isBluetoothMeshChannel(channel)) return 'meshOnly';
+            if (channel === LEGACY_MESH) return 'nostr';
+            if (!running) return 'nostr';
+            if (this._meshGroupSet().has(channel)) return 'meshOnly';
+            return this.connected ? 'nostr' : 'meshOnly';
+        },
+
+        _meshArmFailover(p) {
+            if (!p || !p.mid || !p.pubkey || /^mesh:/.test(p.pubkey)) return;
+            if (this._mesh && this._mesh.ghostEnabled) return;
+            if (!this._meshPending) this._meshPending = new Map();
+            const prev = this._meshPending.get(p.mid);
+            this._meshForgetLateAck(p.mid);
+            if (prev && prev.timer) clearTimeout(prev.timer);
+            const entry = {
+                kind: 'pm',
+                target: p.pubkey,
+                content: p.content,
+                createdAt: Math.floor(Date.now() / 1000),
+                localId: 'mesh-pm-' + p.mid,
+                nymMessageId: p.mid,
+                meshMessageId: p.mid,
+                owner: this.pubkey,
+                ...(p.threadRoot ? { threadRoot: p.threadRoot } : {}),
+            };
+            const pending = { peerID: p.peerID, entry, queued: !this.connected, timer: null };
+            if (pending.queued && typeof this.meshOutboxQueue === 'function') {
+                this.meshOutboxQueue(Object.assign({}, entry, { holdUntil: Date.now() + MESH_FAILOVER_MS }));
+            }
+            pending.timer = setTimeout(() => this._meshFailoverExpire(p.mid), MESH_FAILOVER_MS);
+            this._meshPending.set(p.mid, pending);
+        },
+
+        _meshForgetLateAck(mid) {
+            if (this._meshQueuedAfterHold instanceof Map) this._meshQueuedAfterHold.delete(mid);
+        },
+
+        _meshFailoverAck(r) {
+            if (!r) return;
+            const late = this._meshQueuedAfterHold instanceof Map ? this._meshQueuedAfterHold.get(r.messageId) : null;
+            if (late && late.peerID === r.fromPeerID) {
+                this._meshQueuedAfterHold.delete(r.messageId);
+                if (typeof this._meshOutboxDrop === 'function') this._meshOutboxDrop(late.localId);
+            }
+            if (!this._meshPending) return;
+            const pending = this._meshPending.get(r.messageId);
+            if (!pending || pending.peerID !== r.fromPeerID) return;
+            this._meshPending.delete(r.messageId);
+            if (pending.timer) clearTimeout(pending.timer);
+            if (pending.queued && typeof this._meshOutboxDrop === 'function') this._meshOutboxDrop(pending.entry.localId);
+        },
+
+        _meshFailoverPeers() {
+            if (!this._meshPending || !this._meshPending.size) return;
+            const mesh = this._mesh;
+            const list = mesh && Array.isArray(mesh.peerList) ? mesh.peerList : [];
+            const present = new Set(list.map((p) => p && p.peerID));
+            for (const [mid, pending] of [...this._meshPending]) {
+                if (!present.has(pending.peerID)) this._meshFailover(mid);
+            }
+        },
+
+        _meshFailoverExpire(mid) {
+            const pending = this._meshPending && this._meshPending.get(mid);
+            if (!pending) return;
+            if (!pending.queued) { this._meshFailover(mid); return; }
+            this._meshPending.delete(mid);
+            if (!(this._meshQueuedAfterHold instanceof Map)) this._meshQueuedAfterHold = new Map();
+            this._meshQueuedAfterHold.set(mid, { peerID: pending.peerID, localId: pending.entry.localId });
+            while (this._meshQueuedAfterHold.size > 256) {
+                this._meshQueuedAfterHold.delete(this._meshQueuedAfterHold.keys().next().value);
+            }
+            if (this.connected && typeof this.flushMeshOutbox === 'function') this.flushMeshOutbox().catch(() => { });
+        },
+
+        _meshFailover(mid) {
+            const pending = this._meshPending && this._meshPending.get(mid);
+            if (!pending) return;
+            this._meshPending.delete(mid);
+            if (pending.timer) clearTimeout(pending.timer);
+            if (this._mesh && this._mesh.ghostEnabled) return;
+            if (pending.queued && typeof this._meshOutboxDrop === 'function') this._meshOutboxDrop(pending.entry.localId);
+            if (this.connected && pending.entry.owner === this.pubkey) {
+                this._meshFailoverSend(pending.entry).catch(() => { });
+                return;
+            }
+            if (typeof this.meshOutboxQueue === 'function') this.meshOutboxQueue(pending.entry);
+        },
+
+        async _meshFailoverSend(entry) {
+            if (!entry || entry.owner !== this.pubkey) return false;
+            if (this._mesh && this._mesh.ghostEnabled) return false;
+            const key = this.getPMConversationKey(entry.target);
+            const list = this.pmMessages && this.pmMessages.get(key);
+            if (list) {
+                const i = list.findIndex((m) => m && m.id === entry.localId);
+                if (i >= 0) {
+                    list.splice(i, 1);
+                    if (typeof this.findMessageElementAnywhere === 'function') {
+                        const el = this.findMessageElementAnywhere(entry.localId);
+                        if (el) el.remove();
+                    }
+                }
+            }
+            return !!await this.sendPM(entry.content, entry.target, {
+                nymMessageId: entry.nymMessageId,
+                bitchatMessageId: entry.nymMessageId,
+                ...(entry.threadRoot ? { threadRoot: entry.threadRoot } : {}),
+            });
+        },
+
+        meshSendRefused(channel) {
+            if (!channel || isBluetoothMeshChannel(channel)) return null;
+            if (this._mesh && this._mesh.running) return null;
+            return this._meshGroupSet().has(channel) ? this.uiText(MESH_NOT_RUNNING) : null;
         },
 
         _wrapMeshNav() {
@@ -52,6 +638,7 @@
         },
 
         _renderMeshStatusRow() {
+            if (typeof this._syncComposerConnHint === 'function') this._syncComposerConnHint();
             const row = document.getElementById('meshStatusRow');
             const label = document.getElementById('meshStatusLabel');
             const links = document.getElementById('meshStatusLinks');
@@ -91,9 +678,12 @@
                 onRouteLink: (l) => this._onMeshRouteLink(l),
                 onNymShare: (m) => { if (typeof this._nearbyReceive === 'function') this._nearbyReceive(m); },
                 acksPrivateMessage: (m) => this._meshAcksPrivate(m),
-                onReceipt: (r) => { if (typeof this.onMeshReceipt === 'function') this.onMeshReceipt(r); },
+                onReceipt: (r) => {
+                    this._meshFailoverAck(r);
+                    if (typeof this.onMeshReceipt === 'function') this.onMeshReceipt(r);
+                },
                 onFile: (f) => { if (typeof this.onMeshFile === 'function') this.onMeshFile(f); },
-                onPeersChanged: () => { this._renderMeshPanel(); this._renderMeshStatusRow(); },
+                onPeersChanged: () => { this._meshFailoverPeers(); this._renderMeshPanel(); this._renderMeshStatusRow(); this._meshRefreshGlyphs(); },
                 onGhostChanged: () => { this._renderMeshPanel(); this._renderMeshStatusRow(); },
             });
             // Persisted so the backlog survives reloads and partition hops.
@@ -119,6 +709,9 @@
                 await mesh.restorePrekeys(localStorage.getItem(MESH_PREKEYS_KEY));
             } catch (_) { }
             await mesh.start();
+            try { await this._meshRestoreGroupKeys(); } catch (_) { }
+            this.meshRememberSwitch(true);
+            this._meshStartGlyphTick();
             this.addChannel(MESH_CHANNEL, MESH_CHANNEL);
             this._renderMeshPanel();
             this._renderMeshStatusRow();
@@ -126,7 +719,9 @@
 
         async stopMesh() {
             if (!this._mesh) return;
+            this.meshRememberSwitch(false);
             await this._mesh.stop();
+            this._meshStopGlyphTick();
             // A round trip to an unreachable peer is stale.
             if (this._meshPings) {
                 for (const held of this._meshPings.values()) {
@@ -160,6 +755,11 @@
             if (outbound) {
                 // Refused without our own connection.
                 if (!this.connected) return;
+                if (!this._meshCarrierGate) this._meshCarrierGate = new window.NymMeshExtras.CarrierGate();
+                if (!this._meshCarrierGate.allows(carrier, event, fromPeerID)) {
+                    this._meshLogLine(`carried event from ${fromPeerID} not published (kind, cell, age or rate)`);
+                    return;
+                }
                 this.broadcastEvent(['EVENT', event]);
                 this.ensureGeoRelayDelivery(event, carrier.geohash);
                 this._meshLogLine(`published carried event for ${fromPeerID}`);
@@ -246,15 +846,17 @@
             return cleaned.length > 40 ? cleaned.slice(0, 40) : cleaned;
         },
 
-        openMeshJoin() {
+        openMeshJoin(prefill) {
             const modal = document.getElementById('meshJoinModal');
             if (!modal) return;
             const name = document.getElementById('meshJoinName');
             const pass = document.getElementById('meshJoinPassword');
-            if (name) name.value = '';
+            const preset = typeof prefill === 'string' ? prefill : '';
+            if (name) name.value = preset;
             if (pass) pass.value = '';
             modal.classList.add('active');
-            if (name) setTimeout(() => { try { name.focus(); } catch (_) { } }, 50);
+            const target = preset ? pass : name;
+            if (target) setTimeout(() => { try { target.focus(); } catch (_) { } }, 50);
         },
 
         async meshJoinSubmit() {
@@ -266,11 +868,21 @@
         },
 
         async joinMeshGroup(name, password) {
-            if (!this._meshGroups) this._meshGroups = new Set();
-            this._meshGroups.add(name);
-            const mesh = this._mesh;
-            if (password && mesh && typeof mesh.setChannelPassword === 'function') {
-                try { await mesh.setChannelPassword('#' + name, password); } catch (_) { }
+            const groups = this._meshGroupSet();
+            const kinds = this._meshGroupKinds();
+            groups.add(name);
+            if (this._meshForgotPw) this._meshForgotPw.delete(name);
+            if (password) kinds[name] = 'pw';
+            else if (kinds[name] === '?') delete kinds[name];
+            this._meshGroupsSave();
+            if (password) {
+                if (!this._meshPwMem) this._meshPwMem = new Map();
+                this._meshPwMem.set(name, password);
+                const mesh = this._mesh;
+                if (mesh && typeof mesh.setChannelPassword === 'function') {
+                    try { await mesh.setChannelPassword('#' + name, password); } catch (_) { }
+                }
+                this._meshPwStore(name, password);
             }
             if (typeof this.addChannel === 'function') this.addChannel(name, name);
             this.closeMeshPage();
@@ -279,7 +891,8 @@
 
         // inbound 
         async _onMeshPublicMessage(m) {
-            const channel = this.sanitizeChannelName(m.channel || '') || MESH_CHANNEL;
+            const named = this.sanitizeChannelName(m.channel || '');
+            const channel = named && named !== LEGACY_MESH ? named : MESH_CHANNEL;
             if (typeof this.isChannelBlocked === 'function' && this.isChannelBlocked(channel, channel)) return;
             const seconds = Math.floor((m.timestampMs || Date.now()) / 1000);
             const pubkey = m.senderNostrPubkey || ('mesh:' + m.senderPeerID);
@@ -295,6 +908,7 @@
                 }
                 return;
             }
+            this._meshNoteChannelTraffic(channel);
             const replayId = m.id || stableId;
             // The sender's outbox later republishes with a `['nymmesh', id]` tag; remembering the id drops that copy.
             if (replayId) {
@@ -562,16 +1176,21 @@
             return mesh.sendRouteExchange(peerID, payload);
         },
 
-        // #mesh always rides the mesh; other channels only when the internet route is unavailable.
         meshShouldCarry(channel) {
-            if (!this._mesh || !this._mesh.running) return false;
-            if (channel === MESH_CHANNEL) return true;
-            if (this._meshGroups && this._meshGroups.has(channel)) return true;
-            return !this.connected;
+            return this.meshRouteFor(channel) !== 'nostr';
         },
 
         // Nothing comes back from the mesh for our own packet, so echo locally.
         async _sendChannelOverMesh(content, channel, claim) {
+            const bluetooth = isBluetoothMeshChannel(channel);
+            if (bluetooth && !(this._mesh && this._mesh.running)) {
+                this.displaySystemMessage(this.uiText("The Bluetooth mesh isn't running."));
+                return;
+            }
+            if (!bluetooth && this.meshGroupLocked(channel)) {
+                this.meshPromptGroupPassword(channel);
+                return;
+            }
             const mesh = this._meshService();
             let meshId = null;
             try {
@@ -604,8 +1223,8 @@
                 _storageKey: `#${channel}`,
                 ...(meshId ? { meshAlias: meshId } : {}),
             });
-            // Only offline sends are queued; `#mesh` is a real kind-20000 channel, so it queues too.
-            if (this.connected) return;
+            if (bluetooth || this.connected) return;
+            if (this._meshGroupSet().has(channel)) return;
             const entry = {
                 kind: 'channel',
                 target: channel,
@@ -838,8 +1457,17 @@
                         <span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span>
                     </label>
                 </div>
+                ${running ? `<div class="mesh-power">
+                    <div class="mesh-power-text">
+                        <div class="mesh-power-sub">${u('Send over Bluetooth first when the person is nearby')}</div>
+                    </div>
+                    <label class="nym-switch" title="${u('Send over Bluetooth first when the person is nearby')}">
+                        <input type="checkbox" role="switch" id="meshPreferSwitch" data-on-change="meshTogglePrefer" aria-label="${u('Send over Bluetooth first when the person is nearby')}"${this.meshPreferOn() ? ' checked' : ''}>
+                        <span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span>
+                    </label>
+                </div>` : ''}
                 ${section(this.uiText('Channels'))}
-                ${row(' mesh-tappable', 'id="meshChannelRow" role="button" tabindex="0" data-action="meshOpenChannel"', `<span class="channel-tile" aria-hidden="true">${this._channelGlyphSvg(true, 10)}</span>`, '#mesh', u('Public · everyone in range'))}
+                ${row(' mesh-tappable', 'id="meshChannelRow" role="button" tabindex="0" data-action="meshOpenChannel"', `<span class="channel-tile" aria-hidden="true">${G.NymMeshChannel.glyphSvg(10)}</span>`, '#mesh', u('Public · everyone in range'))}
                 ${row(' mesh-tappable', 'id="meshJoinRow" role="button" tabindex="0" data-action="meshOpenJoin"', `<span class="channel-tile" aria-hidden="true">${PLUS}</span>`, u('Join or create a mesh group'), u('Named room · optional password'))}
                 ${section(running && peers.length ? this.uiText('Peers nearby ({count})', { count: peers.length }) : this.uiText('Peers nearby'))}
                 ${peersBlock}

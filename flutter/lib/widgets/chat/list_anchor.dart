@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../models/message.dart';
+import 'hover_bar_controller.dart';
 
 class AnchoredUnits {
   final Map<String, List<BuildContext>> _contexts = {};
@@ -164,9 +165,15 @@ class ReaderAway {
     return at != null && _clock.elapsed - at < _keyWindow;
   }
 
-  bool away = false;
+  bool _away = false;
   bool _input = false;
   int _jumps = 0;
+
+  bool get away => _away || ListHold.instance.active;
+
+  set away(bool value) => _away = value;
+
+  bool get scrolledAway => _away;
 
   void keyed() => _input = true;
 
@@ -203,6 +210,70 @@ class ReaderAway {
     if (!m.hasPixels || !m.hasContentDimensions) return;
     away = gapOf(m) >= bottom;
   }
+}
+
+class ListHold extends ChangeNotifier {
+  ListHold._() {
+    HoverBarController.instance.addListener(_sync);
+  }
+
+  static final ListHold instance = ListHold._();
+
+  final Set<Object> _owners = <Object>{};
+  bool _on = false;
+
+  bool get active =>
+      _owners.isNotEmpty || HoverBarController.instance.held != null;
+
+  void hold(Object owner) {
+    _owners.add(owner);
+    _sync();
+  }
+
+  void release(Object owner) {
+    _owners.remove(owner);
+    _sync();
+  }
+
+  Future<T> during<T>(Future<T> shown) {
+    final owner = Object();
+    hold(owner);
+    return shown.whenComplete(() => release(owner));
+  }
+
+  void _sync() {
+    final on = active;
+    if (on == _on) return;
+    _on = on;
+    notifyListeners();
+  }
+}
+
+class HoldCatchUp {
+  HoldCatchUp({
+    required this.reader,
+    required this.atBottom,
+    required this.toBottom,
+  }) {
+    ListHold.instance.addListener(_changed);
+  }
+
+  final ReaderAway reader;
+  final bool Function() atBottom;
+  final VoidCallback toBottom;
+  bool _was = false;
+
+  void _changed() {
+    if (ListHold.instance.active) {
+      _was = atBottom() && !reader.scrolledAway;
+      return;
+    }
+    final go = _was && !reader.scrolledAway;
+    _was = false;
+    if (go) toBottom();
+  }
+
+  void dispose() => ListHold.instance.removeListener(_changed);
 }
 
 class OwnSend {
@@ -460,10 +531,12 @@ class KeepReadingPhysics extends ScrollPhysics {
       return (oldPosition.pixels + shift * (1 - anchor)).clamp(
           newPosition.minScrollExtent, newPosition.maxScrollExtent);
     }
-    if (shift != 0 && up && still && away <= 1) {
+    final pin = !ListHold.instance.active;
+    if (pin && shift != 0 && up && still && away <= 1) {
       return newPosition.minScrollExtent;
     }
-    if (up &&
+    if (pin &&
+        up &&
         still &&
         away.abs() <= 1 &&
         newPosition.minScrollExtent < oldPosition.minScrollExtent) {

@@ -14,6 +14,7 @@ import 'pq_root.dart';
 import '../../core/crypto/pq.dart' as pq;
 import '../../core/crypto/bech32_codec.dart';
 import '../../core/crypto/key_format.dart';
+import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../core/theme/nym_metrics.dart';
@@ -36,10 +37,12 @@ import '../accounts/account_switcher.dart'
 import 'dev_nsec_modal.dart';
 import 'key_backup/key_backup_actions.dart';
 import 'modal_chrome.dart';
+import 'profile_autosave.dart';
 import 'nym_identicon.dart';
 import '../../widgets/common/nym_field.dart';
 import '../../widgets/common/hit_slop.dart';
 import '../media_notes/profile_image.dart';
+import '../messages/avif_guard.dart' show avifUploadRefusal;
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
 
 class NickEditModal extends ConsumerStatefulWidget {
@@ -61,6 +64,12 @@ class NickEditModal extends ConsumerStatefulWidget {
 
 class _NickEditModalState extends ConsumerState<NickEditModal> {
   late final TextEditingController _nick;
+  late final ProfileAutoSave _auto;
+  final FocusNode _nickFocus = FocusNode();
+  final FocusNode _bioFocus = FocusNode();
+  final FocusNode _lightningFocus = FocusNode();
+  String? _refusedNick;
+  bool _closing = false;
   late final TextEditingController _bio;
   late final TextEditingController _lightning;
 
@@ -68,6 +77,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
   String _originalBio = '';
   String _originalLightning = '';
   String _originalNick = '';
+  String _publishedNick = '';
 
   /// Hosted avatar/banner URLs, re-published on every save since kind 0 is a full replacement; never `file://`.
   String? _currentAvatarUrl;
@@ -114,30 +124,109 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     });
     final id = ref.read(nostrControllerProvider).identity;
     _owner = id?.pubkey ?? '';
+    _auto =
+        ProfileAutoSave.of(ProviderScope.containerOf(context, listen: false));
+    final draft = _auto.draftFor(_owner);
     // Prefer the live `selfNym` (updated from the saved profile) over the derived ephemeral nym.
     final selfNym = ref.read(appStateProvider).selfNym;
     final nym = selfNym.isNotEmpty ? selfNym : (id?.nym ?? '');
-    _originalNick = normalizeNym(splitNymSuffix(nym).base, pubkey: _owner);
+    _publishedNick = normalizeNym(splitNymSuffix(nym).base, pubkey: _owner);
+    _originalNick = draft?.name ?? _publishedNick;
     _nick = TextEditingController(text: _originalNick);
 
     // Pre-fill bio and lightning so saving can't silently blank them.
     final profile = id != null
         ? ref.read(appStateProvider).users[id.pubkey]?.profile
         : null;
-    _originalBio = profile?.about ?? '';
-    _originalLightning = ref.read(nostrControllerProvider).ownLightningAddress ??
+    _originalBio = draft?.about ?? profile?.about ?? '';
+    _originalLightning = draft?.lud16 ??
+        ref.read(nostrControllerProvider).ownLightningAddress ??
         profile?.lightningAddress ??
         '';
-    _currentAvatarUrl = profile?.picture;
-    _currentBannerUrl = profile?.banner;
+    _currentAvatarUrl = draft?.picture ?? profile?.picture;
+    _currentBannerUrl = draft?.banner ?? profile?.banner;
+    if (_currentAvatarUrl == '') _currentAvatarUrl = null;
+    if (_currentBannerUrl == '') _currentBannerUrl = null;
     _origAvatarUrl = _currentAvatarUrl;
     _origBannerUrl = _currentBannerUrl;
     _bio = TextEditingController(text: _originalBio);
     _lightning = TextEditingController(text: _originalLightning);
+    if (widget.embedded) {
+      _auto.attach(_commitAll);
+      _nickFocus.addListener(_onNickFocus);
+      _bioFocus.addListener(_onBioFocus);
+      _lightningFocus.addListener(_onLightningFocus);
+    }
+  }
+
+  bool get _canPrompt {
+    if (!mounted || _closing) return false;
+    return ModalRoute.isCurrentOf(context) ?? true;
+  }
+
+  void _onNickFocus() {
+    if (!_nickFocus.hasFocus) unawaited(_commitNick(prompt: _canPrompt));
+  }
+
+  void _onBioFocus() {
+    if (!_bioFocus.hasFocus) _commitBio();
+  }
+
+  void _onLightningFocus() {
+    if (!_lightningFocus.hasFocus) _commitLightning();
+  }
+
+  void _commitAll() {
+    unawaited(_commitNick(prompt: false));
+    _commitBio();
+    _commitLightning();
+  }
+
+  Future<void> _commitNick({required bool prompt}) async {
+    if (!widget.embedded || _owner.isEmpty) return;
+    final next = normalizeNym(_nick.text, pubkey: _owner);
+    if (next.isEmpty || next == _originalNick) return;
+    if (isReservedNick(next, pubkey: _owner)) {
+      if (!prompt || _refusedNick == next) return;
+      _refusedNick = next;
+      final verified = await DevNsecModal.open(context);
+      if (!mounted || _closing || verified == null) return;
+    }
+    _originalNick = next;
+    _auto.put(_owner, name: next);
+  }
+
+  void _commitBio() {
+    if (!widget.embedded || _owner.isEmpty || _bio.text == _originalBio) {
+      return;
+    }
+    _originalBio = _bio.text;
+    _auto.put(_owner, about: _bio.text.trim());
+  }
+
+  void _commitLightning() {
+    if (!widget.embedded ||
+        _owner.isEmpty ||
+        _lightning.text == _originalLightning) {
+      return;
+    }
+    _originalLightning = _lightning.text;
+    _auto.put(_owner, lud16: _lightning.text.trim());
   }
 
   @override
   void dispose() {
+    if (widget.embedded) {
+      _closing = true;
+      _nickFocus.removeListener(_onNickFocus);
+      _bioFocus.removeListener(_onBioFocus);
+      _lightningFocus.removeListener(_onLightningFocus);
+      _auto.detach(_commitAll);
+      _commitAll();
+    }
+    _nickFocus.dispose();
+    _bioFocus.dispose();
+    _lightningFocus.dispose();
     _nick.dispose();
     _bio.dispose();
     _lightning.dispose();
@@ -273,6 +362,10 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
         _label(c, tr('Nickname')),
         TextField(
           controller: _nick,
+          focusNode: _nickFocus,
+          onSubmitted: widget.embedded
+              ? (_) => unawaited(_commitNick(prompt: _canPrompt))
+              : null,
           maxLength: 20,
           inputFormatters: const [NymLengthFormatter()],
           buildCounter: (_,
@@ -285,6 +378,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
               fontSize: 14,
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              minHeight: largeFieldMin(context),
               suffixIcon: Padding(
                 padding: const EdgeInsets.only(left: 4, right: 12),
                 child: Text(
@@ -342,14 +436,14 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
           ),
           const SizedBox(height: 8),
           // The key gets the full width, with the controls below it.
-          SelectableText(
+          _largeSlop(SelectableText(
             pk,
             style: TextStyle(
               color: c.text,
               fontFamily: 'monospace',
               fontSize: 11,
             ),
-          ),
+          )),
           const SizedBox(height: 10),
           Wrap(
             spacing: 6,
@@ -446,10 +540,15 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
                         _smallButton(
                           c,
                           tr('Remove'),
-                          () => setState(() {
-                            _avatarPath = null;
-                            _currentAvatarUrl = _origAvatarUrl;
-                          }),
+                          () {
+                            setState(() {
+                              _avatarPath = null;
+                              _currentAvatarUrl = _origAvatarUrl;
+                            });
+                            if (widget.embedded) {
+                              _auto.put(_owner, picture: _origAvatarUrl ?? '');
+                            }
+                          },
                           danger: true,
                         ),
                       ],
@@ -490,10 +589,15 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
                         _smallButton(
                             c,
                             tr('Remove'),
-                            () => setState(() {
-                                  _bannerPath = null;
-                                  _currentBannerUrl = _origBannerUrl;
-                                }),
+                            () {
+                              setState(() {
+                                _bannerPath = null;
+                                _currentBannerUrl = _origBannerUrl;
+                              });
+                              if (widget.embedded) {
+                                _auto.put(_owner, banner: _origBannerUrl ?? '');
+                              }
+                            },
                             danger: true),
                       ],
                     ],
@@ -630,6 +734,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
         _label(c, tr('Bio')),
         TextField(
           controller: _bio,
+          focusNode: _bioFocus,
           maxLength: 150,
           maxLines: 3,
           onChanged: (_) => setState(() {}),
@@ -659,10 +764,13 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
         _label(c, tr('Bitcoin Lightning Address')),
         TextField(
           controller: _lightning,
+          focusNode: _lightningFocus,
+          onSubmitted: widget.embedded ? (_) => _commitLightning() : null,
           style: TextStyle(color: c.inputText, fontSize: 14),
           decoration: NymField.decoration(c,
               hint: 'your@lightning-address.com',
               fontSize: 14,
+              minHeight: largeFieldMin(context),
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 11)),
         ),
@@ -794,14 +902,14 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
+        _largeSlop(InkWell(
           onTap: () =>
               setState(() => _pqRootReplaceOpen = !_pqRootReplaceOpen),
           child: Text(
             tr('Replace with a different code'),
             style: TextStyle(color: c.primary, fontSize: 11),
           ),
-        ),
+        )),
         if (_pqRootReplaceOpen) ...[
           const SizedBox(height: 4),
           Text(
@@ -826,6 +934,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
                   decoration: NymField.decoration(c,
                       hint: 'nympq1…',
                       fontSize: 12,
+                      minHeight: largeFieldMin(context),
                       contentPadding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 10)),
                 ),
@@ -942,6 +1051,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
                 decoration: NymField.decoration(c,
                     hint: 'nympq1…',
                     fontSize: 12,
+                    minHeight: largeFieldMin(context),
                     contentPadding: const EdgeInsets.symmetric(
                         horizontal: 12, vertical: 10)),
               ),
@@ -1103,21 +1213,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
           const SizedBox(height: 12),
           DialogActions(
             children: [
-              ModalChrome.iconButton(
-                  c, tr('Randomize'), _saving ? null : _randomize),
-              ModalChrome.sendButton(
-                c,
-                tr('Save'),
-                _saving ? null : _save,
-                child: _saving
-                    ? SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: c.primary),
-                      )
-                    : null,
-              ),
+              ModalChrome.iconButton(c, tr('Randomize'), _randomize),
             ],
           ),
           const SizedBox(height: 24),
@@ -1231,6 +1327,9 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     );
   }
 
+  Widget _largeSlop(Widget child) =>
+      context.largeTouchTargets ? HitSlop(child: child) : child;
+
   Widget _smallButton(NymColors c, String label, VoidCallback onTap,
       {bool danger = false, String? icon}) {
     final fg = danger ? c.danger : c.text;
@@ -1263,6 +1362,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
   /// Uploads the picked image before saving so kind 0 carries a hosted URL; on failure the old image is kept.
   Future<void> _pickImage(bool avatar) async {
     if (_uploading) return; // one upload at a time
+    final embedded = widget.embedded;
     final Uint8List bytes;
     final String contentType;
     final String path;
@@ -1296,6 +1396,12 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
       return;
     }
 
+    final refused = avifUploadRefusal(bytes, contentType, name: path);
+    if (refused != null) {
+      await showAppAlert(context, tr('Failed: {error}', {'error': refused}));
+      return;
+    }
+
     setState(() {
       _uploading = true;
       _uploadProgress = 0.15;
@@ -1314,6 +1420,12 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
       );
     } catch (_) {
       url = null;
+    }
+    if (embedded && url != null && url.isNotEmpty) {
+      avatar
+          ? _auto.put(_owner, picture: url)
+          : _auto.put(_owner, banner: url);
+      if (!_auto.visiting) unawaited(_auto.flush());
     }
     if (!mounted) return;
 
@@ -1347,10 +1459,13 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
 
   Future<void> _save() async {
     final newNick = normalizeNym(_nick.text, pubkey: _owner);
-    final nickChanged = newNick.isNotEmpty && newNick != _originalNick;
+    final nickChanged = newNick.isNotEmpty &&
+        (newNick != _publishedNick || newNick != _originalNick);
 
     // Reserved nicknames require proving the developer nsec first.
-    if (nickChanged && isReservedNick(newNick, pubkey: _owner)) {
+    if (nickChanged &&
+        newNick != _originalNick &&
+        isReservedNick(newNick, pubkey: _owner)) {
       final verified = await DevNsecModal.open(context);
       if (!mounted) return;
       if (verified == null) {
@@ -1368,37 +1483,28 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     setState(() => _saving = true);
     final bio = _bio.text.trim();
     final lightning = _lightning.text.trim();
+    final pending = widget.embedded ? null : _auto.draftFor(_owner);
     bool ok = false;
     try {
       ok = await ref.read(nostrControllerProvider).saveProfile(
             name: includeName ? normalizeNym(_nick.text, pubkey: _owner) : null,
             about: bio,
             // Always hosted URLs, never a local file.
-            picture: _currentAvatarUrl,
-            banner: _currentBannerUrl,
+            picture: _currentAvatarUrl != _origAvatarUrl
+                ? _currentAvatarUrl
+                : (pending?.picture ?? _currentAvatarUrl),
+            banner: _currentBannerUrl != _origBannerUrl
+                ? _currentBannerUrl
+                : (pending?.banner ?? _currentBannerUrl),
             lud16: lightning,
           );
     } catch (_) {
       ok = false;
     }
+    if (ok) _auto.supersede(name: includeName);
     if (!mounted) return;
     setState(() => _saving = false);
-    if (widget.embedded) {
-      if (ok) {
-        setState(() {
-          if (includeName) {
-            _originalNick = normalizeNym(_nick.text, pubkey: _owner);
-            _nick.text = _originalNick;
-          }
-          _originalBio = _bio.text;
-          _originalLightning = _lightning.text;
-          _origAvatarUrl = _currentAvatarUrl;
-          _origBannerUrl = _currentBannerUrl;
-        });
-      }
-    } else {
-      Navigator.of(context).pop();
-    }
+    Navigator.of(context).pop();
     showToast(ok ? tr('Profile updated') : tr('Could not save profile'));
   }
 
@@ -1407,6 +1513,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     final pk = _pubkey;
     final generated = NymGenerator().generate(pk);
     setState(() => _nick.text = splitNymSuffix(generated).base);
+    if (widget.embedded) unawaited(_commitNick(prompt: false));
   }
 
   void _copyToClipboard(String value, String confirm, {bool secret = false}) {

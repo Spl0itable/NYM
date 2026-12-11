@@ -154,7 +154,7 @@ self.addEventListener('fetch', (e) => {
             const cache = await caches.open(MEDIA_CACHE);
             const cached = await cache.match(req);
             if (cached) {
-                if (mediaFresh(cached, Date.now())) return cached;
+                if (mediaFresh(cached, Date.now()) && !/^image\/avif/i.test(cached.headers.get('content-type') || '')) return cached;
                 await cache.delete(req);
             }
             const resp = await fetch(req);

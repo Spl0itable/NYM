@@ -86,6 +86,30 @@
         return { direction, geohash, eventJson };
     }
 
+    const CARRIER_KINDS = new Set([20000, 23333, 1, 7]);
+    const CARRIER_MAX_AGE_S = 15 * 60;
+    const CARRIER_PER_MINUTE = 10;
+
+    class CarrierGate {
+        constructor() { this.hits = new Map(); }
+        allows(carrier, event, depositor, nowMs) {
+            const now = nowMs === undefined ? Date.now() : nowMs;
+            if (!carrier || !event || !CARRIER_KINDS.has(event.kind)) return false;
+            const tagName = event.kind === 23333 ? 'd' : 'g';
+            const tags = Array.isArray(event.tags) ? event.tags : [];
+            if (!tags.some(t => Array.isArray(t) && t[0] === tagName && t[1] === carrier.geohash)) return false;
+            if (typeof event.created_at !== 'number' || Math.abs(now / 1000 - event.created_at) > CARRIER_MAX_AGE_S) return false;
+            const key = String(depositor || '');
+            const recent = (this.hits.get(key) || []).filter(t => now - t < 60000);
+            if (recent.length >= CARRIER_PER_MINUTE) { this.hits.set(key, recent); return false; }
+            recent.push(now);
+            this.hits.delete(key);
+            this.hits.set(key, recent);
+            while (this.hits.size > 500) this.hits.delete(this.hits.keys().next().value);
+            return true;
+        }
+    }
+
     // The caller must still verify the signature: this parses, it does not vouch.
     function carrierEvent(carrier) {
         try {
@@ -310,7 +334,7 @@
     G.NymMeshExtras = {
         PING_NONCE_LENGTH, encodePing, decodePing, hopCount,
         CARRIER_DIRECTION, CARRIER_MAX_EVENT_BYTES, CARRIER_MAX_GEOHASH,
-        encodeCarrier, decodeCarrier, carrierEvent,
+        encodeCarrier, decodeCarrier, carrierEvent, CarrierGate,
         PREKEY_KEY_LENGTH, PREKEY_SIGNATURE_LENGTH, PREKEY_MAX,
         PREKEY_SIGNING_CONTEXT, PREKEY_GRACE_MS,
         prekeySignableBytes, encodePrekeyBundle, decodePrekeyBundle,

@@ -2,6 +2,7 @@ import 'package:flutter/painting.dart';
 
 import '../../core/theme/nym_colors.dart';
 import '../../core/utils/nym_utils.dart';
+import '../../features/mesh/mesh_channel.dart';
 import '../../models/message.dart';
 import '../nym_icons.dart';
 
@@ -58,6 +59,7 @@ class CtxTarget {
     this.translatable = true,
     this.anonLane = false,
     this.reportable = true,
+    this.bluetooth = false,
   });
 
   final String pubkey;
@@ -92,6 +94,8 @@ class CtxTarget {
   final bool anonLane;
 
   final bool reportable;
+
+  final bool bluetooth;
 
   bool get iCanAdminister => iAmOwner || iAmAdmin;
   bool get iCanModerate => iCanAdminister || iAmMod;
@@ -137,7 +141,7 @@ List<CtxAction> buildContextMenuActions(CtxTarget t) {
   final showRemoveAdmin = other && t.iAmOwner && t.targetIsAdmin;
   final showTransfer = other && t.iAmOwner;
 
-  final canDeleteOwn = t.isSelf && hasMessage && !t.anonLane;
+  final canDeleteOwn = t.isSelf && hasMessage && !t.anonLane && !t.bluetooth;
   final canModDelete = !canDeleteOwn && hasMessage && canModDeleteMessage(t);
 
   // Mention is not self-gated in the PWA, so it shows on your own messages too.
@@ -155,7 +159,8 @@ List<CtxAction> buildContextMenuActions(CtxTarget t) {
     if (hasContent && t.translatable) CtxAction.translate,
     if (!t.isSelf) CtxAction.friend,
     if (!t.isSelf && t.reportable && !showKickOrBan) CtxAction.report,
-    if (t.isSelf && hasMessage && hasContent && !t.anonLane) CtxAction.edit,
+    if (t.isSelf && hasMessage && hasContent && !t.anonLane && !t.bluetooth)
+      CtxAction.edit,
     if (canDeleteOwn || (canModDelete && !showKickOrBan)) CtxAction.delete,
     if (showAddMod) CtxAction.makeMod,
     if (showRemoveMod) CtxAction.revokeMod,
@@ -344,6 +349,7 @@ CtxTarget ctxTargetForMessage(
     inGroup: message.isGroup || message.groupId != null,
     translatable: translatable,
     anonLane: message.anonLane,
+    bluetooth: isBluetoothMeshChannel(message.channel ?? ''),
   );
 }
 

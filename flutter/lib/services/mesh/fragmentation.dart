@@ -4,6 +4,7 @@ import 'mesh_constants.dart';
 import 'protocol/bitchat_packet.dart';
 import 'protocol/fragment_payload.dart';
 import 'protocol/mesh_message_type.dart';
+import 'protocol/packet_payload_limits.dart';
 
 /// Splits and reassembles oversized packets, byte-compatible with bitchat's `FragmentManager`.
 class PacketFragmenter {
@@ -66,6 +67,7 @@ class PacketFragmenter {
         payload: payload,
         ttl: packet.ttl,
         route: packet.route,
+        isRSR: packet.isRSR,
       ));
     }
     return out;
@@ -73,22 +75,53 @@ class PacketFragmenter {
 }
 
 class FragmentReassembler {
+  static const int maxTotal = 10000;
+  static const int budgetBytes = 16 * 1024 * 1024;
+
   final Map<String, _Assembly> _assemblies = {};
+  int _bytes = 0;
+
+  int get assemblyCount => _assemblies.length;
 
   /// Returns the original packet bytes once the last missing fragment arrives, else null.
-  Uint8List? accept(FragmentPayload fragment) {
+  Uint8List? accept(FragmentPayload fragment, {Uint8List? senderID}) {
     _evictExpired();
     if (fragment.total < 1 ||
         fragment.index < 0 ||
         fragment.index >= fragment.total ||
-        fragment.total > 256) {
+        fragment.total > maxTotal ||
+        fragment.originalType == MeshMessageType.fragment) {
       return null;
     }
-    final key = fragment.fragmentIdHex;
+    final sender = senderID == null
+        ? ''
+        : senderID.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final key = '$sender:${fragment.fragmentIdHex}';
     final assembly = _assemblies.putIfAbsent(
         key, () => _Assembly(fragment.total, fragment.originalType));
-    if (assembly.total != fragment.total) return null;
+    if (assembly.total != fragment.total ||
+        assembly.originalType != fragment.originalType) {
+      return null;
+    }
+    if (assembly.chunks.containsKey(fragment.index)) return null;
+    if (assembly.bytes + fragment.data.length >
+        PacketPayloadLimits.maxFrameBytes(assembly.originalType)) {
+      _drop(key);
+      return null;
+    }
     assembly.chunks[fragment.index] = fragment.data;
+    assembly.bytes += fragment.data.length;
+    _bytes += fragment.data.length;
+    if (_bytes > budgetBytes) {
+      for (final k in _assemblies.keys.toList()) {
+        if (_bytes <= budgetBytes) break;
+        if (k != key) _drop(k);
+      }
+      if (_bytes > budgetBytes) {
+        _drop(key);
+        return null;
+      }
+    }
 
     if (assembly.chunks.length != assembly.total) return null;
     final builder = BytesBuilder();
@@ -97,17 +130,28 @@ class FragmentReassembler {
       if (chunk == null) return null;
       builder.add(chunk);
     }
-    _assemblies.remove(key);
+    _drop(key);
     return builder.toBytes();
+  }
+
+  void _drop(String key) {
+    final a = _assemblies.remove(key);
+    if (a != null) _bytes -= a.bytes;
   }
 
   void _evictExpired() {
     final now = DateTime.now();
-    _assemblies.removeWhere(
-        (_, a) => now.difference(a.startedAt) > MeshConstants.fragmentTimeout);
+    for (final e in _assemblies.entries.toList()) {
+      if (now.difference(e.value.startedAt) > MeshConstants.fragmentTimeout) {
+        _drop(e.key);
+      }
+    }
   }
 
-  void clear() => _assemblies.clear();
+  void clear() {
+    _assemblies.clear();
+    _bytes = 0;
+  }
 }
 
 class _Assembly {
@@ -116,4 +160,5 @@ class _Assembly {
   final int originalType;
   final DateTime startedAt;
   final Map<int, Uint8List> chunks = {};
+  int bytes = 0;
 }

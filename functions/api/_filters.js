@@ -58,7 +58,52 @@ const REPORT_DDL = [
 ];
 
 function emptySet() {
-  return { p: new Map(), e: new Map(), m: [], d: [], t: [], k: new Set(), kp: new Set(), bots: new Set(), n: 0, at: 0, ok: false };
+  return { p: new Map(), e: new Map(), m: [], d: [], t: [], dd: [], dt: [], dp: new Set(), k: new Set(), kp: new Set(), bots: new Set(), n: 0, at: 0, ok: false };
+}
+
+const PM_MAX = 2000;
+const DP_MAX = 20000;
+const CHANNEL_LIST_MAX = 2000;
+
+function channelList(arr) {
+  return Array.isArray(arr) ? Array.from(new Set(arr.filter((v) => typeof v === "string" && v))).sort().slice(0, CHANNEL_LIST_MAX) : [];
+}
+const PM_SCAN = 65536;
+const PM_ODD = /[^\x20-\x7e]/;
+const PM_INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g;
+const PM_FULLWIDTH = /[\uff01-\uff5e]/g;
+const PM_DOTS = /[\u3002\uff61\ufe52]/g;
+const PM_SPACES = /[\t\n\u000b\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
+const PM_DOMAIN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+
+function pmFold(v) {
+  let s = typeof v === "string" ? v : "";
+  if (!s) return "";
+  if (s.length > PM_SCAN) s = s.slice(0, PM_SCAN);
+  if (PM_ODD.test(s)) {
+    s = s.replace(PM_INVISIBLE, "").replace(PM_FULLWIDTH, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(PM_DOTS, ".");
+  }
+  return s.replace(PM_SPACES, " ").toLowerCase().trim();
+}
+
+export function pmDomain(v) {
+  let s = pmFold(v);
+  if (!s) return "";
+  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/[/?# ].*$/, "");
+  const at = s.lastIndexOf("@");
+  if (at !== -1) s = s.slice(at + 1);
+  s = s.replace(/:\d*$/, "").replace(/^\.+|\.+$/g, "");
+  if (s.startsWith("www.")) s = s.slice(4);
+  return s && s.length <= 253 && PM_DOMAIN.test(s) ? s : "";
+}
+
+export function pmTerm(v) {
+  const s = pmFold(v);
+  return s.length >= 3 && s.length <= 200 ? s : "";
+}
+
+function pmList(values) {
+  return Array.from(new Set(values.filter(Boolean))).sort().slice(0, PM_MAX);
 }
 
 let cache = emptySet();
@@ -185,15 +230,24 @@ async function readSet(env) {
       if (c) { out.k.add(c); out.kp.add(c.slice(6, 70)); }
       continue;
     }
+    if (r.kind === "dm_domain") { out.dd.push(pmDomain(r.value)); continue; }
+    if (r.kind === "dm_term") { out.dt.push(pmTerm(r.value)); continue; }
     const v = String(r.value || "").trim().toLowerCase();
     if (!v) continue;
     const mode = r.mode === "reject" ? "reject" : "shadow";
-    if (r.kind === "pubkey" && HEX64.test(v)) { if (!((forgotten.get(v) || 0) > now)) out.p.set(v, mode); }
+    if (r.kind === "pubkey" && HEX64.test(v)) {
+      if (!((forgotten.get(v) || 0) > now)) {
+        out.p.set(v, mode);
+        if (!(r.expires_at > 0)) out.dp.add(v);
+      }
+    }
     else if (r.kind === "event" && HEX64.test(v)) out.e.set(v, mode);
     else if (r.kind === "media") out.m.push(v);
-    else if (r.kind === "domain") out.d.push(v.replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""));
+    else if (r.kind === "domain") { const h = v.replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""); if (h) out.d.push(h); }
     else if (r.kind === "term" && v.length >= 3) out.t.push(v);
   }
+  out.dd = pmList(out.dd);
+  out.dt = pmList(out.dt);
   out.n = out.p.size + out.e.size + out.m.length + out.d.length + out.t.length + out.k.size;
   return out;
 }
@@ -259,7 +313,10 @@ export function forgetBlockedPubkey(pubkey) {
   const pk = String(pubkey || "").toLowerCase();
   forgotten.set(pk, Date.now() + FORGOTTEN_MS);
   if (forgotten.size > FORGOTTEN_MAX) forgotten.delete(forgotten.keys().next().value);
-  for (const set of [cache, previous]) if (set && set.p.delete(pk)) set.n = Math.max(0, set.n - 1);
+  for (const set of [cache, previous]) {
+    if (set && set.dp) set.dp.delete(pk);
+    if (set && set.p.delete(pk)) set.n = Math.max(0, set.n - 1);
+  }
   const seq = snapSeq;
   return Promise.resolve().then(() => Promise.all([edgeCacheDelete(NOPE_CACHE_KEY), seq >= 0 ? edgeCacheDelete(NOPE_DELTA_KEY + seq) : null])).catch(() => { });
 }
@@ -319,19 +376,33 @@ export function rawKind(raw) {
   return saw ? n : -1;
 }
 
+function hostAt(text, i, len) {
+  const before = i >= 3 ? text.substring(i - 3, i) : "";
+  const prev = i > 0 ? text.charCodeAt(i - 1) : 0;
+  const next = i + len < text.length ? text.charCodeAt(i + len) : 0;
+  const boundaryBefore = before === "://" || prev === 46 || prev === 0 || prev === 32 || prev === 64;
+  const boundaryAfter = next === 0 || next === 47 || next === 58 || next === 34 || next === 32 || next === 63 || next === 35 || next === 41 || next === 10;
+  return boundaryBefore && boundaryAfter;
+}
+
 function hostHit(text, host) {
+  if (!host) return false;
   let from = 0;
   while (true) {
     const i = text.indexOf(host, from);
     if (i === -1) return false;
-    const before = i >= 3 ? text.substring(i - 3, i) : "";
-    const prev = i > 0 ? text.charCodeAt(i - 1) : 0;
-    const next = i + host.length < text.length ? text.charCodeAt(i + host.length) : 0;
-    const boundaryBefore = before === "://" || prev === 46 || prev === 0 || prev === 32 || prev === 64;
-    const boundaryAfter = next === 0 || next === 47 || next === 58 || next === 34 || next === 32 || next === 63 || next === 35 || next === 41 || next === 10;
-    if (boundaryBefore && boundaryAfter) return true;
-    from = i + host.length;
+    if (hostAt(text, i, host.length)) return true;
+    from = i + 1;
   }
+}
+
+const PERCENT_BYTE = /%([0-9a-f]{2})/g;
+
+export function percentDecodeOnce(low) {
+  return low.replace(PERCENT_BYTE, (m, h) => {
+    const c = parseInt(h, 16);
+    return c >= 0x20 && c <= 0x7e ? String.fromCharCode(c).toLowerCase() : m;
+  });
 }
 
 export function textHit(set, text) {
@@ -340,7 +411,64 @@ export function textHit(set, text) {
   for (let i = 0; i < set.m.length; i++) if (low.indexOf(set.m[i]) !== -1) return true;
   for (let i = 0; i < set.d.length; i++) if (hostHit(low, set.d[i])) return true;
   for (let i = 0; i < set.t.length; i++) if (low.indexOf(set.t[i]) !== -1) return true;
+  if (set.d.length && low.indexOf("%") !== -1) {
+    const dec = percentDecodeOnce(low);
+    if (dec !== low) for (let i = 0; i < set.d.length; i++) if (hostHit(dec, set.d[i])) return true;
+  }
   return false;
+}
+
+function lowerMap(text) {
+  const whole = text.toLowerCase();
+  if (whole.length === text.length) return { low: whole, at: null };
+  let low = "";
+  const at = [];
+  for (let i = 0; i < text.length;) {
+    const cp = text.codePointAt(i);
+    const n = cp > 0xffff ? 2 : 1;
+    const l = text.substr(i, n).toLowerCase();
+    for (let j = 0; j < l.length; j++) at.push([i, n]);
+    low += l;
+    i += n;
+  }
+  return { low, at };
+}
+
+export function textMask(set, text) {
+  if (typeof text !== "string" || !set || !textHit(set, text)) return text;
+  const { low, at } = lowerMap(text);
+  const hide = new Uint8Array(text.length);
+  const mark = (s, len) => {
+    for (let k = s; k < s + len; k++) {
+      if (!at) { hide[k] = 1; continue; }
+      const [o, n] = at[k];
+      for (let q = o; q < o + n; q++) hide[q] = 1;
+    }
+  };
+  const every = (needle, host) => {
+    if (!needle) return;
+    let from = 0;
+    while (true) {
+      const i = low.indexOf(needle, from);
+      if (i === -1) return;
+      if (!host || hostAt(low, i, needle.length)) mark(i, needle.length);
+      from = i + 1;
+    }
+  };
+  for (let i = 0; i < set.m.length; i++) every(set.m[i], false);
+  for (let i = 0; i < set.d.length; i++) every(set.d[i], true);
+  for (let i = 0; i < set.t.length; i++) every(set.t[i], false);
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    if (!hide[i]) { out += text[i]; continue; }
+    const c = text.charCodeAt(i);
+    if (c >= 0xdc00 && c <= 0xdfff && i > 0 && hide[i - 1]) {
+      const p = text.charCodeAt(i - 1);
+      if (p >= 0xd800 && p <= 0xdbff) continue;
+    }
+    out += "*";
+  }
+  return out;
 }
 
 function nickHit(set, nick) {
@@ -485,7 +613,15 @@ export function packUrls(env, set) {
 }
 
 export function listPayload(set) {
-  return { p: Array.from(set.p.keys()), e: Array.from(set.e.keys()), ep: set.k ? Array.from(set.k).sort() : [], at: set.at };
+  const out = { p: Array.from(set.p.keys()), e: Array.from(set.e.keys()), ep: set.k ? Array.from(set.k).sort() : [], at: set.at };
+  if (set.ok === true) {
+    out.dd = Array.isArray(set.dd) ? set.dd.slice() : [];
+    out.dt = Array.isArray(set.dt) ? set.dt.slice() : [];
+    out.dp = set.dp ? Array.from(set.dp).sort().slice(0, DP_MAX) : [];
+    out.cd = channelList(set.d);
+    out.ct = channelList(set.t);
+  }
+  return out;
 }
 
 const REPORT_E_TAGS_MAX = 10;

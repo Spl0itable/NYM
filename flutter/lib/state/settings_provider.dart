@@ -19,7 +19,8 @@ import '../features/toasts/event_toasts.dart' show EventToastSettings;
 import '../features/reactions/hover_actions.dart' as hover;
 import '../core/crypto/pow.dart' show normalizePowDifficulty;
 import 'app_state.dart' show appThreadsEnabled, setAppSpamFilter;
-import 'app_state.dart' as globals show appPowFilterBits, appVerifiedFilter;
+import 'app_state.dart' as globals
+    show appFirstMsgFilter, appPowFilterBits, appVerifiedFilter;
 
 /// Provides the opened [KeyValueStore]; overridden in `main()` because SharedPreferences opens asynchronously.
 final keyValueStoreProvider = Provider<KeyValueStore>((ref) {
@@ -168,6 +169,11 @@ class SettingsController extends StateNotifier<Settings> {
     _syncedChanged();
   }
 
+  void setMeshPrefer(bool v) {
+    _kv.setBool(StorageKeys.meshPrefer, v);
+    state = state.copyWith(meshPrefer: v);
+  }
+
   void setShowTimestamps(bool v) {
     _kv.setBool(StorageKeys.timestamps, v);
     state = state.copyWith(showTimestamps: v);
@@ -257,6 +263,22 @@ class SettingsController extends StateNotifier<Settings> {
 
   set spamFilterAggressive(bool v) =>
       _kv.setBool(StorageKeys.spamFilterAggressive, v);
+
+  bool get firstMsgFilter =>
+      _kv.getBool(StorageKeys.firstMsgFilter, defaultValue: true);
+
+  void Function(bool on)? onFirstMsgFilterChanged;
+
+  void setFirstMsgFilter(bool on) {
+    _kv.setBool(StorageKeys.firstMsgFilter, on);
+    final cb = onFirstMsgFilterChanged;
+    if (cb != null) {
+      cb(on);
+    } else {
+      globals.appFirstMsgFilter = on;
+    }
+    _changed(const ['spamFilter']);
+  }
 
   void setSpamFilter({bool? enabled, bool? aggressive}) {
     if (enabled != null) _kv.setBool(StorageKeys.spamFilterEnabled, enabled);

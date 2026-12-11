@@ -23,8 +23,10 @@ import '../globe/topojson.dart';
 import '../groups/group_logic.dart' show GroupLogic, kMaxGroupMembers;
 import '../duo/duo_rail.dart';
 import '../i18n/i18n.dart';
+import '../messages/avif_guard.dart' show noAvifNetworkImage;
 import '../messages/format/discord_timestamp.dart';
 import '../messages/format/message_content.dart';
+import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import '../../widgets/common/nym_label.dart';
 import '../toasts/toast_center.dart';
 import 'group_tools.dart';
@@ -1051,6 +1053,7 @@ class _InvitePreviewBodyState extends State<_InvitePreviewBody> {
     final c = context.nym;
     final p = widget.preview;
     final full = (p.memberCount ?? 0) >= kMaxGroupMembers;
+    final banner = p.banner.isNotEmpty ? proxiedMedia(p.banner) : '';
     return Column(
       key: const ValueKey('gtInvitePreview'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1061,9 +1064,10 @@ class _InvitePreviewBodyState extends State<_InvitePreviewBody> {
           child: SizedBox(
             height: 96,
             width: double.infinity,
-            child: p.banner.isNotEmpty
-                ? Image.network(
-                    p.banner,
+            child: banner.isNotEmpty
+                ? Image(
+                    image: noAvifNetworkImage(banner,
+                        headers: InlineNetworkImage.imageHeadersFor(banner)),
                     fit: BoxFit.cover,
                     errorBuilder: (_, _, _) => ColoredBox(color: c.bgTertiary),
                   )

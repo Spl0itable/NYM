@@ -11,11 +11,15 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../core/crypto/keys.dart' show bytesToHex, randomBytes;
 import '../../core/crypto/schnorr.dart' as schnorr;
 import '../../core/crypto/pow.dart';
+import '../../features/messages/avif.dart';
+import '../../features/messages/channel_block.dart' show ChannelBlockStore;
+import '../../features/messages/pm_block.dart' show PmBlockStore;
 import '../../models/nostr_event.dart';
 import '../nostr/event_signer.dart';
 import '../relay/relay_stats.dart';
 import 'api_config.dart';
 import 'proxy_reachability.dart';
+import 'server_clock.dart';
 
 /// Opens the `/api` socket; overridable in tests.
 typedef ApiSocketFactory = WebSocketChannel Function(Uri url);
@@ -522,7 +526,8 @@ class ApiClient {
     this._giphyApiKey = kApiGiphyApiKey,
     ApiSocket? apiSocket,
     ApiSocketFactory? apiSocketFactory,
-  })  : _client = client ?? http.Client(),
+  })  : _client = ServerClockClient(client ?? http.Client(),
+            Uri.tryParse(baseUrl ?? ApiConfig.proxyBaseUrl())?.host ?? ''),
         _baseUrl = baseUrl ?? ApiConfig.proxyBaseUrl(),
         _injectedSocket = apiSocket,
         _socketFactory = apiSocketFactory,
@@ -950,8 +955,9 @@ class ApiClient {
   }
 
   static bool blossomTypeAllowed(String type) =>
-      type == 'application/octet-stream' ||
-      const ['image/', 'video/', 'audio/'].any(type.startsWith);
+      !isAvifContentType(type) &&
+      (type == 'application/octet-stream' ||
+          const ['image/', 'video/', 'audio/'].any(type.startsWith));
 
   Map<String, String> _blossomHeaders(Uri uri, Map<String, String> extra) =>
       ApiConfig.directMedia
@@ -969,6 +975,8 @@ class ApiClient {
     if (!blossomTypeAllowed(type)) {
       throw ApiException('upload', 415, 'Content type not allowed: $type');
     }
+    final refused = avifUploadRefusal(bytes, type);
+    if (refused != null) throw ApiException('upload', 415, refused);
     final uri = Uri.parse(blossomUploadUrl(server));
     final res = await _client.put(
       uri,
@@ -1157,7 +1165,13 @@ class ApiClient {
     final action = (body['action'] ?? 'other').toString();
     // WS-first; a non-null socket result is already a 2xx with no `error`.
     final ws = socket ? await _trySocket(action, body, stream: false) : null;
-    if (ws != null) return ws.data;
+    if (ws != null) {
+      if (action == 'filter-get') {
+        PmBlockStore.apply(ws.data);
+        ChannelBlockStore.apply(ws.data);
+      }
+      return ws.data;
+    }
     final payload = jsonEncode(body);
     final res = await _client.post(
       Uri.parse(storageUrl),
@@ -1175,6 +1189,10 @@ class ApiClient {
         decoded['code']?.toString() ?? '',
         retryAfterFrom(_header(res, 'retry-after'), decoded['retryAfter']),
       );
+    }
+    if (action == 'filter-get') {
+      PmBlockStore.apply(decoded);
+      ChannelBlockStore.apply(decoded);
     }
     return decoded;
   }

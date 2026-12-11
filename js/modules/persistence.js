@@ -37,6 +37,8 @@
     const PM_CURSOR_META_KEYS = [META_PM_D1_CURSOR, META_PM_INBOX_CURSORS, 'settingsHave'];
     const META_CHANNEL_COVERED = 'channelCovered';
     const META_BRIDGE_CACHE_PURGED = 'bridgeCachePurged';
+    const META_ANON_SEND_PURGED = 'anonSendPurged';
+    const HEX64 = /^[0-9a-f]{64}$/;
 
     Object.assign(NYM.prototype, {
 
@@ -302,6 +304,7 @@
                 ...(m.meshAlias ? { meshAlias: m.meshAlias } : {}),
                 ...(m.rumorId ? { rumorId: m.rumorId } : {}),
                 ...(m.bitchatMid ? { bitchatMid: m.bitchatMid } : {}),
+                ...(m.nymClient ? { nymClient: true } : {}),
                 ...(Array.isArray(m.people) && m.people.length ? { people: m.people.slice() } : {}),
                 ...(m.isNotice && m.notice ? { isNotice: true, notice: { type: m.notice.type, target: m.notice.target, actor: m.notice.actor } } : {}),
                 ...(Array.isArray(m.quoted) && m.quoted.length ? { quoted: m.quoted.slice() } : {}),
@@ -407,6 +410,18 @@
                 || !!(m && m.threadRoot && this._blobDroppedIds instanceof Set && this._blobDroppedIds.has(m.threadRoot));
         },
 
+        _anonSendOwner() {
+            const hex = (v) => (typeof v === 'string' && HEX64.test(v) ? v : '');
+            const A = typeof window !== 'undefined' ? window.NymAccounts : null;
+            const page = A && A.page ? hex(A.page.pubkey) : '';
+            if (page) return page;
+            try { return hex(localStorage.getItem('nym_nostr_login_pubkey')); } catch (_) { return ''; }
+        },
+
+        _anonSendRow(m, owner) {
+            return !!m && m.isOwn === true && !m.isPM && !m.isGroup && typeof m.pubkey === 'string' && HEX64.test(m.pubkey) && m.pubkey !== owner;
+        },
+
         _healHydratedEdits(list, cached) {
             if (!Array.isArray(list)) return false;
             const T = window.NymChatTools;
@@ -427,7 +442,7 @@
                 try { m.timestamp = new Date(m.timestamp); } catch (_) { }
             }
             // Legacy false positive: a real event id means it reached the relays.
-            if (m.deliveryStatus === 'failed' && m.id && !String(m.id).startsWith('failed-')) {
+            if (m.deliveryStatus === 'failed' && (m.isPM || m.isGroup) && m.id && !String(m.id).startsWith('failed-')) {
                 m.deliveryStatus = 'sent';
             }
             if (m.deliveryStatus === 'sending') {
@@ -474,7 +489,9 @@
                 await this._cacheClearStore(s);
             }
             this._bridgeCacheDone = true;
+            this._anonSendPurged = true;
             await this._cachePut('meta', { key: META_BRIDGE_CACHE_PURGED, done: 1 });
+            await this._cachePut('meta', { key: META_ANON_SEND_PURGED, done: 1 });
         },
 
         _pmCursorInvalidate() {
@@ -739,8 +756,21 @@
                         this._bridgeCacheDone = true;
                         continue;
                     }
+                    if (m && m.key === META_ANON_SEND_PURGED) {
+                        this._anonSendPurged = true;
+                        continue;
+                    }
                     if (m && m.key === META_CHANNEL_COVERED && m.map && typeof m.map === 'object' && typeof m.pk === 'string') {
                         this._channelCoveredSaved = { pk: m.pk, map: m.map };
+                        continue;
+                    }
+                    if (m && m.key === 'firstMsgGate' && m.data && typeof m.data === 'object') {
+                        this._fmSaved = m.data;
+                        const g = typeof this._fm === 'function' ? this._fm() : null;
+                        if (g && !this._fmLoaded) {
+                            g.load(m.data);
+                            this._fmLoaded = true;
+                        }
                         continue;
                     }
                     if (m && PM_CURSOR_META_KEYS.includes(m.key) && !this._pmCursorBlocked) {
@@ -926,6 +956,10 @@
                             continue;
                         }
                         if (this.avatarBlobCache.has(a.pubkey)) continue;
+                        if (window.NymMediaNotes && (window.NymMediaNotes.isAvifType(a.blob.type) || window.NymMediaNotes.isAvifUrl(a.sourceUrl))) {
+                            this._cacheDelete('avatars', a.pubkey);
+                            continue;
+                        }
                         if (!this._avatarFitsCache(a.blob.size)) {
                             this._cacheDelete('avatars', a.pubkey);
                             continue;
@@ -943,6 +977,10 @@
                             this._cacheDelete('banners', b.pubkey);
                             continue;
                         }
+                        if (window.NymMediaNotes && (window.NymMediaNotes.isAvifType(b.blob.type) || window.NymMediaNotes.isAvifUrl(b.sourceUrl))) {
+                            this._cacheDelete('banners', b.pubkey);
+                            continue;
+                        }
                         const objectUrl = URL.createObjectURL(b.blob);
                         this.bannerBlobCache.set(b.pubkey, objectUrl);
                     } catch (_) { }
@@ -952,6 +990,7 @@
                 await this._hydrateDedupSets();
                 const bridgeDone = !!this._bridgeCacheDone;
                 const dropCached = this._cachedBlobFilter(channels, bridgeDone);
+                const anonOwner = this._anonSendPurged ? '' : this._anonSendOwner();
                 const bitchatRows = [];
                 const bitchatPmRows = [];
                 const BR = typeof window !== 'undefined' ? window.BitchatReact : null;
@@ -960,10 +999,12 @@
                     let msgs = [];
                     let blobs = 0;
                     let rxDropped = 0;
+                    let anonDropped = 0;
                     const rxKey = !!BR && typeof this._bitchatRxRowKey === 'function' && this._bitchatRxRowKey(c.key);
                     for (const m of c.messages) {
                         await breathe();
                         if (dropCached(m)) { blobs++; continue; }
+                        if (anonOwner && this._anonSendRow(m, anonOwner)) { anonDropped++; continue; }
                         if (rxKey && m && BR.parse(m.content)) { bitchatRows.push({ id: m.id, pubkey: m.pubkey, created_at: m.created_at, content: m.content, author: m.author, key: c.key }); rxDropped++; continue; }
                         msgs.push(this._hydrateMessage(m));
                     }
@@ -974,17 +1015,24 @@
                     // breathe() may have let a live event land for this key; merge so neither side is dropped.
                     this.messages.set(c.key, this._mergeCachedMessages(this.messages.get(c.key), msgs, c.key));
                     loadedChannelKeys.push(c.key);
-                    if (this._healHydratedEdits(this.messages.get(c.key), msgs) || blobs || rxDropped) this.persistChannelMessages(c.key);
+                    if (this._healHydratedEdits(this.messages.get(c.key), msgs) || blobs || rxDropped || anonDropped) this.persistChannelMessages(c.key);
                     if (this.pendingQuote && typeof this._refreshPendingQuote === 'function') this._refreshPendingQuote();
                 }
+                if (typeof this._meshSplitMigrateMessages === 'function') this._meshSplitMigrateMessages();
                 if (!bridgeDone) {
                     this._bridgeCacheDone = true;
                     this._scheduleMsgPersist('meta', META_BRIDGE_CACHE_PURGED, () => this._cachePut('meta', { key: META_BRIDGE_CACHE_PURGED, done: 1 }));
+                }
+                if (anonOwner) {
+                    this._anonSendPurged = true;
+                    this._scheduleMsgPersist('meta', META_ANON_SEND_PURGED, () => this._cachePut('meta', { key: META_ANON_SEND_PURGED, done: 1 }));
                 }
 
                 // Columns only append after first paint, so ask them to reconcile now rather than at the end.
                 if (typeof this._cvScheduleReconcile === 'function') this._cvScheduleReconcile();
 
+                if (typeof this._fmHydrate === 'function') this._fmHydrate(loadedChannelKeys);
+                const held = typeof this._fmHeld === 'function' ? (m) => this._fmHeld(m) : () => false;
                 for (const key of loadedChannelKeys) {
                     const msgs = this.messages.get(key);
                     if (!msgs || !msgs.length) continue;
@@ -993,6 +1041,7 @@
                         await breathe();
                         if (!m) continue;
                         m._spamGated = false;
+                        if (held(m)) continue;
                         const ts = (m.created_at || 0) * 1000;
                         if (ts > lastTs) lastTs = ts;
                     }
@@ -1021,6 +1070,7 @@
                         if (!Array.isArray(rawMsgs)) continue;
                         const msgs = [];
                         let pmRxDropped = 0;
+                        let pmBlockDropped = 0;
                         const pmRxKey = !!BR && typeof p.key === 'string' && p.key.startsWith('pm-') && typeof this._bitchatRxTake === 'function';
                         for (const m of rawMsgs) {
                             await breathe();
@@ -1033,11 +1083,12 @@
                                 }
                                 continue;
                             }
+                            if (typeof this._pmBlockedMessage === 'function' && this._pmBlockedMessage(m)) { pmBlockDropped++; continue; }
                             msgs.push(this._hydrateMessage(m));
                         }
                         // Merged, not skipped, same as the channels above.
                         this.pmMessages.set(p.key, this._mergeCachedMessages(this.pmMessages.get(p.key), msgs, p.key));
-                        if (this._healHydratedEdits(this.pmMessages.get(p.key), msgs) || pmRxDropped) this.persistPMMessages(p.key);
+                        if (this._healHydratedEdits(this.pmMessages.get(p.key), msgs) || pmRxDropped || pmBlockDropped) this.persistPMMessages(p.key);
                         if (this.pendingQuote && typeof this._refreshPendingQuote === 'function') this._refreshPendingQuote();
                         if (typeof this._pruneForeignBotThreads === 'function') this._pruneForeignBotThreads(p.key);
                     }
@@ -1052,8 +1103,8 @@
                             if (!m || m.isOwn || m.isGroup || !m.pubkey) continue;
                             if (m.nymMessageId) this.nymUsers.add(m.pubkey);
                             // The PQ send plan compares this time against the peer's announcement.
-                            if (m.bitchatMessageId) {
-                                this.noteBitchatFormatSeen(m.pubkey, m.created_at || 0);
+                            if (m.bitchatMessageId && m.senderVerified === true) {
+                                this.noteBitchatFormatSeen(m.pubkey, Math.min(m.created_at || 0, Math.floor(Date.now() / 1000)));
                             }
                         }
                     }

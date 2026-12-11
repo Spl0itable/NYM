@@ -14,7 +14,7 @@ const NYM_SETTINGS_SECTION_KEYS = {
         'lightningAddress', 'dmForwardSecrecyEnabled', 'dmTTLSeconds', 'readReceiptsEnabled',
         'readReceiptsScope', 'typingIndicatorsEnabled', 'typingIndicatorsScope', 'acceptPMs',
         'acceptCalls', 'showStatus', 'channelCounts', 'powDifficulty', 'appVerifiedFilter', 'filterPacks',
-        'encryptAtRestPreferred', 'remotePanic', 'spamFilterEnabled', 'spamFilterAggressive', 'spamFilterTs'],
+        'encryptAtRestPreferred', 'remotePanic', 'spamFilterEnabled', 'spamFilterAggressive', 'firstMsgFilter', 'spamFilterTs'],
     messaging: ['groupChatPMOnlyMode', 'threadsEnabled', 'translateLanguage', 'translateFavoriteLanguages',
         'emojiPackFavorites', 'emojiCategoryFavorites', 'favoriteGifs', 'recentEmojis',
         'gesturesEnabled', 'swipeLeftAction', 'swipeRightAction', 'swipeThreshold',
@@ -481,6 +481,7 @@ Object.assign(NYM.prototype, {
         return {
             spamFilterEnabled: ls('nym_spam_filter_enabled') !== 'false',
             spamFilterAggressive: ls('nym_spam_filter_aggressive') !== 'false',
+            firstMsgFilter: ls('nym_first_msg_filter') !== 'false',
             spamFilterTs: ts.spamFilter || 0,
             hidePreviews: ls('nym_hide_previews') === '1',
             hidePreviewsTs: ts.hidePreviews || 0,
@@ -514,6 +515,14 @@ Object.assign(NYM.prototype, {
         this._spamFilterChanged();
     },
 
+    setFirstMsgFilter(on) {
+        this.firstMsgFilter = on !== false;
+        try { localStorage.setItem('nym_first_msg_filter', this.firstMsgFilter ? 'true' : 'false'); } catch (_) { }
+        this._syncSpamFilterUi();
+        this.notePrefChanged('spamFilter');
+        if (typeof this._fmRefreshView === 'function') this._fmRefreshView();
+    },
+
     _spamFilterChanged() {
         if (typeof this._contentFiltersChanged === 'function') this._contentFiltersChanged({ force: true });
         if (typeof this._refreshRenderedVisibility === 'function') this._refreshRenderedVisibility();
@@ -529,6 +538,8 @@ Object.assign(NYM.prototype, {
             agg.checked = this.spamFilterAggressive !== false;
             agg.disabled = !on;
         }
+        const first = document.getElementById('firstMsgFilterToggle');
+        if (first) first.checked = this.firstMsgFilter !== false;
     },
 
     _persistSpamFilter() {
@@ -552,13 +563,19 @@ Object.assign(NYM.prototype, {
             try { set(); } catch (_) { }
             this._prefStampSet(name, typeof remote === 'number' && isFinite(remote) ? remote : 0);
         };
-        stamped('spamFilter', ['spamFilterEnabled', 'spamFilterAggressive'],
-            () => typeof s.spamFilterEnabled === 'boolean' || typeof s.spamFilterAggressive === 'boolean', () => {
+        stamped('spamFilter', ['spamFilterEnabled', 'spamFilterAggressive', 'firstMsgFilter'],
+            () => typeof s.spamFilterEnabled === 'boolean' || typeof s.spamFilterAggressive === 'boolean' || typeof s.firstMsgFilter === 'boolean', () => {
                 if (typeof s.spamFilterEnabled === 'boolean') this.spamFilterEnabled = s.spamFilterEnabled;
                 if (typeof s.spamFilterAggressive === 'boolean') this.spamFilterAggressive = s.spamFilterAggressive;
+                const firstWas = this.firstMsgFilter;
+                if (typeof s.firstMsgFilter === 'boolean') {
+                    this.firstMsgFilter = s.firstMsgFilter;
+                    ls('nym_first_msg_filter', s.firstMsgFilter ? 'true' : 'false');
+                }
                 this._persistSpamFilter();
                 this._syncSpamFilterUi();
                 this._spamFilterChanged();
+                if (firstWas !== this.firstMsgFilter && typeof this._fmRefreshView === 'function') this._fmRefreshView();
             });
         stamped('hidePreviews', ['hidePreviews'], () => typeof s.hidePreviews === 'boolean', () => {
             if (window.NymLayout && typeof window.NymLayout.setHidePreviews === 'function') window.NymLayout.setHidePreviews(s.hidePreviews);
@@ -2839,6 +2856,10 @@ if (typeof window !== 'undefined') {
     SPAM_ACTIONS.onSpamFilterChange = function (_e, t) {
         const n = window.nym;
         if (n && typeof n.setSpamFilter === 'function') n.setSpamFilter({ enabled: !!(t && t.checked) });
+    };
+    SPAM_ACTIONS.onFirstMsgFilterChange = function (_e, t) {
+        const n = window.nym;
+        if (n && typeof n.setFirstMsgFilter === 'function') n.setFirstMsgFilter(!!(t && t.checked));
     };
     SPAM_ACTIONS.onSpamFilterAggressiveChange = function (_e, t) {
         const n = window.nym;

@@ -89,7 +89,7 @@ class ChatToolsStrings {
 }
 
 const List<String> _imageExt = [
-  'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'heic', 'bmp', 'svg'
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'bmp', 'svg'
 ];
 const List<String> _videoExt = ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv'];
 const List<String> _audioExt = [
@@ -240,8 +240,11 @@ List<ContentToken> contentTokens(String? text) {
 bool _isOnce(Map<String, String>? p) =>
     p != null && p['o'] != null && _rxOnceId.hasMatch(p['o']!);
 
+bool _isSealed(Map<String, String>? p) =>
+    p != null && (p['b'] ?? '').isNotEmpty;
+
 bool hasOnceMedia(String? content) =>
-    contentTokens(content).any((t) => _isOnce(t.params));
+    contentTokens(content).any((t) => _isOnce(t.params) || _isSealed(t.params));
 
 class _Kind {
   const _Kind(this.tab, this.kind, [this.note = false]);
@@ -413,7 +416,7 @@ ChatGallery galleryItems(List<ChatToolsMessage> messages) {
     var pos = 0;
     for (final tok in contentTokens(m.content)) {
       if (_inQuote(quote, tok.index)) continue;
-      if (_isOnce(tok.params)) continue;
+      if (_isOnce(tok.params) || _isSealed(tok.params)) continue;
       if (!seen.add(tok.base)) continue;
       final c = _classify(tok);
       final item = GalleryItem(
@@ -589,7 +592,7 @@ List<ExportMediaEntry> exportMediaPlan(List<ChatToolsMessage> messages) {
   final seen = <String>{};
   for (final m in _ordered(messages)) {
     for (final tok in contentTokens(m.content)) {
-      if (_isOnce(tok.params)) continue;
+      if (_isOnce(tok.params) || _isSealed(tok.params)) continue;
       if (seen.contains(tok.base)) continue;
       final c = _classify(tok);
       if (c.tab == 'links') continue;

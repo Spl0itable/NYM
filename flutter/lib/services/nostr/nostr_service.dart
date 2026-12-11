@@ -23,6 +23,7 @@ import '../../features/groups/wrap_outbox.dart';
 import '../../features/identity/pq_registry.dart';
 import '../../features/messages/bridge_block.dart';
 import '../../features/messages/encrypted_blob.dart';
+import '../../features/messages/own_send_refusal.dart';
 import '../../features/messages/server_quiet.dart';
 import '../../features/messages/trust_graph.dart';
 import '../../features/pms/upload_activity.dart';
@@ -31,6 +32,7 @@ import '../../models/channel.dart' as ch;
 import '../../models/nostr_event.dart';
 import '../api/api_client.dart';
 import '../api/api_config.dart';
+import '../api/server_clock.dart';
 import '../relay/relay_connection.dart';
 import '../relay/dm_outbox.dart';
 import '../relay/proxy_down_rule.dart';
@@ -619,6 +621,7 @@ class NostrService {
       p.onPublishCharge = _dmOutbox.charge;
       p.onPublishRateLimited = (id) => _dmOutbox.refused(id);
       p.onPublishAccepted = _dmAccepted;
+      p.onPublishResult = OwnSendRefusals.note;
     }
   }
 
@@ -802,7 +805,7 @@ class NostrService {
     final since24h = nowSec - 86400;
     final channelMode = _channelMode;
     final d1Available = _d1Available;
-    final chSince = d1Available ? nowSec : since24h;
+    final chSince = d1Available ? min(nowSec, ServerClock.nowSec()) : since24h;
     int lim(int n) => d1Available ? 1 : n;
     final self = identity.pubkey;
     const channelKindTags = ['20000', '23333'];
@@ -1009,6 +1012,7 @@ class NostrService {
     if (channelMode != null && channelMode != _channelMode) {
       _channelMode = channelMode;
       changed = true;
+      if (!lowDataMode) applyGeoRelays();
     }
     if (vouchAuthors != null) {
       final next = _sanitizeVouchAuthors(vouchAuthors);
@@ -1172,6 +1176,7 @@ class NostrService {
       p.onShardReconnected = () => _handlers?.onShardReconnected?.call();
       p.retiredSub = _isRetiringMain;
       p.liveSub = _isLiveSub;
+      p.holdSessionBans = () => lowDataMode;
     }
     if (p is RelayPool) {
       p.onLiveSubClosed =
@@ -1179,6 +1184,7 @@ class NostrService {
       p.onLiveSubResent = () => _handlers?.onShardReconnected?.call();
       p.retiredSub = _isRetiringMain;
       p.liveSub = _isLiveSub;
+      p.holdSessionBans = () => lowDataMode;
     }
   }
 
@@ -1229,7 +1235,7 @@ class NostrService {
       _bgRestoreAttempts = 0;
       retryProxyNow();
     }
-    if (p is RelayPool) p.wake();
+    if (p is RelayPool) p.wake(network: network);
   }
 
   bool _switchHold = false;
@@ -2178,14 +2184,10 @@ class NostrService {
     var emitRumor = rumor;
     if (isBitchat) {
       senderVerified = false;
-      final tags = rumor['tags'];
-      if (tags is List &&
-          tags.any((t) => t is List && t.isNotEmpty && t[0] == 'n') &&
-          seal.kind == EventKind.seal &&
-          seal.pubkey == rumorPubkey) {
+      if (seal.kind == EventKind.seal && seal.pubkey == rumorPubkey) {
         sealBindsSender = await _verifier.verify(seal);
+        senderVerified = sealBindsSender;
       }
-      // Decode `bitchat1:` rumor content to text as the PWA does; drop receipt payloads.
       final decoded = _decodeBitchatRumor(rumor);
       if (decoded == null) return;
       emitRumor = decoded;
@@ -2215,32 +2217,8 @@ class NostrService {
     }
   }
 
-  /// Decodes `bitchat1:` content to text (adding an `x` id tag if missing); null for receipts; other content unchanged.
-  Map<String, dynamic>? _decodeBitchatRumor(Map<String, dynamic> rumor) {
-    final content = rumor['content'];
-    if (content is! String || !bitchat.isBitchatPacket(content)) return rumor;
-    final packet = bitchat.decodeBitchatPacket(content);
-    if (packet == null || !packet.isPrivateMessage) return null;
-
-    final next = Map<String, dynamic>.of(rumor);
-    next['content'] = packet.content ?? '';
-    final id = packet.messageId;
-    if (id != null && id.isNotEmpty) {
-      final tags = (rumor['tags'] as List?)
-              ?.whereType<List>()
-              .map((t) => t.map((e) => e.toString()).toList())
-              .toList() ??
-          <List<String>>[];
-      final hasX = tags.any((t) => t.isNotEmpty && t[0] == 'x');
-      if (!hasX) {
-        next['tags'] = [
-          ...tags,
-          ['x', id],
-        ];
-      }
-    }
-    return next;
-  }
+  Map<String, dynamic>? _decodeBitchatRumor(Map<String, dynamic> rumor) =>
+      bitchat.bitchatRumorAsNym(rumor);
 
   /// Requests recent kind-0s for [pubkeys]; best-effort, auto-closing.
   Future<Set<String>?> fetchProfiles(List<String> pubkeys,
@@ -3413,11 +3391,15 @@ class NostrService {
       _adoptGeoRelays(cached.relays, cached.vetted);
       final age = DateTime.now().difference(cached.fetchedAt);
       if (!force && !age.isNegative && age < geoRelayCacheTtl) {
+        if (cached.vetted.isEmpty) _refreshGeoRelaysLater(csvFetcher);
         return geoRelays;
       }
     }
 
-    var dirs = await _apiClient.geoRelayDirectories();
+    var dirs = (upstream: const <GeoRelay>[], vetted: const <GeoRelay>[]);
+    try {
+      dirs = await _apiClient.geoRelayDirectories();
+    } catch (_) {}
     if (dirs.upstream.isEmpty && csvFetcher != null) {
       // Direct fallback; the vetted list is best-effort.
       try {
@@ -3435,10 +3417,27 @@ class NostrService {
       }
     }
     if (dirs.upstream.isNotEmpty) {
-      _adoptGeoRelays(dirs.upstream, dirs.vetted);
-      await _saveGeoRelayCache(dirs.upstream, dirs.vetted);
+      final vetted =
+          dirs.vetted.isNotEmpty ? dirs.vetted : List.of(_geoRelaysVetted);
+      _adoptGeoRelays(dirs.upstream, vetted);
+      if (dirs.vetted.isNotEmpty || vetted.isEmpty) {
+        await _saveGeoRelayCache(dirs.upstream, dirs.vetted);
+      }
     }
     return geoRelays;
+  }
+
+  bool _geoRelayRefreshing = false;
+
+  void _refreshGeoRelaysLater(Future<String> Function(Uri url)? csvFetcher) {
+    if (_geoRelayRefreshing) return;
+    _geoRelayRefreshing = true;
+    unawaited(fetchGeoRelays(csvFetcher: csvFetcher, force: true)
+        .then((_) {
+          if (!_stopped && !lowDataMode) applyGeoRelays();
+        })
+        .catchError((_) {})
+        .whenComplete(() => _geoRelayRefreshing = false));
   }
 
   /// Installs both directories; [geoRelays] is their union for sharding.
@@ -3475,6 +3474,7 @@ class NostrService {
   /// Geo relay urls to shard: current ones only in low-data mode, else all with current first.
   List<String> _geoRelayUrlsForPool() {
     if (lowDataMode) return currentGeoRelays.toList();
+    if (!_channelMode) return const [];
     final urls = <String>[
       for (final r in geoRelays) r.url,
     ];

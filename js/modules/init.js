@@ -80,6 +80,7 @@ Object.assign(NYM.prototype, {
             }
             if (typeof this._awaitConvRestore === 'function') this._awaitConvRestore();
             if (typeof this._hydrateUnreadCounts === 'function') this._hydrateUnreadCounts();
+            if (typeof this._meshSplitMigrateState === 'function') this._meshSplitMigrateState();
             if (typeof this.initMeshUI === 'function') this.initMeshUI();
             // Returning to the app is when to retry place names that failed earlier, including abandoned ones.
             document.addEventListener('visibilitychange', () => {

@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/nym_colors.dart';
 import '../i18n/i18n.dart';
+import '../messages/avif.dart' show isAvifData;
 import '../messages/format/audio_message.dart';
 import '../messages/format/nym_format.dart';
+import 'bitchat_media.dart';
 import 'media_note_files.dart';
 import 'media_note_host.dart';
 import 'media_notes.dart';
@@ -56,6 +58,7 @@ class MediaNoteView extends StatelessWidget {
             fontSize: 12),
       );
     }
+    if (note.sealed) return BitchatMediaCard(note: note);
     if (note.once) return ViewOnceCard(note: note);
     switch (note.kind) {
       case 'voice':
@@ -82,7 +85,9 @@ class _LocalPhoto extends StatelessWidget {
       future: MediaNoteFiles.readLocal(path),
       builder: (context, snap) {
         final bytes = snap.data;
-        if (bytes == null) return const SizedBox(width: 160, height: 120);
+        if (bytes == null || isAvifData(bytes)) {
+          return const SizedBox(width: 160, height: 120);
+        }
         return ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: ConstrainedBox(

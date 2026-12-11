@@ -584,11 +584,32 @@ Object.assign(NYM.prototype, {
         }
         if (this._giNoMedia && this._giNoMedia.has(pubkey)) return this.generateAvatarSvg(pubkey);
         const custom = this.userAvatars.get(pubkey);
-        if (custom) return this._profileMediaUrl(custom);
+        if (custom) return this._profileMediaUrl(custom) || this.generateAvatarSvg(pubkey);
         return this.generateAvatarSvg(pubkey);
     },
 
+    _mediaIsAvif(url) {
+        const MN = window.NymMediaNotes;
+        if (!url || !MN) return false;
+        return MN.isAvifUrl(url) || !!(this._avifMediaUrls && this._avifMediaUrls.has(url));
+    },
+
+    _noteAvifMedia(url) {
+        if (!this._avifMediaUrls || this._avifMediaUrls.size > 4000) this._avifMediaUrls = new Set();
+        this._avifMediaUrls.add(url);
+    },
+
+    async _blobIsAvif(blob) {
+        const MN = window.NymMediaNotes;
+        if (!blob || !MN) return false;
+        if (MN.isAvifType(blob.type)) return true;
+        let head = new Uint8Array(0);
+        try { head = new Uint8Array(await blob.slice(0, 64).arrayBuffer()); } catch (_) { }
+        return MN.isAvifBytes(head);
+    },
+
     _profileMediaUrl(url) {
+        if (this._mediaIsAvif(url)) return null;
         if (typeof url !== 'string' || !/^https?:/i.test(url)) return url;
         return this._mediaProxyDown() ? url : this.getProxiedMediaUrl(url);
     },
@@ -684,6 +705,7 @@ Object.assign(NYM.prototype, {
         if (this.isVerifiedBot(pubkey)) return Promise.resolve();
         if (this._giNoMedia && this._giNoMedia.has(pubkey)) return Promise.resolve();
         if (this.avatarBlobCache.has(pubkey)) return Promise.resolve();
+        if (this._mediaIsAvif(url)) return Promise.resolve();
         if (this._avatarTooBig && this._avatarTooBig.get(pubkey) === url) return Promise.resolve();
         if (this.avatarBlobInflight.has(pubkey)) return this.avatarBlobInflight.get(pubkey);
         if (!this._avatarFetchFailed) this._avatarFetchFailed = new Map();
@@ -691,8 +713,13 @@ Object.assign(NYM.prototype, {
         const repeatFailure = !!failed && failed.url === url;
         if (repeatFailure && (Date.now() - failed.at) < this._avatarRetryMs(failed.n)) return Promise.resolve();
         const p = this._fetchProfileMedia(url)
-            .then(blob => {
+            .then(async (blob) => {
                 this._avatarFetchFailed.delete(pubkey);
+                if (await this._blobIsAvif(blob)) {
+                    this._noteAvifMedia(url);
+                    this.updateRenderedAvatars(pubkey, url);
+                    return;
+                }
                 if (!this._avatarFitsCache(blob.size)) {
                     this._noteAvatarTooBig(pubkey, url);
                     this.updateRenderedAvatars(pubkey, url);
@@ -721,8 +748,14 @@ Object.assign(NYM.prototype, {
         if (this._giNoMedia && this._giNoMedia.has(pubkey)) return Promise.resolve();
         if (this.bannerBlobCache.has(pubkey)) return Promise.resolve();
         if (this.bannerBlobInflight.has(pubkey)) return this.bannerBlobInflight.get(pubkey);
+        if (this._mediaIsAvif(url)) return Promise.resolve();
         const p = this._fetchProfileMedia(url)
-            .then(blob => {
+            .then(async (blob) => {
+                if (await this._blobIsAvif(blob)) {
+                    this._noteAvifMedia(url);
+                    if (typeof this.updateRenderedBanner === 'function') this.updateRenderedBanner(pubkey);
+                    return;
+                }
                 const old = this.bannerBlobCache.get(pubkey);
                 if (old) URL.revokeObjectURL(old);
                 const objectUrl = URL.createObjectURL(blob);
@@ -809,6 +842,8 @@ Object.assign(NYM.prototype, {
     },
 
     _blossomTypeAllowed(type) {
+        const MN = window.NymMediaNotes;
+        if (MN && MN.isAvifType(type)) return false;
         return type === 'application/octet-stream' || ['image/', 'video/', 'audio/'].some(p => type.startsWith(p));
     },
 
@@ -866,6 +901,15 @@ Object.assign(NYM.prototype, {
 
     async _uploadWithFallback(file, hashHex, signal) {
         const MN = window.NymMediaNotes;
+        if (MN && file) {
+            let head = new Uint8Array(0);
+            try { if (typeof file.slice === 'function') head = new Uint8Array(await file.slice(0, 64).arrayBuffer()); } catch (_) { }
+            if (MN.isAvifImage({ url: file.name || '', type: file.type || '', head })) {
+                const err = new Error('Content type not allowed: image/avif');
+                err.status = 415;
+                throw err;
+            }
+        }
         const failures = [];
         if (!this._blossomRejects) this._blossomRejects = new Set();
         const type = this._blossomType(file);
@@ -1271,7 +1315,7 @@ Object.assign(NYM.prototype, {
         if (!safePk) return;
         if (this._giNoMedia && this._giNoMedia.has(pubkey)) return;
         if (this.isVerifiedBot(pubkey)) avatarUrl = this.verifiedBot.picture;
-        else avatarUrl = this._profileMediaUrl(avatarUrl);
+        else avatarUrl = this._profileMediaUrl(avatarUrl) || this.generateAvatarSvg(pubkey);
         if (!this._avatarUpdateQueue) this._avatarUpdateQueue = new Map();
         this._avatarUpdateQueue.set(safePk, { url: avatarUrl, pubkey });
         if (this._avatarUpdateRaf) return;
@@ -1333,7 +1377,7 @@ Object.assign(NYM.prototype, {
         return new File([file], file.name || 'image', { type });
     },
 
-    async uploadAvatar(file) {
+    async uploadAvatar(file, opts) {
         try {
             file = await this._profileImageFile(file);
             const arrayBuffer = await file.arrayBuffer();
@@ -1349,8 +1393,10 @@ Object.assign(NYM.prototype, {
             this._lsSave('nym_avatar_url', url);
             this.updateSidebarAvatar();
             this.updateRenderedAvatars(this.pubkey, url);
-            await this.saveToNostrProfile();
-            this.publishAvatarUpdate(url);
+            if (!this._profileEditHeld(opts)) {
+                await this.saveToNostrProfile();
+                this.publishAvatarUpdate(url);
+            }
 
             this._mirrorBlobBackground(hashHex, url, server).catch(() => { });
             return url;
@@ -1360,18 +1406,23 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    removeAvatar() {
+    removeAvatar(opts) {
         this._avatarCacheDrop(this.pubkey);
         this.userAvatars.delete(this.pubkey);
         if (typeof this.deleteCachedAvatar === 'function') this.deleteCachedAvatar(this.pubkey);
         localStorage.removeItem('nym_avatar_url');
         this.updateSidebarAvatar();
         this.updateRenderedAvatars(this.pubkey, this.getAvatarUrl(this.pubkey));
+        if (this._profileEditHeld(opts)) return;
         this.saveToNostrProfile();
         this.publishAvatarUpdate('');
     },
 
-    async uploadBanner(file) {
+    _profileEditHeld(opts) {
+        return !!(opts && typeof opts.hold === 'function' && opts.hold());
+    },
+
+    async uploadBanner(file, opts) {
         try {
             file = await this._profileImageFile(file);
             const arrayBuffer = await file.arrayBuffer();
@@ -1386,7 +1437,7 @@ Object.assign(NYM.prototype, {
             this.userBanners.set(this.pubkey, url);
             this.cacheBannerImage(this.pubkey, url);
             this._lsSave('nym_banner_url', url);
-            await this.saveToNostrProfile();
+            if (!this._profileEditHeld(opts)) await this.saveToNostrProfile();
 
             this._mirrorBlobBackground(hashHex, url, server).catch(() => { });
             return url;
@@ -1396,17 +1447,28 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    removeBanner() {
+    removeBanner(opts) {
         const oldBlob = this.bannerBlobCache.get(this.pubkey);
         if (oldBlob) { URL.revokeObjectURL(oldBlob); this.bannerBlobCache.delete(this.pubkey); }
         this.userBanners.delete(this.pubkey);
         localStorage.removeItem('nym_banner_url');
+        if (this._profileEditHeld(opts)) return;
         this.saveToNostrProfile();
     },
 
     async uploadWallpaper(file) {
         const minWidth = 1920;
         const minHeight = 1080;
+
+        const MN = window.NymMediaNotes;
+        if (MN && file) {
+            let head = new Uint8Array(0);
+            try { if (typeof file.slice === 'function') head = new Uint8Array(await file.slice(0, 64).arrayBuffer()); } catch (_) { }
+            if (MN.isAvifImage({ url: file.name || '', type: file.type || '', head })) {
+                this.displaySystemMessage(this.uiText('Failed to upload wallpaper: {error}', { error: 'Content type not allowed: image/avif' }));
+                return null;
+            }
+        }
 
         const validSize = await new Promise((resolve) => {
             const img = new Image();
@@ -1453,7 +1515,7 @@ Object.assign(NYM.prototype, {
         let targetImage = '';
         if (presets.includes(type)) {
             targetClass = `wallpaper-pattern-${type}`;
-        } else if (type === 'custom' && (this.wallpaperBlobUrl || customUrl)) {
+        } else if (type === 'custom' && (this.wallpaperBlobUrl || (customUrl && !this._mediaIsAvif(customUrl)))) {
             targetClass = 'has-custom-wallpaper';
             const isLight = document.body.classList.contains('light-mode');
             const overlay = isLight
@@ -1522,13 +1584,24 @@ Object.assign(NYM.prototype, {
         try {
             const entry = await this._cacheGetOne('meta', 'customWallpaper');
             if (entry && entry.blob && entry.url === customUrl) {
+                if (await this._blobIsAvif(entry.blob)) {
+                    this._noteAvifMedia(customUrl);
+                    this._clearWallpaperCache();
+                    return;
+                }
                 if (this._wallpaperCachedUrl !== customUrl) {
                     this._setWallpaperBlobUrl(entry.blob);
                 }
             } else {
+                if (this._mediaIsAvif(customUrl)) return;
                 const res = await fetch(customUrl);
                 if (!res.ok) return;
                 const blob = await res.blob();
+                if (await this._blobIsAvif(blob)) {
+                    this._noteAvifMedia(customUrl);
+                    if ((localStorage.getItem('nym_wallpaper_type') || '') === 'custom') this.applyWallpaper('custom', customUrl);
+                    return;
+                }
                 await this._persistWallpaperBlob(blob, customUrl);
                 this._setWallpaperBlobUrl(blob);
             }
@@ -1578,6 +1651,7 @@ Object.assign(NYM.prototype, {
         try {
             for (const rec of records) {
                 if (signal.aborted) break;
+                if (rec.status === 'failed') continue;
                 await this._uploadOneAttachment(rec, signal);
             }
         } finally {
@@ -1947,7 +2021,6 @@ Object.assign(NYM.prototype, {
         const known = this.users.get(pk);
         const excluded = (this.blockedUsers && this.blockedUsers.has(pk)) || this._userListHidden(pk, known && known.nym ? known.nym : '');
         const own = [this.pubkey];
-        if (this._anonOwnKeys) this._anonOwnKeys.forEach((k) => own.push(k));
         const verdict = this._geoPresenceTracker.ingest(event, { nowMs: now, verified: true, own, excluded: excluded ? [pk] : [] });
         if (!verdict.ok) return;
         const channel = verdict.channel;
@@ -2027,7 +2100,6 @@ Object.assign(NYM.prototype, {
         add(this.pubkey);
         add(this.currentPM);
         const each = (c) => { if (c && typeof c.forEach === 'function') c.forEach((_v, k) => add(typeof k === 'string' ? k : _v)); };
-        each(this._anonOwnKeys);
         each(this.friends);
         each(this.blockedUsers);
         each(this.verifiedBotPubkeys);

@@ -42,6 +42,7 @@ import 'services/platform/deep_link_target.dart';
 import 'services/platform/heartbeat.dart';
 import 'services/platform/deep_links.dart';
 import 'state/app_state.dart';
+import 'state/network_down.dart';
 import 'state/nostr_controller.dart';
 import 'state/settings_provider.dart';
 import 'widgets/common/hit_slop.dart';
@@ -83,15 +84,22 @@ class _NymchatAppState extends ConsumerState<NymchatApp>
     registerGroupInvitesPrompter(_navKey);
     registerBotLongGatePrompter(_navKey);
     _backgroundConnectivity = ref.read(backgroundConnectivityServiceProvider);
+    final launch = NetworkDownLaunch(ref.read(networkDownProvider.notifier));
     _backgroundConnectivity.onNetworkChanged(() {
+      launch.noteEvent();
       try {
         ref.read(nostrControllerProvider).onNetworkChanged();
       } catch (_) {}
     }, onLost: () {
+      launch.noteEvent();
       try {
         ref.read(nostrControllerProvider).onNetworkLost();
       } catch (_) {}
     });
+    final token = launch.begin();
+    unawaited(_backgroundConnectivity.networkUp().then((up) {
+      if (mounted) launch.apply(token, up);
+    }));
     ref.read(connNoticeGateProvider);
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_onPresenceKey);

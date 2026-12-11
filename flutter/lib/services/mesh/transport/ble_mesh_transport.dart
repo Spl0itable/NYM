@@ -8,7 +8,7 @@ import 'bluetooth_name_repair.dart';
 import 'mesh_transport.dart';
 
 /// Production BLE transport running both GATT roles at once, bitchat's dual-role flood; frames are opaque here.
-class BleMeshTransport implements MeshTransport {
+class BleMeshTransport implements MeshTransport, MeshLinkTransport {
   /// [advertisedName] is our peerID; bitchat advertises it as the BLE device name.
   BleMeshTransport(String advertisedName)
       : _advertisedNameString = advertisedName;
@@ -177,9 +177,23 @@ class BleMeshTransport implements MeshTransport {
   }
 
   @override
-  Future<void> broadcast(Uint8List frame) async {
+  Future<void> broadcast(Uint8List frame) => _write(frame);
+
+  @override
+  Future<void> broadcastExcept(Uint8List frame, String exceptLinkId) =>
+      _write(frame, except: exceptLinkId);
+
+  @override
+  Future<void> sendTo(String linkId, Uint8List frame) =>
+      _write(frame, only: linkId);
+
+  Future<void> _write(Uint8List frame, {String? except, String? only}) async {
+    bool skip(String id) =>
+        (except != null && id == except) || (only != null && id != only);
     // As central: write to every connected peripheral.
-    for (final link in _centralLinks.values.toList()) {
+    for (final entry in _centralLinks.entries.toList()) {
+      if (skip(entry.key)) continue;
+      final link = entry.value;
       try {
         await _central.writeCharacteristic(
           link.peripheral,
@@ -194,7 +208,9 @@ class BleMeshTransport implements MeshTransport {
     // As peripheral: notify every subscribed central.
     final characteristic = _localCharacteristic;
     if (characteristic != null) {
-      for (final central in _subscribedCentrals.values.toList()) {
+      for (final entry in _subscribedCentrals.entries.toList()) {
+        if (skip(entry.key)) continue;
+        final central = entry.value;
         try {
           await _peripheral.notifyCharacteristic(
             central,

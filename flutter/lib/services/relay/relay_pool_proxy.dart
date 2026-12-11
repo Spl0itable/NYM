@@ -23,6 +23,7 @@ import 'relay_connection.dart'
 import 'relay_message.dart';
 import 'relay_pool.dart';
 import 'relay_stats.dart';
+import 'session_bans.dart';
 
 export '../../core/utils/utf8_length.dart' show utf8ByteLength;
 
@@ -65,15 +66,13 @@ List<RelayShard> shardRelaysByRole(
   int chunkSize = RelayConfig.relaysPerWorker,
 }) {
   bool isValid(String url) =>
-      url.startsWith('wss://') &&
-      !_blockedRelays.contains(url) &&
-      !permanentBlacklist.contains(url);
+      url.startsWith('wss://') && !_blockedRelays.contains(url);
 
   final geoSet = <String>{
     for (final u in geoRelayUrls)
       if (isValid(u)) u
   };
-  final appValid = isValid(appRelay);
+  final appValid = isValid(appRelay) && !permanentBlacklist.contains(appRelay);
 
   // Critical = default relays plus DM relays, excluding the app relay.
   final critical = <String>[
@@ -175,14 +174,17 @@ List<RelayShard> shardRelaysByRole(
         dmRelays: const []));
   }
 
-  final kept = RelayBlock.filterShards<RelayShard>(
-    shards,
-    RelayBlock.toSet(blocked),
-    relaysOf: (s) => s.relays,
-    dmRelaysOf: (s) => s.dmRelays,
-    rebuild: (s, relays, dmRelays) => RelayShard(
-        id: s.id, role: s.role, relays: relays, dmRelays: dmRelays),
-  );
+  List<RelayShard> drop(List<RelayShard> from, Set<String> set) =>
+      RelayBlock.filterShards<RelayShard>(
+        from,
+        set,
+        relaysOf: (s) => s.relays,
+        dmRelaysOf: (s) => s.dmRelays,
+        rebuild: (s, relays, dmRelays) => RelayShard(
+            id: s.id, role: s.role, relays: relays, dmRelays: dmRelays),
+      );
+  final kept = drop(drop(shards, RelayBlock.toSet(permanentBlacklist)),
+      RelayBlock.toSet(blocked));
   if (kept.isEmpty) {
     return [
       RelayShard(
@@ -1124,6 +1126,20 @@ class RelayPoolProxy implements PoolTransport {
 
   void Function()? onProxyUnreachable;
 
+  bool Function()? holdSessionBans;
+
+  late final SessionBans _sessionBans = SessionBans(
+      _now, _releaseSessionBans, () => holdSessionBans?.call() ?? false);
+
+  void _releaseSessionBans(List<String> urls) {
+    if (_disposed) return;
+    var changed = false;
+    for (final url in urls) {
+      if (_permanentBlacklist.remove(url)) changed = true;
+    }
+    if (changed) _reconcileShards();
+  }
+
   /// Fires once when a shard first confirms the proxy, for background-restore promotion.
   void Function()? onProxyConnected;
 
@@ -1278,6 +1294,7 @@ class RelayPoolProxy implements PoolTransport {
 
   void wake({bool network = false}) {
     if (_disposed || _livenessHeld) return;
+    if (network) _sessionBans.expire(all: true);
     final now = _now();
     for (final sock in _sockets.toList()) {
       sock.forgetFailures();
@@ -1694,6 +1711,7 @@ class RelayPoolProxy implements PoolTransport {
     if (_mustHold) {
       return _held.hold((via) => via.publishDm(event), event: event);
     }
+    _trackSentEventKind(event);
     return _broadcast(PoolFrame.dmEvent(event), eventId: event.id);
   }
 
@@ -1705,6 +1723,7 @@ class RelayPoolProxy implements PoolTransport {
       return _held.hold((via) => via.publishGeo(event, closestRelayUrls),
           event: event);
     }
+    _trackSentEventKind(event);
     onPublishCharge?.call(1);
     if (closestRelayUrls.isEmpty) {
       return _broadcast(PoolFrame.event(event), eventId: event.id);
@@ -1729,6 +1748,7 @@ class RelayPoolProxy implements PoolTransport {
   @override
   Future<void> disconnectAll() async {
     _disposed = true;
+    _sessionBans.stop();
     _liveRetry.dispose();
     _releaseLiveWaiters();
     _held.dropAll();
@@ -1748,6 +1768,7 @@ class RelayPoolProxy implements PoolTransport {
   /// Closes shard sockets but keeps [Subscription]s alive for the proxy/direct swap.
   Future<void> disconnectSocketsOnly() async {
     _disposed = true;
+    _sessionBans.stop();
     _liveRetry.dispose();
     _releaseLiveWaiters();
     _stopSampler();
@@ -1899,15 +1920,39 @@ class RelayPoolProxy implements PoolTransport {
   static bool _isUnsupportedKind(String reason) =>
       isUnsupportedKindRejection(reason);
 
+  bool _bansRelay(String reason) =>
+      !isAuthRejection(reason) &&
+      !isRateLimitReason(reason) &&
+      isRelayWideRejectionLikeWeb(reason);
+
+  bool _subScoped(String subId) =>
+      _activeFilters[subId]?.any((f) =>
+          (f.authors?.isNotEmpty ?? false) ||
+          (f.tags['p']?.isNotEmpty ?? false) ||
+          (f.tags['#p']?.isNotEmpty ?? false)) ??
+      false;
+
   void _banRelay(String? url, String reason) {
     if (url == null || !url.startsWith('wss://')) return;
     if (url == RelayConfig.appRelay) return;
-    if (RelayConfig.defaultRelays.contains(url) || _dmRelays.contains(url)) {
+    if (RelayConfig.defaultRelays.contains(url) ||
+        _dmRelays.contains(url) ||
+        _added.contains(url)) {
       return;
     }
     if (!_permanentBlacklist.add(url)) return;
+    _sessionBans.note(url);
     debugPrint('[RelayPoolProxy] dropping $url for the session: $reason');
     _reconcileShards();
+  }
+
+  void _recordWriteRefusal(String? url, String eventId) {
+    if (url == null || url == RelayConfig.appRelay) return;
+    if (RelayConfig.defaultRelays.contains(url) || _dmRelays.contains(url)) {
+      return;
+    }
+    if (_sentEventKinds[eventId] == EventKind.giftWrap) return;
+    _recordEventKindRejection(url, eventId);
   }
 
   /// The explicit kind number in [reason], if any.
@@ -2120,10 +2165,12 @@ class RelayPoolProxy implements PoolTransport {
         {
           // A kind-flavored CLOSED reason feeds the per-relay kind blacklist.
           final id = _parentSubId(subId);
-          if (_isUnsupportedKind(reason)) {
-            _recordUnsupportedKindRejection(relayUrl, id, reason);
-          } else if (isRelayWideRejection(reason)) {
-            _banRelay(relayUrl, reason);
+          if (!isAuthRejection(reason)) {
+            if (_isUnsupportedKind(reason)) {
+              _recordUnsupportedKindRejection(relayUrl, id, reason);
+            } else if (_bansRelay(reason) && !_subScoped(id)) {
+              _banRelay(relayUrl, reason);
+            }
           }
           _stampShardLatency(id, sock.shard.id);
           _subscriptions[id]?.onEose(sock.shard.id, closed: true);
@@ -2137,14 +2184,16 @@ class RelayPoolProxy implements PoolTransport {
           onPublishRateLimited?.call(id);
         }
         // Proxy publish() doesn't await OKs; a kind-flavored reason feeds the blacklist regardless of accepted.
-        if (_isUnsupportedKind(message)) {
-          _recordEventKindRejection(relayUrl, id);
-        } else if (isRelayWideRejection(message)) {
-          _banRelay(relayUrl, message);
+        if (!isAuthRejection(message)) {
+          if (_isUnsupportedKind(message)) {
+            _recordEventKindRejection(relayUrl, id);
+          } else if (isWriteRefusal(accepted, message)) {
+            _recordWriteRefusal(relayUrl, id);
+          }
         }
         break;
       case PoolNotice(:final reason, :final relayUrl):
-        if (!_isUnsupportedKind(reason) && isRelayWideRejection(reason)) {
+        if (!_isUnsupportedKind(reason) && _bansRelay(reason)) {
           _banRelay(relayUrl, reason);
         }
         break;
@@ -2161,7 +2210,15 @@ class RelayPoolProxy implements PoolTransport {
         break;
       case PoolRelayBan(:final url):
         // Mirror the proxy's permanent ban so future shard layouts exclude the relay.
-        _permanentBlacklist.add(url);
+        if (url == RelayConfig.appRelay ||
+            RelayConfig.defaultRelays.contains(url) ||
+            _added.contains(url)) {
+          break;
+        }
+        if (_permanentBlacklist.add(url)) {
+          _sessionBans.note(url);
+          _reconcileShards();
+        }
         break;
       case PoolRetract(:final eventId):
         onEventRetracted?.call(eventId);

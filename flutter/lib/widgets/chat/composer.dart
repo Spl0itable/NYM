@@ -29,7 +29,9 @@ import '../common/nym_label.dart';
 import '../nym_icons.dart';
 import '../../features/ai_consent/ai_consent.dart';
 import '../../features/autocomplete/autocomplete_dropdown.dart';
+import '../../features/mesh/mesh_channel.dart';
 import '../../features/mesh/mesh_controller.dart';
+import '../../features/mesh/mesh_screen.dart' show promptMeshGroupPassword;
 import '../../features/autocomplete/autocomplete_queries.dart';
 import '../../features/channels/geohash_place_cache.dart'
     show geohashPlaceCacheProvider;
@@ -44,11 +46,13 @@ import '../../features/commands/command_i18n.dart';
 import '../../features/commands/command_palette.dart';
 import '../../features/commands/command_registry.dart';
 import '../../features/composer/composer_conn.dart';
+import '../../state/network_down.dart';
 import '../../features/composer/composer_menus.dart';
 import '../../features/composer/composer_model.dart';
 import '../../features/composer/send_as_model.dart';
 import '../../features/send_as/send_as_service.dart' show SendAsResult;
 import '../../features/accounts/account_host.dart' show accountsProvider;
+import '../../services/api/api_client.dart' show ApiException;
 import '../../services/relay/queued_sends.dart';
 import '../../features/dm_polls/dm_polls_providers.dart';
 import '../../features/dm_polls/dm_polls_service.dart' show DmPollsService;
@@ -73,6 +77,8 @@ import '../../features/media_notes/voice_recorder.dart';
 import '../../features/messages/format/message_content.dart'
     show InlineEmojiText, TimestampChip, openFullscreenMedia, proxiedMedia;
 import '../../features/messages/format/nym_format.dart' show NymFormat;
+import '../../features/messages/avif.dart'
+    show avifRefusedText, avifUploadRefusal;
 import '../../features/messages/inline_network_image.dart';
 import '../../features/nymbot/nymbot_models.dart';
 import '../../features/pms/upload_activity.dart';
@@ -133,10 +139,12 @@ Set<String> groupMentionPriority(AppStateNotifier app, Group g) => app
     .toSet();
 
 String composerHint(ChatView view, ActiveThread? thread,
-    {required bool botDm, required bool threadsOn}) {
+    {required bool botDm, required bool threadsOn, String conn = ''}) {
   if (threadsOn && thread != null && thread.view == view) {
     return tr('Reply in thread...');
   }
+  final cue = ComposerConnStrings.cueFor(conn);
+  if (cue.isNotEmpty) return tr(cue);
   if (botDm) return tr('Message Nymbot, ? for commands...');
   if (view.kind != ViewKind.channel) return tr('Message, / for commands...');
   return tr('Message, / for commands, ? for Nymbot...');
@@ -1134,7 +1142,7 @@ class _ComposerState extends ConsumerState<Composer>
     }
     final meshBridge = ref.read(meshControllerProvider.notifier).bridge;
     final view = ref.read(appStateProvider).view;
-    if (meshBridge != null && meshBridge.shouldSendOverMesh(view)) {
+    if (meshBridge != null && meshBridge.meshOnly(view)) {
       unawaited(_sendGifOverMesh(view, gif.url));
       return;
     }
@@ -1562,6 +1570,14 @@ class _ComposerState extends ConsumerState<Composer>
       _onSystemMessage(blocked);
       return;
     }
+    final view = ref.read(appStateProvider).view;
+    final meshBridge = ref.read(meshControllerProvider.notifier).bridge;
+    if (meshBridge != null &&
+        !typed.trim().startsWith('/') &&
+        meshBridge.groupLocked(view)) {
+      await promptMeshGroupPassword(context, ref, view.id.toLowerCase());
+      return;
+    }
 
     var composed = typed;
     if (urls.isNotEmpty) {
@@ -1653,43 +1669,6 @@ class _ComposerState extends ConsumerState<Composer>
     return content;
   }
 
-  Future<void> _sendAnon() async {
-    if (!_anonEligible) return;
-    final typed = _draftText();
-    if (hasPendingUploads) {
-      _onSystemMessage(
-          tr('Still uploading — send again once the attachments finish.'));
-      return;
-    }
-    final urls = attachmentUrls;
-    if (!_refreshQuote()) return;
-    if (typed.trim().isEmpty && urls.isEmpty && _pendingQuote == null) return;
-    final controller = ref.read(nostrControllerProvider);
-    var composed = typed;
-    if (urls.isNotEmpty) {
-      final needsSpace = composed.isNotEmpty && !composed.endsWith(' ');
-      composed = '$composed${needsSpace ? ' ' : ''}${urls.join(' ')}';
-    }
-    final quote = _pendingQuote;
-    final content = _composeOutgoing(composed);
-    if (!await _consentFor(content, quote)) return;
-    if (!mounted) return;
-    unawaited(controller.sendCurrentPseudonymous(content).then((sent) {
-      if (!sent) return;
-      Haptics.light();
-      showToast(tr(ComposerStrings.sentAnon));
-    }));
-    _pushSentHistory(content);
-    _controller.clear();
-    _endAllUploadActivities();
-    _attachments.clear();
-    _popout = false;
-    _syncPopoutPortal();
-    _hideOverlay();
-    setState(() {});
-    _focus.requestFocus();
-  }
-
   void _openSendLater() {
     if (_pendingEdit != null) return;
     if (hasPendingUploads) {
@@ -1740,19 +1719,6 @@ class _ComposerState extends ConsumerState<Composer>
     ));
   }
 
-  bool get _anonEligible {
-    final view = _chatView();
-    final mesh =
-        ref.read(meshControllerProvider.notifier).bridge?.shouldSendOverMesh(view) ??
-            false;
-    return canSendAnon(
-      loggedIn: ref.read(nostrControllerProvider).identity?.loginMethod != null,
-      surface: mediaSurface(view),
-      editing: _pendingEdit != null,
-      mesh: view.kind == ViewKind.channel && mesh,
-    );
-  }
-
   /// The underlying upload isn't cancellable, so a cancelled result is discarded when it resolves.
   bool _uploadCancelled = false;
 
@@ -1769,6 +1735,8 @@ class _ComposerState extends ConsumerState<Composer>
 
   Future<({Uint8List bytes, String type, ComposerUploadVariant variant})>
       _prepareUpload(ComposerAttachment a, Uint8List original) async {
+    final refused = avifUploadRefusal(original, a.contentType);
+    if (refused != null) throw ApiException('upload', 415, refused);
     a.originalSize = original.length;
     if (!a.isVideo && !a.compressionTried) {
       a.compressionTried = true;
@@ -1829,7 +1797,7 @@ class _ComposerState extends ConsumerState<Composer>
           .uploadImage(prepared.bytes, contentType: prepared.type);
     } catch (e) {
       url = null;
-      a.error = e.toString();
+      a.error = e is ApiException && e.body.isNotEmpty ? e.body : e.toString();
     } finally {
       _endUploadActivity(a);
     }
@@ -1895,7 +1863,11 @@ class _ComposerState extends ConsumerState<Composer>
     // Mesh view has no Blossom server, so send the media over the mesh as a file.
     final meshBridge = ref.read(meshControllerProvider.notifier).bridge;
     final view = ref.read(appStateProvider).view;
-    if (meshBridge != null && meshBridge.shouldSendOverMesh(view)) {
+    if (meshBridge == null && isBluetoothMeshView(view)) {
+      _onSystemMessage(tr(kMeshNotRunning));
+      return;
+    }
+    if (meshBridge != null && meshBridge.meshOnly(view)) {
       for (final f in picked) {
         Uint8List bytes;
         try {
@@ -1905,6 +1877,10 @@ class _ComposerState extends ConsumerState<Composer>
         }
         if (bytes.isEmpty) continue;
         final mime = f.mimeType ?? _guessImageMime(f.name);
+        if (avifUploadRefusal(bytes, mime, name: f.name) != null) {
+          _onSystemMessage(tr('Failed: {error}', {'error': avifRefusedText}));
+          continue;
+        }
         if (!_composerHd && compressibleImageMime(mime)) {
           final small = await compressPhoto(bytes, mime,
               maxDimension: MediaNoteLimits.meshPhotoMaxDimension,
@@ -1976,7 +1952,11 @@ class _ComposerState extends ConsumerState<Composer>
     // Mesh view sends the file directly over the mesh.
     final meshBridge = ref.read(meshControllerProvider.notifier).bridge;
     final view = ref.read(appStateProvider).view;
-    if (meshBridge != null && meshBridge.shouldSendOverMesh(view)) {
+    if (meshBridge == null && isBluetoothMeshView(view)) {
+      _onSystemMessage(tr(kMeshNotRunning));
+      return;
+    }
+    if (meshBridge != null && meshBridge.meshOnly(view)) {
       final ok = meshSizeCheck(bytes.length).ok &&
           await meshBridge.sendFileFromComposer(
               view, file.name, _guessImageMime(file.name), bytes);
@@ -2712,6 +2692,14 @@ class _ComposerState extends ConsumerState<Composer>
     );
     // Custom emoji render inline via single PUA sentinel chars painted as images; see [EmojiSentinelController].
     final incog = ref.watch(incognitoFieldFlagsProvider);
+    final conn = ref.watch(composerConnCueProvider);
+    final hint = composerHint(
+        ref.watch(currentViewProvider), ref.watch(activeThreadProvider),
+        botDm: _isBotDm(ref.watch(currentViewProvider)),
+        threadsOn: ref.watch(settingsProvider.select((s) => s.threadsEnabled)),
+        conn: conn);
+    final meshCue = conn.startsWith('mesh') &&
+        hint == tr(ComposerConnStrings.cueFor(conn));
     final field = ImagePasteScope(
       limit: _maxUploadBytes,
       onImage: _pasteImage,
@@ -2770,11 +2758,27 @@ class _ComposerState extends ConsumerState<Composer>
         isDense: true,
         visualDensity: VisualDensity.standard,
         // Inside an open thread the composer replies into it, so the placeholder says so.
-        hintText: composerHint(
-            ref.watch(currentViewProvider), ref.watch(activeThreadProvider),
-            botDm: _isBotDm(ref.watch(currentViewProvider)),
-            threadsOn:
-                ref.watch(settingsProvider.select((s) => s.threadsEnabled))),
+        hintText: meshCue ? null : hint,
+        hint: meshCue
+            ? Row(
+                key: const ValueKey('composerConnCue'),
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  NymSvgIcon(NymIcons.bluetooth,
+                      size: 12, color: NymField.placeholder(c)),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      hint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: NymField.placeholder(c), fontSize: fontSize),
+                    ),
+                  ),
+                ],
+              )
+            : null,
         // One line with ellipsis, or longer translated hints wrap and push the buttons down.
         hintMaxLines: 1,
         hintStyle: TextStyle(
@@ -3378,8 +3382,7 @@ class _ComposerState extends ConsumerState<Composer>
   Future<void> _openSendMenu() async {
     final asRows = await _sendAsRows();
     if (!mounted) return;
-    final items =
-        sendMenuItems(canAnon: _anonEligible, editing: _pendingEdit != null);
+    final items = sendMenuItems(editing: _pendingEdit != null);
     if (items.isEmpty && asRows.isEmpty) return;
     final index = ref.read(accountsProvider)?.changes.value;
     final id = await showComposerMenu(
@@ -3408,18 +3411,18 @@ class _ComposerState extends ConsumerState<Composer>
       return;
     }
     if (id == 'later') _openSendLater();
-    if (id == 'anon' && _anonEligible) _sendAnon();
     if (id.startsWith('as:')) await _sendAs(id.substring(3));
   }
 
   bool get _sendAsAllowed {
     final view = _chatView();
     final controller = ref.read(nostrControllerProvider);
-    final mesh = ref
-            .read(meshControllerProvider.notifier)
-            .bridge
-            ?.shouldSendOverMesh(view) ??
-        false;
+    final mesh = isBluetoothMeshView(view) ||
+        (ref
+                .read(meshControllerProvider.notifier)
+                .bridge
+                ?.shouldSendOverMesh(view) ??
+            false);
     return canSendAs(
       loggedIn: controller.identity != null,
       surface: mediaSurface(view),
@@ -3641,7 +3644,6 @@ class _ComposerState extends ConsumerState<Composer>
       key: _sendSplitKey,
       enabled: sendEnabled,
       menuShown: sendMenuShown(
-        canAnon: _anonEligible,
         editing: _pendingEdit != null,
         sendAs: _sendAsAllowed,
       ),
@@ -5131,14 +5133,15 @@ class _ComposerConnHintState extends ConsumerState<_ComposerConnHint> {
     final anchor = widget.anchor;
     final open = ref.watch(appStateProvider.select((s) => s.relayLinked));
     final view = ref.watch(appStateProvider.select((s) => s.view));
-    ref.watch(meshControllerProvider);
+    final mesh = ref.watch(meshControllerProvider);
     ref.watch(connNoticeGateProvider);
     final gate = ref.read(connNoticeGateProvider.notifier);
     final bridge = ref.read(meshControllerProvider.notifier).bridge;
     final text = ComposerConnStrings.forState(gate.show(composerConnState(
       relayOpen: open,
       meshCarries: bridge?.shouldSendOverMesh(view) ?? false,
-      deviceOffline: false,
+      meshLinked: mesh.linkCount > 0,
+      deviceOffline: ref.watch(networkDownProvider),
       connectFailed: composerConnectFailedFor(
           everConnected: gate.everConnected, statusFailed: false),
     )));

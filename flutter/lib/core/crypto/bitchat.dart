@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show RawZLibFilter;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -7,6 +8,7 @@ import 'package:pointycastle/macs/hmac.dart';
 import 'package:pointycastle/digests/sha256.dart';
 import 'package:pointycastle/api.dart' show KeyParameter;
 
+import '../../services/mesh/protocol/bitchat_packet.dart' as mesh;
 import 'keys.dart';
 
 /// bitchat transport: HKDF(compressed shared point, info "nip44-v2") key, XChaCha20-Poly1305, `v2:<base64url>`.
@@ -148,7 +150,6 @@ class BitchatPacket {
 /// True for a `bitchat1:` envelope, which must be decoded rather than shown raw.
 bool isBitchatPacket(String content) => content.startsWith('bitchat1:');
 
-/// Decodes a `bitchat1:<base64url>` packet like the PWA's `parseBitchatMessage`; null when malformed.
 BitchatPacket? decodeBitchatPacket(String content) {
   if (!isBitchatPacket(content)) return null;
   Uint8List bytes;
@@ -157,76 +158,290 @@ BitchatPacket? decodeBitchatPacket(String content) {
   } catch (_) {
     return null;
   }
-  // Header(14) + senderId(8) at minimum; the payload byte must exist.
-  if (bytes.length < 14) return null;
-  final flags = bytes[11];
-  final hasRecipient = (flags & 0x01) != 0;
-  final payloadStart = 14 + 8 + (hasRecipient ? 8 : 0);
-  if (payloadStart >= bytes.length) return null;
-  final type = bytes[payloadStart];
-
-  // Strip trailing 0xBE padding for bounds checking.
-  var end = bytes.length;
-  while (end > 0 && bytes[end - 1] == 0xBE) {
-    end--;
-  }
-
-  if (type != BitchatPacket.privateMessage) {
-    // Receipt: [type][raw UUID] or [type][0x00][len][id].
-    var pos = payloadStart + 1;
-    String? messageId;
-    if (pos < end && bytes[pos] == 0x00 && pos + 2 < end) {
-      final idLen = bytes[pos + 1];
-      if (pos + 2 + idLen <= end) {
-        messageId = _tryUtf8(bytes, pos + 2, pos + 2 + idLen);
-      }
-    } else if (pos < end) {
-      final raw = _tryUtf8(bytes, pos, pos + 36 <= end ? pos + 36 : end);
-      if (raw != null && _looksLikeUuid(raw)) messageId = raw;
-    }
-    return BitchatPacket(type: type, content: null, messageId: messageId);
-  }
-
-  var pos = payloadStart + 1;
-  String? messageContent;
-  String? messageId;
-  while (pos < end - 1) {
-    final rawType = bytes[pos];
-    final fieldType = rawType & 0x7F;
-    final isExtended = (rawType & 0x80) != 0;
-    int fieldLen;
-    int valueStart;
-    if (isExtended) {
-      if (pos + 3 > end) break;
-      fieldLen = (bytes[pos + 1] << 8) | bytes[pos + 2];
-      valueStart = pos + 3;
-    } else {
-      if (pos + 2 > end) break;
-      fieldLen = bytes[pos + 1];
-      valueStart = pos + 2;
-    }
-    if (valueStart + fieldLen > end) break;
-    if (fieldType == 0x00) {
-      messageId = _tryUtf8(bytes, valueStart, valueStart + fieldLen);
-    } else if (fieldType == 0x01) {
-      messageContent = _tryUtf8(bytes, valueStart, valueStart + fieldLen);
-    }
-    pos = valueStart + fieldLen;
-  }
-  return BitchatPacket(
-    type: type,
-    content: messageContent ?? '',
-    messageId: messageId,
-  );
+  if (!_compressionWithinCaps(bytes)) return null;
+  final packet = mesh.BinaryProtocol.decode(bytes);
+  if (packet == null || packet.type != _noiseEncrypted) return null;
+  return parseBitchatPayload(packet.payload);
 }
 
-String? _tryUtf8(Uint8List bytes, int start, int end) {
-  if (start < 0 || end > bytes.length || start >= end) return null;
+const int _noiseEncrypted = 0x11;
+const int _maxInflated = 64 * 1024;
+const int _maxInflateRatio = 32;
+
+bool _compressionWithinCaps(Uint8List b) {
+  if (b.length < 14) return false;
+  final version = b[0];
+  if (version != 1 && version != 2) return false;
+  final flags = b[11];
+  if (flags & 0x04 == 0) return true;
+  final v2 = version >= 2;
+  final header = v2 ? 16 : 14;
+  if (b.length < header) return false;
+  final payloadLength = v2
+      ? (b[12] << 24) | (b[13] << 16) | (b[14] << 8) | b[15]
+      : (b[12] << 8) | b[13];
+  var offset = header + 8 + ((flags & 0x01) != 0 ? 8 : 0);
+  if (v2 && (flags & 0x08) != 0) {
+    if (b.length <= offset) return false;
+    offset += 1 + b[offset] * 8;
+  }
+  final lenField = v2 ? 4 : 2;
+  if (b.length < offset + lenField || payloadLength <= lenField) return false;
+  final original = v2
+      ? (b[offset] << 24) | (b[offset + 1] << 16) | (b[offset + 2] << 8) | b[offset + 3]
+      : (b[offset] << 8) | b[offset + 1];
+  final compressed = payloadLength - lenField;
+  if (!(original > 0 &&
+      compressed < original &&
+      original <= _maxInflated &&
+      original <= _maxInflateRatio * compressed)) {
+    return false;
+  }
+  final start = offset + lenField;
+  if (b.length < start + compressed) return false;
+  return _inflatesTo(Uint8List.sublistView(b, start, start + compressed), original);
+}
+
+bool _inflatesTo(Uint8List data, int size) {
+  final filter = RawZLibFilter.inflateFilter(raw: true);
+  var total = 0;
+  bool drain({bool end = false}) {
+    while (true) {
+      final out = filter.processed(flush: false, end: end);
+      if (out == null) return true;
+      total += out.length;
+      if (total > size) return false;
+    }
+  }
+
   try {
-    return utf8.decode(bytes.sublist(start, end));
+    for (var i = 0; i < data.length; i += 1024) {
+      final stop = i + 1024 < data.length ? i + 1024 : data.length;
+      filter.process(data, i, stop);
+      if (!drain()) return false;
+    }
+    if (!drain(end: true)) return false;
+  } catch (_) {
+    return false;
+  }
+  return total == size;
+}
+
+BitchatPacket? parseBitchatPayload(Uint8List payload) {
+  if (payload.isEmpty) return null;
+  final type = payload[0];
+  final body = Uint8List.sublistView(payload, 1);
+  if (type == BitchatPacket.readReceipt || type == BitchatPacket.delivered) {
+    return BitchatPacket(type: type, content: null, messageId: _receiptId(body));
+  }
+  if (type != BitchatPacket.privateMessage) {
+    return BitchatPacket(type: type, content: null, messageId: null);
+  }
+  return _parsePm(body);
+}
+
+const int _maxExtendedContent = 16000;
+const String _mediaPrefix = '[bitchat-media:v1:';
+const String kBitchatMediaPlaceholder =
+    "[Bitchat photo or voice note. Nymchat can't open it.]";
+
+bool isBitchatMediaMarker(String content) {
+  final t = content.trim();
+  return t.length > _mediaPrefix.length &&
+      t.startsWith(_mediaPrefix) &&
+      t.endsWith(']');
+}
+
+const int kBitchatMediaPlainMax = 2 * 1024 * 1024;
+const int kBitchatMediaGcmOverhead = 28;
+
+class BitchatMedia {
+  const BitchatMedia({
+    required this.url,
+    required this.key,
+    required this.cipherHash,
+    required this.plainHash,
+    required this.mime,
+    required this.size,
+    required this.kind,
+  });
+
+  final String url;
+  final String key;
+  final String cipherHash;
+  final String plainHash;
+  final String mime;
+  final int size;
+  final String kind;
+}
+
+final RegExp _bcMediaMime =
+    RegExp(r'^(image/(jpeg|jpg|png|webp|gif)|audio/[a-z0-9.+-]{1,40})$');
+final RegExp _bcHex64 = RegExp(r'^[0-9a-fA-F]{64}$');
+final RegExp _bcPayload = RegExp(r'^[A-Za-z0-9_+/-]+$');
+final RegExp _bcUrlBad = RegExp(r'[\s#<>"]');
+final RegExp _bcLocalHost =
+    RegExp(r'\.(local|localhost|internal|lan|home|arpa)$');
+
+Uint8List? _bcB64Decode(String s) {
+  try {
+    final t = s.replaceAll('+', '-').replaceAll('/', '_');
+    return Uint8List.fromList(base64Url.decode(base64Url.normalize(t)));
   } catch (_) {
     return null;
   }
+}
+
+bool _bcMediaUrlOk(String u) {
+  if (u.isEmpty || u.length > 1024 || _bcUrlBad.hasMatch(u)) return false;
+  final uri = Uri.tryParse(u);
+  if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty) {
+    return false;
+  }
+  final host = uri.host.toLowerCase();
+  if (host.isEmpty || !host.contains('.') || host.endsWith('.')) return false;
+  if (host.contains(':') || RegExp(r'^[0-9.]+$').hasMatch(host)) return false;
+  if (host == 'localhost' || _bcLocalHost.hasMatch(host)) return false;
+  return true;
+}
+
+BitchatMedia? parseBitchatMediaMarker(String content) {
+  if (!isBitchatMediaMarker(content)) return null;
+  final t = content.trim();
+  final payload = t.substring(_mediaPrefix.length, t.length - 1);
+  if (payload.isEmpty || !_bcPayload.hasMatch(payload)) return null;
+  final raw = _bcB64Decode(payload);
+  if (raw == null) return null;
+  final json = _strictUtf8(raw, 0, raw.length);
+  if (json == null) return null;
+  Object? d;
+  try {
+    d = jsonDecode(json);
+  } catch (_) {
+    return null;
+  }
+  if (d is! Map || d['v'] != 1) return null;
+  final u = d['u'], k = d['k'], h = d['h'], p = d['p'], m = d['m'], n = d['n'];
+  final s = d['s'];
+  if (u is! String || k is! String || h is! String || p is! String) return null;
+  if (m is! String || n is! String || s is! int) return null;
+  if (s <= 0 || s > kBitchatMediaPlainMax) return null;
+  if (!_bcMediaUrlOk(u) || !_bcHex64.hasMatch(h) || !_bcHex64.hasMatch(p)) {
+    return null;
+  }
+  final key = _bcB64Decode(k);
+  if (key == null || key.length != 32) return null;
+  final keyB64 = base64Url.encode(key).replaceAll('=', '');
+  key.fillRange(0, key.length, 0);
+  final mime = m.trim().toLowerCase();
+  if (!_bcMediaMime.hasMatch(mime)) return null;
+  return BitchatMedia(
+    url: u,
+    key: keyB64,
+    cipherHash: h.toLowerCase(),
+    plainHash: p.toLowerCase(),
+    mime: mime,
+    size: s,
+    kind: mime.startsWith('image/') ? 'photo' : 'voice',
+  );
+}
+
+BitchatPacket? _parsePm(Uint8List body) {
+  var pos = 0;
+  final end = body.length;
+  String? content;
+  String? messageId;
+  while (end - pos >= 2) {
+    final field = body[pos++];
+    if (field != 0x00 && field != 0x01 && field != 0x02) return null;
+    int len;
+    if (field == 0x02) {
+      if (end - pos < 2) return null;
+      len = (body[pos] << 8) | body[pos + 1];
+      pos += 2;
+      if (len > _maxExtendedContent) return null;
+    } else {
+      len = body[pos++];
+    }
+    if (end - pos < len) return null;
+    final value = _strictUtf8(body, pos, pos + len);
+    pos += len;
+    if (value == null) return null;
+    if (field == 0x00) {
+      if (messageId != null) return null;
+      messageId = value;
+    } else {
+      if (content != null) return null;
+      content = value;
+    }
+  }
+  if (content == null) return null;
+  return BitchatPacket(
+      type: BitchatPacket.privateMessage, content: content, messageId: messageId);
+}
+
+String? _receiptId(Uint8List body) {
+  if (body.isEmpty) return null;
+  if (body[0] == 0x00 && body.length >= 2 && body.length == 2 + body[1]) {
+    final id = _strictUtf8(body, 2, body.length);
+    return (id == null || id.isEmpty) ? null : id;
+  }
+  final raw = _strictUtf8(body, 0, body.length);
+  if (raw == null) return null;
+  if (_looksLikeUuid(raw)) return raw;
+  return RegExp(r'^[\x21-\x7e]{1,128}$').hasMatch(raw) ? raw : null;
+}
+
+String? _strictUtf8(Uint8List bytes, int start, int end) {
+  if (start < 0 || end > bytes.length || start > end) return null;
+  try {
+    return utf8.decode(Uint8List.sublistView(bytes, start, end));
+  } catch (_) {
+    return null;
+  }
+}
+
+final RegExp _favoriteControl = RegExp(r'^\[(UN)?FAVORITED\](:|$)');
+
+bool isBitchatFavoriteControl(String content) =>
+    _favoriteControl.hasMatch(content.trim());
+
+Map<String, dynamic>? bitchatRumorAsNym(Map<String, dynamic> rumor) {
+  final content = rumor['content'];
+  if (content is! String || !isBitchatPacket(content)) return rumor;
+  final packet = decodeBitchatPacket(content);
+  if (packet == null) return null;
+  final id = packet.messageId;
+  if (packet.type == BitchatPacket.readReceipt ||
+      packet.type == BitchatPacket.delivered) {
+    if (id == null || id.isEmpty) return null;
+    return {
+      ...rumor,
+      'kind': 69420,
+      'content': '',
+      'tags': [
+        ['receipt', packet.type == BitchatPacket.readReceipt ? 'read' : 'delivered'],
+        ['x', id],
+      ],
+    };
+  }
+  if (!packet.isPrivateMessage) return null;
+  final next = Map<String, dynamic>.of(rumor);
+  next['content'] = packet.content ?? '';
+  if (id != null && id.isNotEmpty) {
+    final tags = (rumor['tags'] as List?)
+            ?.whereType<List>()
+            .map((t) => t.map((e) => e.toString()).toList())
+            .toList() ??
+        <List<String>>[];
+    if (!tags.any((t) => t.isNotEmpty && t[0] == 'x')) {
+      next['tags'] = [
+        ...tags,
+        ['x', id],
+      ];
+    }
+  }
+  return next;
 }
 
 bool _looksLikeUuid(String s) =>
@@ -316,23 +531,51 @@ List<String> chunkBitchatContent(String content) {
 
   parts.addAll(noisePayload);
 
-  // Pad to the next block size with 0xBE.
-  const blockSizes = [256, 512, 1024, 2048];
-  var target = 2048;
-  for (final s in blockSizes) {
-    if (s >= parts.length) {
-      target = s;
-      break;
-    }
-  }
-  while (parts.length < target) {
-    parts.add(0xBE);
-  }
+  _padPkcs7(parts);
 
   return (
     content: 'bitchat1:${_b64UrlNoPad(Uint8List.fromList(parts))}',
     messageId: msgId,
   );
+}
+
+void _padPkcs7(List<int> parts) {
+  const blockSizes = [256, 512, 768, 1024, 1280, 1536, 1792, 2048];
+  for (final size in blockSizes) {
+    if (size >= parts.length) {
+      final n = size - parts.length;
+      if (n >= 1 && n <= 255) parts.addAll(List<int>.filled(n, n));
+      return;
+    }
+  }
+}
+
+String encodeBitchatReceipt(
+  int type,
+  String messageId,
+  String senderPubkey,
+  String recipientPubkey, {
+  int? nowMs,
+}) {
+  final now = BigInt.from(nowMs ?? DateTime.now().millisecondsSinceEpoch);
+  final payload = <int>[type, ...utf8.encode(messageId)];
+  final parts = <int>[0x01, 0x11, 0x07];
+  for (var i = 7; i >= 0; i--) {
+    parts.add(((now >> (i * 8)) & BigInt.from(0xFF)).toInt());
+  }
+  parts
+    ..add(0x01)
+    ..add((payload.length >> 8) & 0xFF)
+    ..add(payload.length & 0xFF);
+  for (var i = 0; i < 8; i++) {
+    parts.add(int.parse(senderPubkey.substring(i * 2, i * 2 + 2), radix: 16));
+  }
+  for (var i = 0; i < 8; i++) {
+    parts.add(int.parse(recipientPubkey.substring(i * 2, i * 2 + 2), radix: 16));
+  }
+  parts.addAll(payload);
+  _padPkcs7(parts);
+  return 'bitchat1:${_b64UrlNoPad(Uint8List.fromList(parts))}';
 }
 
 String _uuidV4() {

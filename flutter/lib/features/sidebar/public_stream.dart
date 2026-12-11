@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
+import '../mesh/mesh_channel.dart';
 
 const int kPsFirst = 20;
 const int kPsStep = 50;
@@ -523,4 +524,6 @@ PsLabel? psPillLabel(int n) {
       : (template: '{n} new messages', vars: <String, Object>{'n': n});
 }
 
-String psTagLabel(String key) => key.startsWith('#') ? key : '#$key';
+String psTagLabel(String key) => isBluetoothMeshChannel(key)
+    ? kMeshNearbyLabel
+    : (key.startsWith('#') ? key : '#$key');

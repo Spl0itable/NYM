@@ -28,20 +28,8 @@
             return C().attachItems({ surface, route: this._composerRoute(), round, bot });
         },
 
-        _composerCanSendAnon() {
-            const surface = this._composerSurface();
-            const mesh = surface === 'channel' && typeof this.meshShouldCarry === 'function'
-                && !!this.meshShouldCarry(this.currentGeohash || this.currentChannel);
-            return C().canSendAnon({
-                loggedIn: !!this.nostrLoginMethod && typeof this.sendMessagePseudonymous === 'function',
-                surface,
-                editing: !!this.pendingEdit,
-                mesh,
-            });
-        },
-
         _composerSendModel() {
-            return C().sendMenuItems({ canAnon: this._composerCanSendAnon(), editing: !!this.pendingEdit });
+            return C().sendMenuItems({ editing: !!this.pendingEdit });
         },
 
         _composerText() {
@@ -65,7 +53,6 @@
             });
             const showSend = action === 'send';
             const showMore = showSend && C().sendMenuShown({
-                canAnon: this._composerCanSendAnon(),
                 editing: !!this.pendingEdit,
                 sendAs: !!this.pendingEdit && typeof this.sendAsSection === 'function' && !!this.sendAsSection().show,
             });
@@ -140,6 +127,8 @@
 
         _composerBasePlaceholder() {
             if (typeof this._threadRootForSend === 'function' && this._threadRootForSend()) return 'Reply in thread...';
+            const cue = typeof this._composerConnCue === 'function' ? this._composerConnCueText(this._composerConnCue()) : '';
+            if (cue) return cue;
             if (typeof this._botChatOpen === 'function' && this._botChatOpen()) return 'Message Nymbot, ? for commands...';
             return this.inPMMode ? 'Message, / for commands...' : 'Message, / for commands, ? for Nymbot...';
         },
@@ -148,6 +137,10 @@
             const input = document.getElementById('messageInput');
             if (!input) return;
             const want = this._composerBasePlaceholder();
+            const cue = typeof this._composerConnCue === 'function' ? this._composerConnCue() : '';
+            const mesh = (cue === 'mesh' || cue === 'meshWaiting') && want === this._composerConnCueText(cue);
+            const row = input.closest && input.closest('.message-input-row');
+            if (row && row.classList.contains('conn-mesh') !== mesh) row.classList.toggle('conn-mesh', mesh);
             if (input.dataset.composerPlaceholder === want) return;
             input.dataset.composerPlaceholder = want;
             input.setAttribute('data-placeholder', want);
@@ -437,7 +430,6 @@
 
         _composerRunSend(id, acctId) {
             if (id === 'later' && !this.pendingEdit && typeof this.openSendLater === 'function') this.openSendLater();
-            else if (id === 'anon' && typeof this.sendMessagePseudonymous === 'function') this.sendMessagePseudonymous();
             else if (id === 'as' && acctId && typeof this.sendAs === 'function') this.sendAs(acctId);
         },
 

@@ -15,6 +15,7 @@ import '../../widgets/context_menu/report_modal.dart';
 import '../chat_tools/chat_tools_providers.dart';
 import '../chat_tools/chat_tools_ui.dart';
 import '../i18n/i18n.dart';
+import '../mesh/mesh_channel.dart';
 import '../reports/report_record.dart';
 import '../zaps/zap_modal.dart';
 import '../../widgets/common/nym_label.dart' show isolateNym;
@@ -67,6 +68,7 @@ final RegExp _hex64 = RegExp(r'^[0-9a-f]{64}$', caseSensitive: false);
     hexId: _hex64.hasMatch(message.id),
     bot: message.isBot,
     anonLane: message.anonLane || (stored?.anonLane ?? false),
+    bluetooth: isBluetoothMeshChannel(message.channel ?? ''),
     noReport: !ref
         .read(nostrControllerProvider)
         .reportTargetAllowed(pubkey, message: message),

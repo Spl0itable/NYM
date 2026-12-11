@@ -110,6 +110,7 @@ class Message {
     this.systemAction,
     this.expiresAt,
     this.slowHeld = false,
+    this.nymClient = false,
     Map<String, String>? readers,
     this.people = const [],
     this.names = const [],
@@ -240,6 +241,8 @@ class Message {
 
   bool slowHeld;
 
+  bool nymClient;
+
   bool heldShown = false;
 
   bool foreignKey = false;
@@ -317,6 +320,7 @@ class Message {
         if (powTarget != null) 'powTarget': powTarget,
         if (expiresAt != null) 'expiresAt': expiresAt,
         if (slowHeld) 'slowHeld': true,
+        if (nymClient) 'nymClient': true,
         if (people.isNotEmpty) 'people': people,
         if (names.isNotEmpty) 'names': names,
         if (quoted.isNotEmpty) 'quoted': quoted,
@@ -419,6 +423,7 @@ class Message {
       powTarget: (j['powTarget'] as num?)?.toInt(),
       expiresAt: (j['expiresAt'] as num?)?.toInt(),
       slowHeld: j['slowHeld'] == true,
+      nymClient: j['nymClient'] == true,
       people: _people(j['people']),
       names: _names(j['people'], j['names']),
       quoted: quotedKeys(j['quoted']),

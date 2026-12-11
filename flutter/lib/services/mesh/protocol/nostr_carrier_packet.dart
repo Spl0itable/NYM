@@ -139,3 +139,45 @@ class NostrCarrierPacket {
     );
   }
 }
+
+class NostrCarrierGate {
+  static const Set<int> kinds = {20000, 23333, 1, 7};
+  static const Duration maxAge = Duration(minutes: 15);
+  static const int perMinute = 10;
+
+  final Map<String, List<DateTime>> _hits = {};
+
+  bool allows(String geohash, Map<String, dynamic> event, String depositor,
+      {DateTime? now}) {
+    final t = now ?? DateTime.now();
+    final kind = event['kind'];
+    if (kind is! int || !kinds.contains(kind)) return false;
+    final tagName = kind == 23333 ? 'd' : 'g';
+    final tags = event['tags'];
+    if (tags is! List) return false;
+    final matches = tags.any((tag) =>
+        tag is List &&
+        tag.length >= 2 &&
+        tag[0] == tagName &&
+        tag[1] == geohash);
+    if (!matches) return false;
+    final createdAt = event['created_at'];
+    if (createdAt is! int) return false;
+    final skew = t.millisecondsSinceEpoch ~/ 1000 - createdAt;
+    if (skew.abs() > maxAge.inSeconds) return false;
+    final recent = (_hits[depositor] ?? const <DateTime>[])
+        .where((x) => t.difference(x) < const Duration(minutes: 1))
+        .toList();
+    if (recent.length >= perMinute) {
+      _hits[depositor] = recent;
+      return false;
+    }
+    recent.add(t);
+    _hits.remove(depositor);
+    _hits[depositor] = recent;
+    while (_hits.length > 500) {
+      _hits.remove(_hits.keys.first);
+    }
+    return true;
+  }
+}

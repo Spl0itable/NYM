@@ -27,8 +27,9 @@ Object.assign(NYM.prototype, {
             if (Array.isArray(parsed)) {
                 // A corrupt row costs one message, never the whole queue.
                 list = parsed.filter(e => e && typeof e === 'object'
-                    && e.kind === 'channel'
+                    && (e.kind === 'channel' || e.kind === 'pm')
                     && typeof e.target === 'string' && e.target
+                    && !(typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(e.target))
                     && typeof e.content === 'string' && e.content
                     && typeof e.createdAt === 'number'
                     && typeof e.localId === 'string' && e.localId);
@@ -39,9 +40,17 @@ Object.assign(NYM.prototype, {
         return list;
     },
 
+    _meshOutboxPmStorable() {
+        if (typeof this._pmCacheOff === 'function' && this._pmCacheOff()) return false;
+        if (typeof this.vaultEnabled === 'function' && this.vaultEnabled()) return false;
+        return true;
+    },
+
     _meshOutboxSave() {
+        const all = this._meshOutbox || [];
+        const kept = this._meshOutboxPmStorable() ? all : all.filter((e) => e.kind === 'channel');
         try {
-            localStorage.setItem(MESH_OUTBOX_KEY, JSON.stringify(this._meshOutbox || []));
+            localStorage.setItem(MESH_OUTBOX_KEY, JSON.stringify(kept));
         } catch (_) { }
     },
 
@@ -76,7 +85,9 @@ Object.assign(NYM.prototype, {
     // Only offline sends belong here (`_sendChannelOverMesh` checks); `#mesh` is a real kind-20000 channel.
     meshOutboxQueue(entry) {
         if (!entry || !entry.localId || !entry.target || !entry.content) return;
-        if (entry.kind !== 'channel') return;
+        if (entry.kind !== 'channel' && entry.kind !== 'pm') return;
+        if (entry.kind === 'pm' && (/^mesh:/.test(entry.target) || !entry.nymMessageId)) return;
+        if (entry.kind === 'channel' && typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(entry.target)) return;
         const list = this._meshOutboxLoad();
         // One echo, one entry: a retry must not publish the same message twice.
         if (list.some(e => e.localId === entry.localId)) return;
@@ -90,6 +101,8 @@ Object.assign(NYM.prototype, {
             ...((entry.owner || this.pubkey) ? { owner: entry.owner || this.pubkey } : {}),
             ...(entry.threadRoot ? { threadRoot: entry.threadRoot } : {}),
             ...(entry.meshMessageId ? { meshMessageId: entry.meshMessageId } : {}),
+            ...(entry.nymMessageId ? { nymMessageId: entry.nymMessageId } : {}),
+            ...(entry.holdUntil ? { holdUntil: entry.holdUntil } : {}),
             // Reusing the send-time event means a gateway's copy shares the id and relays dedup it.
             ...(entry.signedEvent ? { signedEvent: entry.signedEvent } : {}),
             attempts: 0,
@@ -97,6 +110,15 @@ Object.assign(NYM.prototype, {
         list.push(record);
         while (list.length > MESH_OUTBOX_CAP) this._meshOutboxDropped(list.shift());
         this._meshOutboxSave();
+    },
+
+    _meshOutboxDrop(localId) {
+        const list = this._meshOutboxLoad();
+        const kept = list.filter((e) => e.localId !== localId);
+        if (kept.length === list.length) return false;
+        this._meshOutbox = kept;
+        this._meshOutboxSave();
+        return true;
     },
 
     // Oldest first; called on every relay-connected edge and after startup; re-entrant calls are ignored.
@@ -111,6 +133,7 @@ Object.assign(NYM.prototype, {
             const visited = new Set();
             for (let entry; (entry = this._meshOutbox.find((e) => !visited.has(e)));) {
                 visited.add(entry);
+                if (entry.holdUntil && entry.holdUntil > Date.now()) continue;
                 if (!this._meshOutboxWho(entry)) {
                     this._meshOutbox = this._meshOutbox.filter(e => e !== entry);
                     this._meshOutboxDropped(entry);
@@ -150,6 +173,9 @@ Object.assign(NYM.prototype, {
 
     // Channels only (offline PMs are refused in `sendMessage`); the relay proxy archives it to D1.
     async _publishMeshOutboxEntry(entry) {
+        if (entry.kind === 'pm') {
+            return typeof this._meshFailoverSend === 'function' && await this._meshFailoverSend(entry);
+        }
         if (entry.kind !== 'channel') return false;
         // Prefer the send-time event: a rebuild would re-read nym and settings that may have changed.
         if (entry.signedEvent && entry.signedEvent.sig) {

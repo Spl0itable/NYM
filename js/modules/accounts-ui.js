@@ -228,33 +228,14 @@
                 } catch (_) { }
                 for (const w of p.wraps) { try { this.sendDMToRelays(w); } catch (_) { } }
             }
-            const strays = new Map();
             for (const e of Array.isArray(carry.events) ? carry.events : []) {
                 if (!e || !Array.isArray(e.m)) continue;
                 const ev = e.m[1];
-                if (!e.dm && ev && typeof ev.pubkey === 'string' && ev.pubkey !== this.pubkey && (ev.kind === 20000 || ev.kind === 23333)) {
-                    if (!strays.has(ev.pubkey)) strays.set(ev.pubkey, []);
-                    strays.get(ev.pubkey).push(ev);
-                    continue;
-                }
+                if (!e.dm && ev && typeof ev.pubkey === 'string' && ev.pubkey !== this.pubkey && (ev.kind === 20000 || ev.kind === 23333)) continue;
                 try {
                     if (e.dm) this.sendDMToRelays(e.m);
                     else this.broadcastEvent(e.m);
                 } catch (_) { }
-            }
-            for (const list of strays.values()) this._acctResendStrays(list);
-        },
-
-        async _acctResendStrays(list) {
-            if (typeof this._anonLane !== 'function' || !list.length) return;
-            if (typeof this._noteOwnAnonKey === 'function') this._noteOwnAnonKey(list[0].pubkey);
-            const where = (list[0].tags || []).find((t) => Array.isArray(t) && (t[0] === 'g' || t[0] === 'd'));
-            const lane = this._anonLane(where ? String(where[1] || '') : '');
-            lane.hold();
-            try {
-                for (const ev of list) await lane.publish(ev);
-            } catch (_) { } finally {
-                lane.release();
             }
         },
 
@@ -659,6 +640,19 @@
                 if (!res || !res.seal || !res.rumor) return userFilters;
                 if (typeof nymbotStandaloneRunWrap === 'function'
                     && nymbotStandaloneRunWrap(res.seal, res.rumor, a.pubkey, this.verifiedBot && this.verifiedBot.pubkey)) return true;
+                if (typeof this._pmBlockedRumor === 'function' && typeof this._pmBlockState === 'function') {
+                    const pst = this._pmBlockState();
+                    if (pst && (!pst.empty || pst.keys.size)) {
+                        const raw = typeof res.rumor.content === 'string' ? res.rumor.content : '';
+                        const frame = raw.startsWith('bitchat1:') && window.NymBitchatFrame ? await window.NymBitchatFrame.decode(raw) : null;
+                        const pmbRumor = raw.startsWith('bitchat1:')
+                            ? Object.assign({}, res.rumor, { content: (frame && frame.type === 0x01 && typeof frame.content === 'string') ? frame.content : '' })
+                            : res.rumor;
+                        const NT = window.NostrTools;
+                        const sealOk = res.seal.pubkey === res.rumor.pubkey && !!(NT && typeof NT.verifyEvent === 'function' && NT.verifyEvent(res.seal));
+                        if (this._pmBlockedRumor(pmbRumor, a.pubkey, sealOk, () => true)) return true;
+                    }
+                }
                 const sender = String(res.seal.pubkey || '');
                 const content = typeof res.rumor.content === 'string' ? res.rumor.content : '';
                 const tags = Array.isArray(res.rumor.tags) ? res.rumor.tags : [];

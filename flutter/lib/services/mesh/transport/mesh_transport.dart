@@ -50,3 +50,9 @@ abstract class MeshTransport {
   /// Opens the OS app settings to grant Bluetooth after a denial; no-op where unsupported.
   Future<void> openSystemSettings();
 }
+
+abstract class MeshLinkTransport {
+  Future<void> broadcastExcept(Uint8List frame, String exceptLinkId);
+
+  Future<void> sendTo(String linkId, Uint8List frame);
+}

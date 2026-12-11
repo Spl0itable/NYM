@@ -16,6 +16,7 @@ import '../../services/mesh/mesh_events.dart';
 import '../../services/platform/deep_links.dart' show sanitizeChannelName;
 import '../../services/mesh/mesh_peer.dart';
 import '../../services/mesh/mesh_service.dart';
+import '../../services/mesh/transport/mesh_transport.dart';
 import '../../services/mesh/noise/noise_crypto.dart';
 import '../../services/mesh/protocol/mesh_profile.dart';
 import '../../services/mesh/protocol/route_exchange.dart';
@@ -31,6 +32,7 @@ import 'ghost_mode.dart';
 import '../../state/app_state.dart';
 import '../../state/bitchat_react_tx.dart';
 import '../../state/nostr_controller.dart';
+import 'mesh_channel.dart';
 import 'mesh_controller.dart';
 import 'mesh_diagnostics.dart';
 import 'mesh_outbox.dart';
@@ -39,8 +41,142 @@ import '../../services/storage/at_rest_cipher.dart';
 import '../../services/storage/mesh_file_store.dart';
 import '../../services/storage/sealed_key_value.dart';
 
-/// Storage key of the mesh "Nearby" channel (`#mesh`).
-const String kMeshNearbyChannel = 'mesh';
+export 'mesh_channel.dart';
+
+enum MeshRoute { meshOnly, meshFirst, nostr }
+
+enum MeshReach { none, relayed, direct }
+
+const Duration kMeshFailoverDelay = Duration(seconds: 4);
+const Duration kMeshReachVerified = Duration(seconds: 60);
+const Duration kMeshReachUnverified = Duration(seconds: 45);
+const int kMeshPmMaxBytes = 255;
+const Duration kMeshChannelRecent = Duration(minutes: 10);
+const Duration kMeshReachTick = Duration(seconds: 15);
+
+bool meshPmFits(String content) =>
+    utf8.encode(content).length <= kMeshPmMaxBytes;
+
+final Set<String> _forgotPwGroups = <String>{};
+
+class MeshGroupSecrets {
+  MeshGroupSecrets({
+    Map<String, String>? kinds,
+    Map<String, String>? passwords,
+    this.fresh = false,
+  })  : kinds = kinds ?? <String, String>{},
+        passwords = passwords ?? <String, String>{};
+
+  final Map<String, String> kinds;
+  final Map<String, String> passwords;
+
+  final bool fresh;
+
+  void coverUnknown(Iterable<String> groups) {
+    if (!fresh) return;
+    for (final g in groups) {
+      kinds.putIfAbsent(g, () => '?');
+    }
+  }
+
+  String encode(Set<String> groups) => jsonEncode({
+        'kinds': {
+          for (final e in kinds.entries)
+            if (groups.contains(e.key)) e.key: e.value,
+        },
+        'pw': {
+          for (final e in passwords.entries)
+            if (groups.contains(e.key) && kinds[e.key] == 'pw') e.key: e.value,
+        },
+      });
+}
+
+Future<MeshGroupSecrets> readMeshGroupSecrets(SealedKeyValue sealed) async {
+  try {
+    final read = await sealed.readDetailed(StorageKeys.meshGroupSecrets);
+    final raw = read.value;
+    if (raw == null ||
+        raw.isEmpty ||
+        (read.status != SealedReadStatus.sealed &&
+            read.status != SealedReadStatus.plain)) {
+      return MeshGroupSecrets(fresh: true);
+    }
+    final decoded = jsonDecode(raw);
+    final kinds = <String, String>{};
+    final pw = <String, String>{};
+    if (decoded is Map) {
+      final k = decoded['kinds'];
+      if (k is Map) {
+        for (final e in k.entries) {
+          final v = e.value;
+          if (e.key is String && (v == 'pw' || v == '?')) {
+            kinds[(e.key as String).toLowerCase()] = v as String;
+          }
+        }
+      }
+      final p = decoded['pw'];
+      if (p is Map) {
+        for (final e in p.entries) {
+          final v = e.value;
+          if (e.key is String && v is String && v.isNotEmpty) {
+            pw[(e.key as String).toLowerCase()] = v;
+          }
+        }
+      }
+    }
+    return MeshGroupSecrets(kinds: kinds, passwords: pw);
+  } catch (_) {
+    return MeshGroupSecrets(fresh: true);
+  }
+}
+
+Future<bool> editStoredMeshGroups(
+    SealedKeyValue sealed, String name, {required bool add}) async {
+  final key = name.toLowerCase();
+  if (key.isEmpty || isBluetoothMeshChannel(key)) return false;
+  final groups = await readMeshGroups(sealed);
+  final secrets = await readMeshGroupSecrets(sealed)
+    ..coverUnknown(groups);
+  final changed = add ? groups.add(key) : groups.remove(key);
+  if (!changed) return false;
+  if (add) {
+    if (_forgotPwGroups.remove(key)) secrets.kinds[key] = 'pw';
+  } else {
+    if (secrets.kinds.remove(key) != null) _forgotPwGroups.add(key);
+    secrets.passwords.remove(key);
+  }
+  sealed.write(StorageKeys.meshGroups, jsonEncode(groups.toList()..sort()));
+  sealed.write(StorageKeys.meshGroupSecrets, secrets.encode(groups));
+  await sealed.idle;
+  return true;
+}
+
+Future<Set<String>> readMeshGroups(SealedKeyValue sealed) async {
+  try {
+    final raw = await sealed.read(StorageKeys.meshGroups);
+    if (raw == null || raw.isEmpty) return <String>{};
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return <String>{};
+    return {
+      for (final e in decoded)
+        if (e is String && e.isNotEmpty) e.toLowerCase(),
+    };
+  } catch (_) {
+    return <String>{};
+  }
+}
+
+class _PendingFailover {
+  _PendingFailover({
+    required this.peerId,
+    required this.entry,
+    required this.queued,
+  });
+  final String peerId;
+  final MeshOutboxEntry entry;
+  final bool queued;
+  Timer? timer;
+}
 
 String _hex(Uint8List b) {
   final sb = StringBuffer();
@@ -65,7 +201,12 @@ class MeshBridge {
     required this._selfNym,
     this._cipher,
     this._routeSigner,
-  });
+    this.failoverDelay = kMeshFailoverDelay,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final Duration failoverDelay;
+  final DateTime Function() _clock;
 
   final RouteSigner? Function()? _routeSigner;
 
@@ -88,6 +229,9 @@ class MeshBridge {
   /// Lowercase mesh-backed channel keys, for the sidebar glyph and send routing.
   final Set<String> _meshChannelKeys = {kMeshNearbyChannel};
   final Set<String> _meshGroupKeys = {kMeshNearbyChannel};
+
+  final Map<String, String> _groupKinds = {};
+  final Map<String, String> _groupPasswords = {};
 
   /// Pubkeys whose PM conversation is mesh-backed.
   final Set<String> _meshPmPubkeys = {};
@@ -117,16 +261,140 @@ class MeshBridge {
     return false;
   }
 
-  /// Mesh when offline or for mesh-only peers; online sends to real Nostr identities go over the internet.
-  bool shouldSendOverMesh(ChatView view) {
-    if (view.kind == ViewKind.pm) {
-      final id = view.id.toLowerCase();
-      // Checked before reachability: a ghost-pinned send fails closed, since Nostr would sign with the real key.
-      if (_ghostPinnedPms.contains(id)) return true;
-      if (_canSendToView(view) && _meshOnlyPmPubkeys.contains(id)) return true;
+  bool shouldSendOverMesh(ChatView view) => routeFor(view) != MeshRoute.nostr;
+
+  bool meshOnly(ChatView view) => routeFor(view) == MeshRoute.meshOnly;
+
+  bool get radioReady =>
+      _service.isRunning &&
+      _service.availability == MeshTransportAvailability.ready;
+
+  MeshRoute routeFor(ChatView view) {
+    if (view.kind == ViewKind.channel) {
+      final key = view.id.toLowerCase();
+      if (isBluetoothMeshChannel(key)) return MeshRoute.meshOnly;
+      if (key == kLegacyMeshChannel) return MeshRoute.nostr;
+      if (_meshGroupKeys.contains(key)) return MeshRoute.meshOnly;
+      return _online ? MeshRoute.nostr : MeshRoute.meshOnly;
     }
-    if (!_canSendToView(view)) return false;
-    return !_online;
+    if (view.kind != ViewKind.pm) return MeshRoute.nostr;
+    final id = view.id.toLowerCase();
+    if (_ghostPinnedPms.contains(id)) return MeshRoute.meshOnly;
+    if (!_canSendToView(view)) return MeshRoute.nostr;
+    if (_meshOnlyPmPubkeys.contains(id)) return MeshRoute.meshOnly;
+    if (!_online) return MeshRoute.meshOnly;
+    if (_ref.read(ghostModeProvider).enabled) return MeshRoute.nostr;
+    if (_ref.read(settingsProvider).meshPrefer && isMeshReachableNow(id)) {
+      return MeshRoute.meshFirst;
+    }
+    return MeshRoute.nostr;
+  }
+
+  bool groupLocked(ChatView view) {
+    if (view.kind != ViewKind.channel) return false;
+    final key = view.id.toLowerCase();
+    if (isBluetoothMeshChannel(key) || !_meshGroupKeys.contains(key)) {
+      return false;
+    }
+    return _groupKinds.containsKey(key) && !_service.hasChannelKey('#$key');
+  }
+
+  bool groupNeedsRadio(ChatView view) {
+    if (view.kind != ViewKind.channel) return false;
+    final key = view.id.toLowerCase();
+    return (isBluetoothMeshChannel(key) || _meshGroupKeys.contains(key)) &&
+        !radioReady;
+  }
+
+  final Map<String, DateTime> _channelMeshAt = {};
+
+  bool wantsChannelMeshCopy(ChatView view) {
+    if (view.kind != ViewKind.channel) return false;
+    final key = view.id.toLowerCase();
+    if (isBluetoothMeshChannel(key) || _meshGroupKeys.contains(key)) {
+      return false;
+    }
+    if (!radioReady || !_online) return false;
+    try {
+      if (_ref.read(ghostModeProvider).enabled) return false;
+    } catch (_) {
+      return false;
+    }
+    final at = _channelMeshAt[key];
+    return at != null && _clock().difference(at) < kMeshChannelRecent;
+  }
+
+  Future<String?> sendChannelCopy(String key, String content) async {
+    try {
+      final id = await _service.sendPublicMessage(content,
+          channel: '#${key.toLowerCase()}');
+      return id.isEmpty ? null : id;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Set<String> get meshRecentChannels {
+    final now = _clock();
+    return {
+      for (final e in _channelMeshAt.entries)
+        if (now.difference(e.value) < kMeshChannelRecent) e.key,
+    };
+  }
+
+  MeshReach reachOf(String pubkey) {
+    if (!isMeshReachableNow(pubkey)) return MeshReach.none;
+    final id = peerIdForPubkey(pubkey);
+    final peer = id == null ? null : _service.peerById(id);
+    return peer?.isDirectLink == true ? MeshReach.direct : MeshReach.relayed;
+  }
+
+  Map<String, MeshReach> get meshReach {
+    final out = <String, MeshReach>{};
+    for (final p in _service.peers) {
+      final pubkey = _pubkeyByPeerId[p.peerID];
+      if (pubkey == null) continue;
+      final r = reachOf(pubkey);
+      if (r != MeshReach.none) out[pubkey] = r;
+    }
+    return out;
+  }
+
+  void refreshReach() {
+    try {
+      _ref.read(meshControllerProvider.notifier).refreshReach();
+    } catch (_) {}
+  }
+
+  Timer? _reachTimer;
+
+  bool forgetGroup(String channel) {
+    final name =
+        (channel.startsWith('#') ? channel.substring(1) : channel).toLowerCase();
+    if (name.isEmpty || isBluetoothMeshChannel(name)) return false;
+    if (!_meshGroupKeys.remove(name)) return false;
+    if (_groupKinds.remove(name) != null) _forgotPwGroups.add(name);
+    _groupPasswords.remove(name);
+    _meshChannelKeys.remove(name);
+    _channelMeshAt.remove(name);
+    try {
+      _service.leaveChannel('#$name');
+    } catch (_) {}
+    _persistGroups();
+    _refreshMarkers();
+    return true;
+  }
+
+  bool isMeshReachableNow(String pubkey) {
+    final id = peerIdForPubkey(pubkey);
+    if (id == null) return false;
+    final peer = _service.peerById(id);
+    if (peer == null) return false;
+    if (peer.isDirectLink) return true;
+    if (_service.connectedLinkCount <= 0) return false;
+    final age = DateTime.now().difference(peer.lastSeen);
+    return age <=
+        (peer.isVerified ? kMeshReachVerified : kMeshReachUnverified);
   }
 
   /// Conversations that must never traverse Nostr; persisted beyond the ghost epoch and restarts.
@@ -249,6 +517,7 @@ class MeshBridge {
           geohash: carrier.geohash,
           publish: carrier.direction == NostrCarrierDirection.toGateway ||
               carrier.direction == NostrCarrierDirection.toBridge,
+          depositor: fromPeerID,
         ));
   }
 
@@ -274,8 +543,47 @@ class MeshBridge {
 
   ProviderSubscription<ChatView>? _viewSub;
 
+  Future<void> _restoreGroups() async {
+    final groups = await readMeshGroups(_sealed);
+    final secrets = await readMeshGroupSecrets(_sealed)
+      ..coverUnknown(groups);
+    for (final g in groups) {
+      _meshGroupKeys.add(g);
+      _meshChannelKeys.add(g);
+      final kind = secrets.kinds[g];
+      if (kind == null) continue;
+      _groupKinds[g] = kind;
+      final pw = secrets.passwords[g];
+      if (kind == 'pw' && pw != null && pw.isNotEmpty) _groupPasswords[g] = pw;
+    }
+    if (secrets.fresh && groups.isNotEmpty) _persistGroups();
+    for (final e in _groupPasswords.entries.toList()) {
+      if (_service.hasChannelKey('#${e.key}')) continue;
+      try {
+        await _service.setChannelPassword('#${e.key}', e.value);
+      } catch (_) {}
+    }
+  }
+
+  void _persistGroups() {
+    final names = [
+      for (final g in _meshGroupKeys)
+        if (!isBluetoothMeshChannel(g)) g,
+    ]..sort();
+    try {
+      _sealed.write(StorageKeys.meshGroups, jsonEncode(names));
+      _sealed.write(
+          StorageKeys.meshGroupSecrets,
+          MeshGroupSecrets(kinds: _groupKinds, passwords: _groupPasswords)
+              .encode(names.toSet()));
+    } catch (_) {}
+  }
+
   Future<void> start() async {
     _loadGhostPins();
+    await _restoreGroups();
+    _reachTimer?.cancel();
+    _reachTimer = Timer.periodic(kMeshReachTick, (_) => refreshReach());
     await _restoreGossipArchive();
     // Courier gates need the ghost state, which only the bridge holds.
     _service.isGhostMode = () => _ref.read(ghostModeProvider).enabled;
@@ -310,6 +618,17 @@ class MeshBridge {
   }
 
   Future<void> dispose() async {
+    _reachTimer?.cancel();
+    _reachTimer = null;
+    for (final id in _pending.keys.toList()) {
+      try {
+        _failover(id);
+      } catch (_) {}
+    }
+    for (final p in _pending.values) {
+      p.timer?.cancel();
+    }
+    _pending.clear();
     _viewSub?.close();
     _viewSub = null;
     for (final s in _subs) {
@@ -337,11 +656,25 @@ class MeshBridge {
   }
 
   /// Registers a joined mesh group [channel] as an app channel.
-  void registerChannel(String channel) {
+  void registerChannel(String channel, {String password = ''}) {
     final name = channel.startsWith('#') ? channel.substring(1) : channel;
     if (name.isEmpty) return;
-    _meshChannelKeys.add(name.toLowerCase());
-    _meshGroupKeys.add(name.toLowerCase());
+    final key = name.toLowerCase();
+    _meshChannelKeys.add(key);
+    var changed = _meshGroupKeys.add(key);
+    if (password.isNotEmpty) {
+      _forgotPwGroups.remove(key);
+      _groupKinds[key] = 'pw';
+      _groupPasswords[key] = password;
+      changed = true;
+    } else if (_forgotPwGroups.remove(key)) {
+      _groupKinds[key] = 'pw';
+      changed = true;
+    } else if (_groupKinds[key] == '?') {
+      _groupKinds.remove(key);
+      changed = true;
+    }
+    if (changed) _persistGroups();
     _app.addChannel(name);
   }
 
@@ -404,6 +737,12 @@ class MeshBridge {
 
   void _onPeers(List<MeshPeer> peers) {
     if (_prekeysLocked || _gossipLocked) unawaited(_retryLockedStores());
+    if (_pending.isNotEmpty) {
+      final present = {for (final p in peers) p.peerID};
+      for (final id in _pending.keys.toList()) {
+        if (!present.contains(_pending[id]!.peerId)) _failover(id);
+      }
+    }
     for (final p in peers) {
       final pubkey = pubkeyForPeer(p);
       _pubkeyByPeerId[p.peerID] = pubkey;
@@ -415,6 +754,7 @@ class MeshBridge {
         _app.upsertUserNym(pubkey, p.nickname!);
       }
     }
+    refreshReach();
   }
 
   /// Verified Nostr link means dual-transport; unlinked peers are mesh-only.
@@ -438,11 +778,18 @@ class MeshBridge {
             : msg.channel!);
     // Invalid names fall back to Nearby rather than being dropped.
     final sanitized = sanitizeChannelName(raw);
-    final key = sanitized.isEmpty ? kMeshNearbyChannel : sanitized;
+    final key = sanitized.isEmpty || sanitized == kLegacyMeshChannel
+        ? kMeshNearbyChannel
+        : sanitized;
     final channelName = key;
     if (_meshChannelKeys.add(key)) _refreshMarkers();
     final storageKey = '#$key';
     final isOwn = msg.senderPeerID == _service.myPeerID;
+    if (!isOwn) {
+      final fresh = !meshRecentChannels.contains(key);
+      _channelMeshAt[key] = _clock();
+      if (fresh) refreshReach();
+    }
     final pubkey =
         isOwn ? _appState.selfPubkey : _pubkeyForPeerId(msg.senderPeerID);
     final m = Message(
@@ -455,7 +802,8 @@ class MeshBridge {
       isOwn: isOwn,
       channel: channelName,
       // The channel's Nostr kind, so reactions carry the same `k` as the relay copy.
-      eventKind: channelWire(key).kind,
+      eventKind:
+          isBluetoothMeshChannel(key) ? 20000 : channelWire(key).kind,
       deliveryStatus: DeliveryStatus.sent,
       viaMesh: true,
     );
@@ -689,6 +1037,24 @@ class MeshBridge {
   }
 
   void _onReceipt(MeshReceipt receipt) {
+    final late = _queuedAfterHold[receipt.messageId];
+    if (late != null && late.$1 == receipt.fromPeerID) {
+      _queuedAfterHold.remove(receipt.messageId);
+      try {
+        _ref.read(nostrControllerProvider).dropMeshOutboxEntry(late.$2);
+      } catch (_) {}
+    }
+    final pending = _pending[receipt.messageId];
+    if (pending != null && pending.peerId == receipt.fromPeerID) {
+      _pending.remove(receipt.messageId)?.timer?.cancel();
+      if (pending.queued) {
+        try {
+          _ref
+              .read(nostrControllerProvider)
+              .dropMeshOutboxEntry(pending.entry.localId);
+        } catch (_) {}
+      }
+    }
     if (parseMeshKeepId(receipt.messageId) != null) {
       if (receipt.isRead) {
         _ref.read(chatToolsProvider).handleMeshKeep(
@@ -709,6 +1075,7 @@ class MeshBridge {
     _app.applyReceipt(ReceiptInfo(
       messageId: receipt.messageId,
       receiptType: receipt.isRead ? 'read' : 'delivered',
+      readerPubkey: _pubkeyForPeerId(receipt.fromPeerID),
     ));
   }
 
@@ -721,7 +1088,9 @@ class MeshBridge {
       final ch = (e.channel == null || e.channel!.isEmpty)
           ? kMeshNearbyChannel
           : (e.channel!.startsWith('#') ? e.channel!.substring(1) : e.channel!);
-      storageKey = '#${ch.toLowerCase()}';
+      final lower = ch.toLowerCase();
+      storageKey =
+          '#${lower == kLegacyMeshChannel ? kMeshNearbyChannel : lower}';
     }
     if (_appState.isPersonHidden(pubkey, e.nickname)) return;
     _app.setTyping(
@@ -771,7 +1140,7 @@ class MeshBridge {
   void sendReaction(ChatView view, String targetId, String emoji,
       {required bool remove, Message? row}) {
     if (view.kind == ViewKind.channel) {
-      if (view.id.toLowerCase() == kMeshNearbyChannel) return;
+      if (isBluetoothMeshChannel(view.id) || groupLocked(view)) return;
       unawaited(_service.sendChannelReaction(targetId, emoji, remove));
     } else if (view.kind == ViewKind.pm) {
       final peerId = peerIdForPubkey(view.id);
@@ -791,7 +1160,7 @@ class MeshBridge {
 
   String? bitchatMeshStableId(Message? m) {
     if (m == null || !_service.isRunning) return null;
-    if ((m.channel ?? '').toLowerCase() != kMeshNearbyChannel) return null;
+    if (!isBluetoothMeshChannel(m.channel ?? '')) return null;
     final alias = m.meshAlias;
     if (alias != null && alias.isNotEmpty) return alias;
     if (m.viaMesh && _stableIdRe.hasMatch(m.id)) return m.id;
@@ -813,9 +1182,10 @@ class MeshBridge {
   /// Typing indicator for the active mesh view; the receiver expires it after ~5s.
   void sendTyping(ChatView view, bool start) {
     if (view.kind == ViewKind.channel) {
+      if (groupLocked(view)) return;
       final ch = view.id.toLowerCase();
       unawaited(_service.sendTyping(
-        channel: ch == kMeshNearbyChannel ? null : '#$ch',
+        channel: isBluetoothMeshChannel(ch) ? null : '#$ch',
         start: start,
       ));
     } else if (view.kind == ViewKind.pm) {
@@ -865,11 +1235,13 @@ class MeshBridge {
               : (event.isImage ? '📷 Photo' : '📎 ${event.fileName}'),
           ts: m.timestamp);
     } else {
-      final channelName = (event.channel == null || event.channel!.isEmpty)
+      final named = (event.channel == null || event.channel!.isEmpty)
           ? kMeshNearbyChannel
           : (event.channel!.startsWith('#')
               ? event.channel!.substring(1)
               : event.channel!);
+      final channelName =
+          named.toLowerCase() == kLegacyMeshChannel ? kMeshNearbyChannel : named;
       final key = channelName.toLowerCase();
       _meshChannelKeys.add(key);
       final pubkey = _pubkeyForPeerId(event.fromPeerID);
@@ -928,12 +1300,13 @@ class MeshBridge {
   Future<void> sendFromComposer(ChatView view, String content,
       {String? threadRoot}) async {
     if (view.kind == ViewKind.channel) {
+      if (groupLocked(view)) return;
       final echo = _app.sendLocal(content, threadRoot: threadRoot)
         ?..viaMesh = true;
       final channel = '#${view.id.toLowerCase()}';
       final meshId = await _service.sendPublicMessage(
         content,
-        channel: view.id.toLowerCase() == kMeshNearbyChannel ? null : channel,
+        channel: isBluetoothMeshChannel(view.id) ? null : channel,
         timestampMs: echo?.ms,
       );
       echo?.meshAlias = meshId;
@@ -964,12 +1337,25 @@ class MeshBridge {
         unawaited(_depositWithCouriers(view.id, content, echo));
         return;
       }
+      final route = routeFor(view);
       final id = await _service.sendPrivateMessage(peerId, content);
       final echo = _app.sendLocal(content,
           nymMessageId: id, threadRoot: threadRoot)
         ?..viaMesh = true;
       unawaited(maybeSendRoute(peerId));
-      _queueForNostr(
+      if (route == MeshRoute.meshFirst) {
+        _armFailover(
+          peerId: peerId,
+          id: id,
+          target: view.id,
+          content: content,
+          threadRoot: threadRoot,
+          echo: echo,
+          queued: false,
+        );
+        return;
+      }
+      final queued = _queueForNostr(
         kind: MeshOutboxKind.pm,
         target: view.id,
         content: content,
@@ -977,8 +1363,97 @@ class MeshBridge {
         echo: echo,
         meshMessageId: id,
         nymMessageId: id,
+        holdUntilMs:
+            DateTime.now().add(failoverDelay).millisecondsSinceEpoch,
       );
+      if (queued) {
+        _armFailover(
+          peerId: peerId,
+          id: id,
+          target: view.id,
+          content: content,
+          threadRoot: threadRoot,
+          echo: echo,
+          queued: true,
+        );
+      }
+      if (!isMeshReachableNow(view.id)) {
+        unawaited(_depositWithCouriers(view.id, content, echo));
+      }
     }
+  }
+
+  final Map<String, _PendingFailover> _pending = {};
+
+  bool _failoverBlocked(String pubkey) {
+    if (_ghostPinnedPms.contains(pubkey.toLowerCase())) return true;
+    try {
+      return _ref.read(ghostModeProvider).enabled;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  void _armFailover({
+    required String peerId,
+    required String id,
+    required String target,
+    required String content,
+    required String? threadRoot,
+    required Message? echo,
+    required bool queued,
+  }) {
+    if (echo == null || id.isEmpty || _failoverBlocked(target)) return;
+    final owner = _appState.selfPubkey;
+    final entry = MeshOutboxEntry(
+      kind: MeshOutboxKind.pm,
+      target: target,
+      content: content,
+      createdAtSec: echo.createdAt,
+      localId: echo.id,
+      threadRoot: threadRoot,
+      meshMessageId: id,
+      nymMessageId: id,
+      owner: owner.isEmpty ? null : owner,
+    );
+    final pending =
+        _PendingFailover(peerId: peerId, entry: entry, queued: queued);
+    _pending.remove(id)?.timer?.cancel();
+    _pending[id] = pending;
+    pending.timer = Timer(failoverDelay, () => _expire(id));
+  }
+
+  void _expire(String id) {
+    final p = _pending[id];
+    if (p == null) return;
+    if (!p.queued) {
+      _failover(id);
+      return;
+    }
+    _pending.remove(id);
+    _queuedAfterHold[id] = (p.peerId, p.entry.localId);
+    while (_queuedAfterHold.length > 256) {
+      _queuedAfterHold.remove(_queuedAfterHold.keys.first);
+    }
+    if (_online) {
+      try {
+        unawaited(_ref.read(nostrControllerProvider).flushMeshOutbox());
+      } catch (_) {}
+    }
+  }
+
+  final Map<String, (String, String)> _queuedAfterHold = {};
+
+  void _failover(String id) {
+    final p = _pending.remove(id);
+    if (p == null) return;
+    p.timer?.cancel();
+    if (_failoverBlocked(p.entry.target)) return;
+    try {
+      final ctl = _ref.read(nostrControllerProvider);
+      if (p.queued) ctl.dropMeshOutboxEntry(p.entry.localId);
+      unawaited(ctl.failoverMeshPm(p.entry).catchError((_) => false));
+    } catch (_) {}
   }
 
   /// Seals an out-of-range DM to the peer's Noise key for couriers; ghosted senders and pinned conversations never deposit.
@@ -1014,7 +1489,7 @@ class MeshBridge {
   }
 
   /// Queues a mesh send for Nostr on reconnect, except ghost-pinned PMs, mesh-only peers, and sends made online.
-  void _queueForNostr({
+  bool _queueForNostr({
     required MeshOutboxKind kind,
     required String target,
     required String content,
@@ -1022,13 +1497,19 @@ class MeshBridge {
     String? threadRoot,
     String? meshMessageId,
     String? nymMessageId,
+    int holdUntilMs = 0,
   }) {
-    if (echo == null) return;
-    if (_online) return;
+    if (echo == null) return false;
+    if (_online) return false;
+    if (kind == MeshOutboxKind.channel && isBluetoothMeshChannel(target)) {
+      return false;
+    }
     final id = target.toLowerCase();
     if (kind == MeshOutboxKind.pm) {
-      if (_ghostPinnedPms.contains(id)) return;
-      if (_meshOnlyPmPubkeys.contains(id)) return;
+      if (_ghostPinnedPms.contains(id)) return false;
+      if (_meshOnlyPmPubkeys.contains(id)) return false;
+    } else if (_meshGroupKeys.contains(id)) {
+      return false;
     }
     try {
       _ref.read(nostrControllerProvider).enqueueMeshOutbox(
@@ -1042,10 +1523,11 @@ class MeshBridge {
               threadRoot: threadRoot,
               meshMessageId: meshMessageId,
               nymMessageId: nymMessageId,
+              holdUntilMs: holdUntilMs,
             ),
           );
     } catch (_) {
-      // Best-effort: a queue failure must never cost the radio send.
+      return false;
     }
     // Sign once so gateway and outbox publish identical bytes (same id); after enqueue so mining can't delay queueing.
     unawaited(_signAndOfferToGateways(
@@ -1056,6 +1538,7 @@ class MeshBridge {
       threadRoot: threadRoot,
       meshMessageId: meshMessageId,
     ));
+    return true;
   }
 
   Future<void> _signAndOfferToGateways({
@@ -1104,6 +1587,7 @@ class MeshBridge {
   /// Asks every verified nearby peer to publish [event]; peers without internet decline.
   Future<void> _askGateways(String geohash, NostrEvent event) async {
     if (!_service.isRunning) return;
+    if (_meshGroupKeys.contains(geohash.toLowerCase())) return;
     var asked = 0;
     for (final peer in _service.peers) {
       if (!peer.isVerified) continue;
@@ -1176,6 +1660,7 @@ class MeshBridge {
     Uint8List bytes,
   ) async {
     final mimeType = _sniffMime(bytes, mimeTypeIn);
+    if (groupLocked(view)) return false;
     if (!meshSizeCheck(bytes.length).ok || !fileFits(view, fileName, mimeType, bytes)) {
       return false;
     }
@@ -1254,7 +1739,7 @@ class MeshBridge {
     final body = m.content.toLowerCase();
     if (!body.contains('@$nym') && !body.contains(nym)) return;
     _ref.read(nostrControllerProvider).dispatchMeshNotification(
-          title: '#$channelName',
+          title: channelHashLabel(channelName),
           body: m.content,
           senderPubkey: m.pubkey,
           isMention: true,
@@ -1262,7 +1747,7 @@ class MeshBridge {
           route: channelName,
           tsMs: m.timestamp,
           eventId: 'mesh-mention-${m.id}',
-          contextLabel: '#$channelName',
+          contextLabel: channelHashLabel(channelName),
         );
   }
 

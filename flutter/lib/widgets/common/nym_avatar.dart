@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_colors.dart';
+import '../../features/messages/avif_guard.dart' show isAvifData;
 import '../../features/messages/inline_network_image.dart';
 import '../../features/shop/avatar_ring.dart';
 import '../../models/user.dart';
@@ -173,7 +174,7 @@ class _NymAvatarState extends State<NymAvatar> {
       valueListenable: MeshAvatarRegistry.instance.revision,
       builder: (context, _, _) {
         final meshBytes = MeshAvatarRegistry.instance.bytesFor(widget.seed);
-        if (meshBytes != null) {
+        if (meshBytes != null && !isAvifData(meshBytes)) {
           return _round(
             Image.memory(
               meshBytes,

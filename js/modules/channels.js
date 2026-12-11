@@ -90,17 +90,28 @@ Object.assign(NYM.prototype, {
                 const localBuckets = new Array(24).fill(0);
                 const allMsgs = this.messages.get(`#${geohash}`) || [];
                 const d1LastSec = (this._d1ChannelLast && this._d1ChannelLast.get(geohash.toLowerCase())) || 0;
-                let lastMs = Math.max((this.channelLastActivity && this.channelLastActivity.get(`#${geohash}`)) || 0, d1LastSec * 1000);
+                const heldBuckets = new Array(24).fill(0);
+                let heldAt = 0;
+                let lastMs = (this.channelLastActivity && this.channelLastActivity.get(`#${geohash}`)) || 0;
                 for (const m of allMsgs) {
-                    if (m._spamGated || (typeof this.isContentHidden === 'function' && this.isContentHidden(m))) continue;
+                    if (m._spamGated) continue;
                     const ts = m.created_at || 0;
+                    if (typeof this.isContentHidden === 'function' && this.isContentHidden(m)) {
+                        if (ts && typeof this._fmHeld === 'function' && this._fmHeld(m)) {
+                            heldAt = Math.max(heldAt, ts, m._originalCreatedAt || 0);
+                            const heldH = Math.max(0, Math.floor((nowSec - ts) / 3600));
+                            if (heldH < 24) heldBuckets[heldH]++;
+                        }
+                        continue;
+                    }
                     if (!ts) continue;
                     if (ts * 1000 > lastMs) lastMs = ts * 1000;
                     let ageH = Math.floor((nowSec - ts) / 3600);
                     if (ageH < 0) ageH = 0;
                     if (ageH < 24) localBuckets[ageH]++;
                 }
-                let recentCount = this._combineGeohashActivity(geohash, localBuckets, windowHours);
+                if (d1LastSec > heldAt && d1LastSec * 1000 > lastMs) lastMs = d1LastSec * 1000;
+                let recentCount = this._combineGeohashActivity(geohash, localBuckets, windowHours, heldBuckets);
                 const d1 = this._geohashD1Activity && this._geohashD1Activity.get(geohash.toLowerCase());
                 if (recentCount < 1 && (!Array.isArray(d1) || d1.length === 0) && lastMs >= cutoffMs) recentCount = 1;
                 if (recentCount < 1) return;
@@ -118,7 +129,7 @@ Object.assign(NYM.prototype, {
         });
     },
 
-    _combineGeohashActivity(geohash, localBuckets, windowHours) {
+    _combineGeohashActivity(geohash, localBuckets, windowHours, heldBuckets) {
         const d1 = this._geohashD1Activity
             ? this._geohashD1Activity.get(String(geohash).toLowerCase())
             : null;
@@ -127,7 +138,8 @@ Object.assign(NYM.prototype, {
         for (let i = 0; i < n; i++) {
             const local = (localBuckets && localBuckets[i]) || 0;
             const d1c = (Array.isArray(d1) && d1[i]) || 0;
-            total += Math.max(local, d1c);
+            const held = (heldBuckets && heldBuckets[i]) || 0;
+            total += Math.max(local, d1c - held);
         }
         return total;
     },
@@ -257,13 +269,15 @@ Object.assign(NYM.prototype, {
             if (!window.NymChannelName.isChannelName(nm)) return;
             const ts = this._d1ChannelLastActivityMs(nm, buckets);
             const key = '#' + nm;
+            const covered = () => typeof this._fmCovers === 'function' && this._fmCovers(key, ts);
             if (this.channels.has(nm)) {
-                if (ts > (this.channelLastActivity.get(key) || 0)) {
+                if (ts > (this.channelLastActivity.get(key) || 0) && !covered()) {
                     this.channelLastActivity.set(key, ts);
                 }
                 return;
             }
             if (this.isChannelBlocked(nm, nm) || this._channelNameHidden(nm)) return;
+            if (covered()) return;
             candidates.push({ nm, key, ts });
         };
         if (this._geohashD1Activity) this._geohashD1Activity.forEach((b, n) => { if (this.isValidGeohash(n)) consider(n, b); });
@@ -688,6 +702,8 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
     _navigateTo(entry) {
         if (!entry || typeof entry !== 'object' || !entry.type) return;
+        const jump = !!entry._navId && this._navJumpId === entry._navId;
+        this._navJumpId = null;
         this._navigating = true;
         try {
             if (entry.type === 'mesh') {
@@ -703,7 +719,8 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             const same = entry.type === 'pm' && (this._anonThreadClosing === entry.pubkey
                 || !!(at && at.ctx && at.ctx.pubkey === entry.pubkey && typeof this._threadAnonLane === 'function' && this._threadAnonLane(at)));
             const focused = this._cvActive ? (this._cvColumns || []).find(c => c.id === this._cvFocusedId) : null;
-            const elsewhere = !!focused && typeof this._cvColKey === 'function' && this._cvColKey(this._cvNormaliseDesc(entry)) !== focused.key;
+            const key = focused && typeof this._cvColKey === 'function' ? this._cvColKey(this._cvNormaliseDesc(entry)) : null;
+            const elsewhere = !!focused && typeof this._cvColKey === 'function' && key !== focused.key;
             const go = () => {
                 if (!elsewhere && typeof this.closeThreadView === 'function') this.closeThreadView({ nav: false });
                 if (entry.type === 'channel') {
@@ -713,6 +730,8 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
                 } else if (entry.type === 'group') {
                     this.openGroup(entry.groupId);
                 }
+                const landed = this.activeThread;
+                if (jump && elsewhere && landed && landed.ctx && landed.ctx.storageKey === key && typeof this.closeThreadView === 'function') this.closeThreadView({ nav: false });
             };
             if (typeof this._threadQuietClose === 'function') this._threadQuietClose(same ? entry.pubkey : null, go);
             else go();
@@ -1328,6 +1347,19 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         delete titleEl.dataset.pmHeaderSig;
         delete titleEl.dataset.groupHeaderSig;
 
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(geohash || channel)) {
+            const line = document.createElement('span');
+            line.className = 'channel-title-line';
+            line.appendChild(document.createTextNode(window.NymMeshChannel.LABEL));
+            const sub = document.createElement('div');
+            sub.className = 'channel-location';
+            const label = document.createElement('span');
+            label.className = 'loc-country';
+            label.textContent = this.uiText('Bluetooth mesh');
+            sub.appendChild(label);
+            titleEl.replaceChildren(line, sub);
+            return;
+        }
         const safeChannel = this.sanitizeChannelName(channel);
         const safeGeohash = this.channelGeohashKey(channel, geohash);
         const isGeo = !!safeGeohash;
@@ -1827,7 +1859,8 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
     },
 
     _restoreDraftForContext() {
-        if (typeof this._syncComposerPlaceholder === 'function') this._syncComposerPlaceholder();
+        if (typeof this._syncComposerConnHint === 'function') this._syncComposerConnHint();
+        else if (typeof this._syncComposerPlaceholder === 'function') this._syncComposerPlaceholder();
         const input = document.getElementById('messageInput');
         if (!input || !input._richInit) return;
         if (!this._inputDrafts) this._inputDrafts = new Map();
@@ -1860,6 +1893,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         const seen = new Set();
         for (const cn of channelNames) {
             if (!cn) continue;
+            if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(String(cn))) continue;
             const name = String(cn).toLowerCase();
             if (seen.has(name)) continue;
             if (sweep && (this._channelD1FailedAt.get(name) || 0) > now - CHANNEL_SWEEP_FAIL_BACKOFF_MS) continue;
@@ -2103,8 +2137,10 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         this.currentGeohash = geohash;
         this.userScrolledUp = false;
 
+        const bluetooth = typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(geohash || channel);
+
         // Feeds the same handler as the relays, which merge by created_at plus the millisecond 'ms' tag.
-        if (typeof this.channelRestoreFromD1 === 'function') {
+        if (!bluetooth && typeof this.channelRestoreFromD1 === 'function') {
             this.channelRestoreFromD1(geohash || channel, { force: true });
         }
         this.clearQuoteReply();
@@ -2131,7 +2167,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         }
 
         // Non-blocking: the proxy buffers GEO_EVENTs for relays still connecting.
-        if (geohash) {
+        if (geohash && !bluetooth) {
             this.connectToGeoRelays(geohash);
             this.startGeoRelayKeepAlive(geohash);
         } else {
@@ -2142,11 +2178,11 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
         const channelType = (geohash && this.isValidGeohash(geohash)) ? 'geohash' : 'non-geohash';
         const channelKey = geohash || channel;
-        this.loadChannelFromRelays(channelKey, channelType);
+        if (!bluetooth) this.loadChannelFromRelays(channelKey, channelType);
 
         const shareBtn = document.getElementById('shareChannelBtn');
         if (shareBtn) {
-            shareBtn.style.display = 'block';
+            shareBtn.style.display = bluetooth ? 'none' : 'block';
         }
         this._refreshFavoriteChannelBtn();
 
@@ -2225,7 +2261,8 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         const list = document.getElementById('channelList');
         const key = geohash || channel;
 
-        if (key && !window.NymChannelName.isChannelName(key)) {
+        const bluetooth = typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(key);
+        if (key && !bluetooth && !window.NymChannelName.isChannelName(key)) {
             return;
         }
 
@@ -2275,11 +2312,13 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
             const known = isGeo ? this._geoPlaceKnown(geoKey) : null;
             const cachedPlace = known && known.place;
-            const subText = isGeo ? this._geoPlaceLabel(geoKey) : 'Not a geohash';
+            const subText = bluetooth ? this.uiText('Bluetooth mesh') : (isGeo ? this._geoPlaceLabel(geoKey) : 'Not a geohash');
+            const tile = bluetooth ? window.NymMeshChannel.glyphSvg(10) : this._channelGlyphSvg(isGeo, 10);
+            const rowName = bluetooth ? this.escapeHtml(window.NymMeshChannel.LABEL) : displayName;
 
             item.innerHTML = `
-    <span class="channel-tile" aria-hidden="true">${this._channelGlyphSvg(isGeo, 10)}</span>
-    <span class="channel-name${isGeo ? ' channel-name-geo' : ''}"${locationHint}>${isGeo ? `<span class="channel-name-text">${displayName}</span>` : displayName}<span class="channel-sub"></span></span>
+    <span class="channel-tile" aria-hidden="true">${tile}</span>
+    <span class="channel-name${isGeo ? ' channel-name-geo' : ''}"${locationHint}>${isGeo ? `<span class="channel-name-text">${rowName}</span>` : rowName}<span class="channel-sub"></span></span>
     <div class="channel-badges">
         <span class="unread-badge nm-hidden">0</span>
         <button class="row-menu-btn" data-action="sidebarRowMenu" aria-label="Channel menu" title="More" type="button">${NymMenuDotsIcon.svg({ size: 16 })}</button>
@@ -2377,19 +2416,21 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
         this.saveUserChannels();
         if (typeof nostrSettingsSave === 'function') nostrSettingsSave();
+        const wasMeshGroup = typeof this.meshForgetGroup === 'function' && this.meshForgetGroup(key);
 
         const left = this.uiText('Left channel {name}', { name: '#' + (geohash || channel) });
         if (typeof this.showUndoToast === 'function') {
             const text = (typeof this.uiText === 'function' ? this.uiText('Left channel #{channel}') : 'Left channel #{channel}').replace('{channel}', key);
-            this.showUndoToast(text, () => this.restoreLeftChannel(channel, geohash, wasCurrent, wasJoined));
+            this.showUndoToast(text, () => this.restoreLeftChannel(channel, geohash, wasCurrent, wasJoined, wasMeshGroup));
         } else {
             this.displaySystemMessage(left);
         }
     },
 
-    restoreLeftChannel(channel, geohash = '', wasCurrent = false, wasJoined = true) {
+    restoreLeftChannel(channel, geohash = '', wasCurrent = false, wasJoined = true, wasMeshGroup = false) {
         const key = geohash || channel;
         if (!key || this.channels.has(key) || this.isChannelBlocked(channel, geohash)) return;
+        if (wasMeshGroup && typeof this.meshRememberGroup === 'function') this.meshRememberGroup(key);
         this.addChannel(channel, geohash);
         if (wasJoined) this.userJoinedChannels.add(key);
         this.saveUserChannels();

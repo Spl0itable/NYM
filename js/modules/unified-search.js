@@ -32,6 +32,7 @@
         close: 'Close search',
         dm: 'PM with {name}',
         resultCount: '{n} results',
+        gone: 'This message is no longer available.',
     });
 
     const BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz';
@@ -301,9 +302,15 @@
         };
     }
 
+    function jumpPlan(hit) {
+        const h = hit || {};
+        if (!h.shown) return { open: 'chat', highlight: false, notice: true };
+        return { open: h.reply && h.threadsOn && h.rootHere ? 'thread' : 'chat', highlight: true, notice: false };
+    }
+
     G.NymUnifiedSearch = {
         CONFIG, STRINGS,
         fold, foldMap, parseQuery, isGeohash, nameScore, rankChannels, joinSuggestion, nymScore, rankNyms,
-        matchMessages, highlight, snippet, search,
+        matchMessages, highlight, snippet, search, jumpPlan,
     };
 })();

@@ -225,6 +225,22 @@ final List<RegExp> _relayWideRejectionPatterns = [
   r'\blow\s+trust\b',
 ].map((p) => RegExp(p, caseSensitive: false)).toList(growable: false);
 
+final RegExp _authRejection =
+    RegExp(r'auth[\s\-_:]*required|\bauthentic|nip-?42', caseSensitive: false);
+
+bool isAuthRejection(String reason) => _authRejection.hasMatch(reason);
+
+final RegExp _onlyServes =
+    RegExp(r'\bonly\s+(serves|accepts|supports)\b', caseSensitive: false);
+
+bool isRelayWideRejectionLikeWeb(String reason) =>
+    isRelayWideRejection(reason.replaceAll(_onlyServes, ' '));
+
+final RegExp _rateLimitReason =
+    RegExp(r'rate[\s_-]?limit', caseSensitive: false);
+
+bool isRateLimitReason(String reason) => _rateLimitReason.hasMatch(reason);
+
 bool isRelayWideRejection(String reason) {
   if (reason.isEmpty) return false;
   for (final p in _relayWideRejectionPatterns) {
@@ -232,3 +248,10 @@ bool isRelayWideRejection(String reason) {
   }
   return false;
 }
+
+bool isWriteRefusal(bool accepted, String reason) =>
+    !accepted &&
+    !isAuthRejection(reason) &&
+    !isRateLimitReason(reason) &&
+    !isUnsupportedKindRejection(reason) &&
+    isRelayWideRejectionLikeWeb(reason);

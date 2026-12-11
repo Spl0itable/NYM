@@ -21,6 +21,14 @@ int randomNow([int? atSec]) {
   return (now - r * 7200).round();
 }
 
+int bitchatNow([int? atSec]) {
+  final r = _rng.nextDouble();
+  final now = atSec != null && atSec > 0
+      ? atSec.toDouble()
+      : DateTime.now().millisecondsSinceEpoch / 1000.0;
+  return (now + (r * 2 - 1) * 900).round();
+}
+
 Map<String, dynamic> _buildRumorMap(UnsignedEvent rumor, String senderPub) {
   final r = NostrEvent(
     pubkey: senderPub,
@@ -183,6 +191,7 @@ Future<NostrEvent> nip59WrapAsync({
   Uint8List? recipientKemPublicKey,
   bool layered = false,
   List<List<String>> extraTags = const [],
+  bool bitchatTime = false,
 }) async {
   final senderPub = senderSigner.pubkey;
   final rumorMap = _buildRumorMap(rumor, senderPub);
@@ -193,7 +202,7 @@ Future<NostrEvent> nip59WrapAsync({
   final seal = await senderSigner.sign(
     UnsignedEvent(
       pubkey: senderPub,
-      createdAt: randomNow(),
+      createdAt: bitchatTime ? bitchatNow() : randomNow(),
       kind: 13,
       tags: const [],
       content: sealContent,
@@ -217,7 +226,7 @@ Future<NostrEvent> nip59WrapAsync({
   return finalizeEvent(
     UnsignedEvent(
       pubkey: getPublicKeyHex(ephSk),
-      createdAt: randomNow(),
+      createdAt: bitchatTime ? bitchatNow() : randomNow(),
       kind: 1059,
       tags: tags,
       content: content,
@@ -241,7 +250,7 @@ Future<NostrEvent> bitchatWrapAsync({
   final seal = await senderSigner.sign(
     UnsignedEvent(
       pubkey: senderPub,
-      createdAt: randomNow(),
+      createdAt: bitchatNow(),
       kind: 13,
       tags: const [],
       content: await bitchat.encryptBitchat(
@@ -257,7 +266,7 @@ Future<NostrEvent> bitchatWrapAsync({
   return finalizeEvent(
     UnsignedEvent(
       pubkey: getPublicKeyHex(ephSk),
-      createdAt: randomNow(),
+      createdAt: bitchatNow(),
       kind: 1059,
       tags: tags,
       content: await bitchat.encryptBitchat(
@@ -280,7 +289,7 @@ Future<NostrEvent> bitchatWrap({
   final seal = finalizeEvent(
     UnsignedEvent(
       pubkey: senderPub,
-      createdAt: randomNow(at),
+      createdAt: bitchatNow(at),
       kind: 13,
       tags: const [],
       content: await bitchat.encryptBitchat(
@@ -297,7 +306,7 @@ Future<NostrEvent> bitchatWrap({
   return finalizeEvent(
     UnsignedEvent(
       pubkey: getPublicKeyHex(ephSk),
-      createdAt: randomNow(at),
+      createdAt: bitchatNow(at),
       kind: 1059,
       tags: tags,
       content: await bitchat.encryptBitchat(

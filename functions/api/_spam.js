@@ -528,6 +528,10 @@ const REVIEW_WAIT_MS = 60000;
 let HOLD_MAX_MS = 120000;
 export function _setHoldMaxMs(ms) { HOLD_MAX_MS = ms; }
 const WITHHELD_MS = 10 * 60000;
+const SHOWN_UNJUDGED_MAX = 2000;
+const SHOWN_SWEEP_MS = 1000;
+let UNJUDGED_ARCHIVE_MS = WITHHELD_MS;
+export function _setUnjudgedArchiveMs(ms) { UNJUDGED_ARCHIVE_MS = ms; }
 const FLOOD_TAG_RE = /\sgh([a-z]{10,16})\s*$/;
 const FLOOD_TAG_WORDS_RE = /^(?:ost|ett|oul|ast|erk|ana)/;
 const COPY_FLOOD_KEYS = 4;
@@ -581,6 +585,7 @@ const APP_ACTIONS = [
   /^\/me\s+gives\s+\S+(\s+\S+)?\s+a warm hug\b/i,
   /^\*\s*\S[^*]{0,80}?\s+slaps\s+\S[^*]{0,80}?\s+around a bit with a large trout\b[^*]{0,16}\*$/iu,
   /^\*\s*\S[^*]{0,80}?\s+gives\s+\S[^*]{0,80}?\s+a warm hug\b[^*]{0,16}\*$/iu,
+  /^\*\s*\u{1FAC2}\s+\S[^*]{0,80}?\s+hugs\s+\S[^*]{0,40}?\s*\*$/u,
   /^\*\s*\S[^*]{0,80}?\s+took a screenshot\s*\*$/iu
 ];
 
@@ -1467,7 +1472,7 @@ function mergeList(existing, value, cap) {
 function freshCounters() {
   return {
     inspected: 0, unbadged: 0, queued: 0, held: 0, audited: 0, cached: 0, rules: 0, coalesced: 0, overflow: 0, dropped: 0, retracted: 0, timedOut: 0,
-    muted: 0, skippedBudget: 0, skippedCooldown: 0, rateLimited: 0, nymOnly: 0, chatter: 0, notCandidate: 0, modelCalls: 0, batches: 0, batched: 0, batchMissed: 0, fallbacks: 0, reportReviews: 0, raced: 0, errors: 0, deferred: 0, unreviewedDropped: 0, lateReleased: 0,
+    muted: 0, skippedBudget: 0, skippedCooldown: 0, rateLimited: 0, nymOnly: 0, chatter: 0, notCandidate: 0, modelCalls: 0, batches: 0, batched: 0, batchMissed: 0, fallbacks: 0, reportReviews: 0, raced: 0, errors: 0, deferred: 0, unreviewedDropped: 0, lateReleased: 0, lateArchived: 0, unjudgedArchived: 0, unjudgedArchivedOnClose: 0, unjudgedArchiveLost: 0,
     overBudgetDropped: 0, unverified: 0, lite: 0, remuted: 0, recordMuted: 0, flushes: 0, writeErrors: 0, writeRetries: 0, writeDropped: 0,
     fastMarker: 0, fastRepeat: 0, fastUrl: 0, fastSimilar: 0, fastFamily: 0, fastBurst: 0, fastActor: 0, fastLexicon: 0, fastTag: 0, fastCopies: 0, fastGibberish: 0, floodSwept: 0, reviews: 0, reviewLifted: 0,
     timeoutDropped: 0, stalls: 0, abandoned: 0, offReleased: 0, ioTimeouts: 0, cacheSkipped: 0, flushAbandoned: 0, settingsTimeouts: 0,
@@ -1551,6 +1556,9 @@ const state = {
   nopeLive: new Map(),
   settled: new Map(),
   withheld: new Map(),
+  shownUnjudged: new Map(),
+  unjudgedArchived: new Map(),
+  shownSweepAt: 0,
   floodTexts: new Map(),
   floodBad: new Map(),
   campaign: new Map(),
@@ -1595,6 +1603,7 @@ export function _resetSpamState() {
   state.restored.clear(); state.restoredValue = null; state.restoredSenders = null;
   for (const pend of state.pending.values()) if (pend.timer) clearTimeout(pend.timer);
   state.pending.clear(); state.pendingBy.clear();
+  state.shownUnjudged.clear(); state.unjudgedArchived.clear(); state.shownSweepAt = 0;
   state.velocity.clear(); state.examples = null; state.examplesLoading = null; state.examplesLoadingAt = 0;
   for (const w of state.modelWaiters) { try { w.resolve("gone"); } catch (_) { } }
   state.queue = []; state.parked.clear(); state.inflightSim.clear(); state.inflight.clear();
@@ -1828,9 +1837,90 @@ function settleAudit(job, res) {
   settle(job.id, drop, !!(res && res.verdict));
 }
 
+function persistLate(id, waiters) {
+  if (state.unjudgedArchived.has(id)) return;
+  for (const w of waiters) {
+    if (!w.released || w.retracted || typeof w.persist !== "function" || (w.port && w.port.closed)) continue;
+    let ok = false;
+    try { ok = w.persist() !== false; } catch (_) { ok = false; }
+    if (ok) { state.counters.lateArchived++; return; }
+  }
+}
+
+function hasArchiver(list) {
+  for (const w of list) if (typeof w.archiveUnjudged === "function") return true;
+  return false;
+}
+
+function noteShownUnjudged(id, list, at) {
+  if (state.unjudgedArchived.has(id) || !hasArchiver(list)) return;
+  let e = state.shownUnjudged.get(id);
+  if (!e) {
+    e = { id, due: (Number(at) || Date.now()) + UNJUDGED_ARCHIVE_MS, lists: [] };
+    state.shownUnjudged.set(id, e);
+  }
+  if (!e.lists.includes(list)) e.lists.push(list);
+  while (state.shownUnjudged.size > SHOWN_UNJUDGED_MAX) archiveShown(state.shownUnjudged.values().next().value, null);
+}
+
+function liveArchiver(w, port) {
+  if (typeof w.archiveUnjudged !== "function" || !w.released || w.retracted || w.dropped || !w.port) return false;
+  return port ? w.port === port : !w.port.closed;
+}
+
+function archiveShown(e, port) {
+  state.shownUnjudged.delete(e.id);
+  if (state.dropped.has(e.id) || state.hidden.has(e.id) || state.unjudgedArchived.has(e.id)) return false;
+  let live = false;
+  for (const list of e.lists) {
+    for (const w of list) {
+      if (!liveArchiver(w, port)) continue;
+      live = true;
+      let ok = false;
+      try { ok = w.archiveUnjudged() === true; } catch (_) { ok = false; }
+      if (!ok) continue;
+      state.unjudgedArchived.set(e.id, 1);
+      trimMap(state.unjudgedArchived, SEEN_MAX);
+      if (port) state.counters.unjudgedArchivedOnClose++;
+      else state.counters.unjudgedArchived++;
+      return true;
+    }
+  }
+  if (!live && !port && !e.lists.some((list) => list.some((w) => w.handedOff))) state.counters.unjudgedArchiveLost++;
+  return false;
+}
+
+function archiveShownOnClose(port) {
+  for (const e of state.shownUnjudged.values()) {
+    let mine = false, other = false;
+    for (const list of e.lists) {
+      for (const w of list) {
+        if (!liveArchiver(w, null)) continue;
+        if (w.port === port) mine = true;
+        else other = true;
+      }
+    }
+    if (mine && !other) archiveShown(e, port);
+  }
+  for (const w of port.waiters) {
+    if (w.released || w.dropped || w.handedOff || typeof w.archiveUnjudged !== "function") continue;
+    const pend = state.pending.get(w.id);
+    if (!pend || pend.released || pend.waiters.some((x) => x.port && x.port !== port && !x.port.closed && !x.dropped)) continue;
+    w.handedOff = true;
+    state.counters.unjudgedArchiveLost++;
+  }
+}
+
+function sweepShownUnjudged(now) {
+  if (!state.shownUnjudged.size || now < state.shownSweepAt) return;
+  state.shownSweepAt = now + SHOWN_SWEEP_MS;
+  for (const e of state.shownUnjudged.values()) if (e.due <= now) archiveShown(e, null);
+}
+
 function settle(id, drop, judged) {
   if (drop) noteDropped(id);
   else if (judged) state.unjudged.delete(id);
+  if (drop || judged) state.shownUnjudged.delete(id);
   const pend = state.pending.get(id);
   if (!pend) {
     if (drop) { if (judged) state.withheld.delete(id); lateDrop(id); }
@@ -1838,6 +1928,7 @@ function settle(id, drop, judged) {
     return;
   }
   forgetPending(id, pend);
+  const shownEarly = !drop && judged && pend.released ? pend.waiters.filter((w) => w.released && !w.retracted) : null;
   for (const w of pend.waiters) {
     if (drop) {
       if (w.released) {
@@ -1853,6 +1944,8 @@ function settle(id, drop, judged) {
       deliver(w, "release");
     }
   }
+  if (shownEarly && shownEarly.length) persistLate(id, shownEarly);
+  if (!drop && !judged && state.unjudged.has(id)) noteShownUnjudged(id, pend.waiters, pend.at);
   if (!drop) rememberSettled(id, pend);
 }
 
@@ -1897,6 +1990,7 @@ function releaseAll(id) {
     w.releasedAt = Date.now();
     deliver(w, "release");
   }
+  noteShownUnjudged(id, pend.waiters, pend.at);
 }
 
 function releaseAllPending() {
@@ -3701,7 +3795,7 @@ function writeEntry(env, job, v, dossier, p) {
     strikes: p.strikes, score, channels, nyms, last_reason: lastReason || (rec ? rec.last_reason : null) || null,
     muted_until: mute ? mute.until : (rec ? Number(rec.muted_until) || 0 : 0), cleared_at: rec ? rec.cleared_at || 0 : 0, cleared_by: rec ? rec.cleared_by || null : null
   });
-  const chan = !!(p.enforcing && job.settings.blockEvents && hasD1(env.DB_CHANNELS));
+  const chan = !!(p.enforcing && (job.settings.blockEvents || state.unjudgedArchived.has(job.id)) && hasD1(env.DB_CHANNELS));
   return {
     id: job.id, pubkey: job.pubkey, seenAt: now, report, guarded: report || !job.force, drop: p.enforcing, ev,
     hide: /event-hidden/.test(p.action || ""), domains: (job.domains || []).slice(), verdictWord: v.spam ? "spam" : "ok",
@@ -4388,6 +4482,8 @@ function maybeSampleMuted(env, context, job, pubkey, now, s) {
   delete queued.release;
   delete queued.retract;
   delete queued.discard;
+  delete queued.persist;
+  delete queued.archiveUnjudged;
   keepAlive(context, runSample(env, context, queued, e));
   return true;
 }
@@ -5279,15 +5375,21 @@ export function spamEngine(env, context) {
   const pulse = () => {
     if (port.closed) return;
     portTick(port);
+    sweepShownUnjudged(Date.now());
     if (usable) { settingsSync(env, context); maintenance(env, context); }
     if (!portBusy(port) && port.timer) { clearInterval(port.timer); port.timer = null; }
   };
   const addWaiter = (pend, job) => {
-    const w = { id: job.id, release: job.release, retract: job.retract, discard: job.discard, released: false, retracted: false, dropped: false, want: null, port, releasedAt: 0 };
+    const w = { id: job.id, release: job.release, retract: job.retract, discard: job.discard, persist: job.persist, archiveUnjudged: job.archiveUnjudged, released: false, retracted: false, dropped: false, want: null, port, releasedAt: 0 };
     pend.waiters.push(w);
     port.waiters.add(w);
     ensurePortTimer(port, pulse);
     return w;
+  };
+  const shownNow = (job) => {
+    const verdict = markUnjudged(job);
+    if (typeof job.archiveUnjudged === "function") noteShownUnjudged(job.id, [{ id: job.id, archiveUnjudged: job.archiveUnjudged, port, released: true, retracted: false, dropped: false }], Date.now());
+    return verdict;
   };
   const api = {
     active() {
@@ -5320,6 +5422,7 @@ export function spamEngine(env, context) {
     isHidden(id) { return state.hidden.has(id); },
     isPending(id) { return state.pending.has(id); },
     isUnjudged(id) { return state.unjudged.has(id); },
+    archivedUnjudged(id) { return state.unjudgedArchived.has(id); },
     flush() {
       if (!state.wbuf.length && !state.flushRun) return Promise.resolve();
       return maybeFlush(env, context, true) || Promise.resolve();
@@ -5329,6 +5432,7 @@ export function spamEngine(env, context) {
       pulse();
     },
     close() {
+      if (!port.closed) archiveShownOnClose(port);
       port.closed = true;
       if (port.timer) { clearInterval(port.timer); port.timer = null; }
       port.waiters.clear();
@@ -5402,7 +5506,7 @@ export function spamEngine(env, context) {
       const pend = state.pending.get(job.id);
       if (pend) {
         const w = addWaiter(pend, job);
-        if (pend.released) { w.released = true; w.releasedAt = now; deliver(w, "release"); }
+        if (pend.released) { w.released = true; w.releasedAt = now; deliver(w, "release"); noteShownUnjudged(job.id, pend.waiters, pend.at); }
         return "hold";
       }
       const fresh = noteSeen(job.id);
@@ -5412,6 +5516,8 @@ export function spamEngine(env, context) {
       delete queued.release;
       delete queued.retract;
       delete queued.discard;
+      delete queued.persist;
+      delete queued.archiveUnjudged;
       delete queued.unjudged;
       ensureFeatures(queued, now);
       queued.review = review;
@@ -5445,12 +5551,12 @@ export function spamEngine(env, context) {
         state.counters.skippedCooldown++;
         if (review) return refuse();
         if (s.autoEnforce && locallySuspicious(queued, null)) { state.counters.overBudgetDropped++; noteDropped(job.id); return "drop"; }
-        return markUnjudged(job);
+        return shownNow(job);
       }
-      if (state.stalled && !holdsAll) return review ? refuse() : markUnjudged(job);
+      if (state.stalled && !holdsAll) return review ? refuse() : shownNow(job);
       if (state.queue.length >= EVIDENCE_QUEUE_MAX && !evictReleased()) {
         state.counters.overflow++;
-        return review ? refuse() : markUnjudged(job);
+        return review ? refuse() : shownNow(job);
       }
       if (review) state.counters.reviews++;
       state.unjudged.delete(job.id);

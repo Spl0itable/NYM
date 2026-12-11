@@ -68,6 +68,26 @@ void openNotificationThread(ProviderContainer container, String threadRoot) {
   WidgetsBinding.instance.addPostFrameCallback((_) => apply());
 }
 
+bool notifiedThreadOpen(ProviderContainer container, String threadRoot) {
+  if (!appThreadsEnabled || threadRoot.isEmpty) return false;
+  if (container.read(activeThreadProvider)?.rootId == threadRoot) return true;
+  return container
+      .read(columnThreadsProvider)
+      .values
+      .any((t) => t.rootId == threadRoot);
+}
+
+void landNotifiedReply(ProviderContainer container, NotificationRoute route,
+    String messageId) {
+  if (messageId.isEmpty || route.type == 'reaction' || route.type == 'call') {
+    return;
+  }
+  final at = container.read(activeThreadProvider);
+  if (at == null || at.rootId != route.threadRoot) return;
+  container.read(threadLandProvider.notifier).state = ThreadLand(at, messageId);
+  container.read(flashedMessageProvider.notifier).flash(messageId);
+}
+
 NotificationRoute notificationRouteOfEntry(NotificationEntry entry) {
   final stored = entry.source ?? '';
   final channel = entry.channel ?? '';

@@ -14,9 +14,24 @@ class HoverBarController extends ChangeNotifier {
 
   Object? _active;
   Object? _pending;
+  Object? _held;
+  Object? _moved;
   Timer? _timer;
 
   Object? get active => _active;
+
+  Object? get held => _held;
+
+  void moved(Object owner) {
+    _moved = owner;
+    if (!identical(owner, _active) || _held != null) return;
+    _held = owner;
+    notifyListeners();
+  }
+
+  void left(Object owner) {
+    if (identical(_moved, owner)) _moved = null;
+  }
 
   String? get activeId => _active is MessageHoverOwner
       ? (_active as MessageHoverOwner).hoverMessageId
@@ -41,9 +56,11 @@ class HoverBarController extends ChangeNotifier {
     if (identical(_pending, owner)) {
       _cancel();
     }
+    if (identical(_moved, owner)) _moved = null;
     if (identical(_active, owner)) {
       _cancel();
       _active = null;
+      _held = null;
       notifyListeners();
     }
   }
@@ -57,6 +74,9 @@ class HoverBarController extends ChangeNotifier {
   void _activate(Object? owner) {
     _cancel();
     if (identical(owner, _active)) return;
+    _held = owner != null && (_held != null || identical(owner, _moved))
+        ? owner
+        : null;
     _active = owner;
     notifyListeners();
   }

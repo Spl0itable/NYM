@@ -1387,7 +1387,7 @@ Object.assign(NYM.prototype, {
                 } else if (info) {
                     const inThread = !!info.inThread;
                     if (info.type === 'geohash') {
-                        const where = '#' + info.geohash;
+                        const where = typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(info.geohash) ? window.NymMeshChannel.LABEL : '#' + info.geohash;
                         contextHtml = `<span class="notification-item-context">${this.escapeHtml(this.uiText(inThread ? 'in a thread in {where}' : 'in {where}', { where }))}</span>`;
                     } else if (info.type === 'group') {
                         const where = groupName(info.groupId || String(info.id || '').replace(/^group-/, ''));

@@ -17,6 +17,10 @@
         return !lower.includes('://') && !lower.includes('www.') && !lower.includes('http');
     }
 
+    function segment(kind, pre, target, post) {
+        return { kind, target, pre, post, text: pre + target + post };
+    }
+
     function parse(content, ctx) {
         const c = ctx || {};
         if (typeof content !== 'string') return null;
@@ -29,14 +33,14 @@
         const hugPrefix = HUG + ' ' + actor + ' hugs ';
         if (inner.startsWith(hugPrefix)) {
             const target = inner.slice(hugPrefix.length);
-            return nameToken(target, TARGET_MAX) ? { kind: 'hug', target, text: 'hugs ' + target + ' ' + HUG } : null;
+            return nameToken(target, TARGET_MAX) ? segment('hug', 'hugs ', target, ' ' + HUG) : null;
         }
         const slapPrefix = FISH + ' ' + actor + ' slaps ';
         if (inner.startsWith(slapPrefix) && inner.endsWith(TROUT) && inner.length > slapPrefix.length + TROUT.length) {
             const target = inner.slice(slapPrefix.length, inner.length - TROUT.length);
-            return nameToken(target, TARGET_MAX) ? { kind: 'slap', target, text: 'slaps ' + target + TROUT + ' ' + FISH } : null;
+            return nameToken(target, TARGET_MAX) ? segment('slap', 'slaps ', target, TROUT + ' ' + FISH) : null;
         }
-        if (c.isPM && inner === actor + ' took a screenshot') return { kind: 'screenshot', target: '', text: 'took a screenshot' };
+        if (c.isPM && inner === actor + ' took a screenshot') return segment('screenshot', 'took a screenshot', '', '');
         return null;
     }
 
@@ -51,11 +55,58 @@
         return !!c.suffix && lower === (me + '#' + c.suffix).toLowerCase();
     }
 
+    function targetsMe(content, ctx) {
+        const c = ctx || {};
+        const me = stripSuffix(c.me);
+        if (!me || typeof content !== 'string') return false;
+        const s = content.trim();
+        if (s.length < 5 || !s.startsWith('* ') || !s.endsWith(' *')) return false;
+        let inner = s.slice(2, -2);
+        let lead, verb;
+        if (inner.startsWith(HUG + ' ')) { lead = HUG + ' '; verb = ' hugs '; }
+        else if (inner.startsWith(FISH + ' ') && inner.endsWith(TROUT)) { lead = FISH + ' '; verb = ' slaps '; inner = inner.slice(0, -TROUT.length); }
+        else return false;
+        const lower = inner.toLowerCase();
+        const names = [me];
+        if (c.suffix) names.push(me + '#' + c.suffix);
+        for (const name of names) {
+            const tail = (verb + name).toLowerCase();
+            if (!lower.endsWith(tail)) continue;
+            const actor = inner.slice(lead.length, inner.length - tail.length);
+            if (actor && actor !== 'you' && nameToken(actor, ACTOR_MAX) && nameToken(inner.slice(inner.length - name.length), TARGET_MAX)) return true;
+        }
+        return false;
+    }
+
+    function resolve(target, ctx) {
+        const c = ctx || {};
+        const t = String(target == null ? '' : target);
+        if (!t || t === 'you') return null;
+        const hex = (h) => (h && !h.ambiguous && typeof h.pubkey === 'string' && /^[0-9a-f]{64}$/i.test(h.pubkey)) ? h.pubkey.toLowerCase() : null;
+        const m = /^(.+)#([0-9a-f]{4})$/i.exec(t);
+        if (m) return typeof c.bySuffix === 'function' ? hex(c.bySuffix(m[1], m[2].toLowerCase())) : null;
+        const NP = G.NymNickParse;
+        return NP && Array.isArray(c.participants) ? hex(NP.resolveMention(t, '', c.participants)) : null;
+    }
+
+    function chip(pubkey, name, esc, cls) {
+        const m = /^(.+)#([0-9a-f]{4})$/i.exec(name);
+        const base = m ? m[1] : name;
+        const tail = m ? '<span class="nym-suffix">#' + esc(m[2]) + '</span>' : '';
+        return '<span class="' + cls + '" data-mention-pubkey="' + esc(pubkey) + '"><bdi>' + esc(base) + '</bdi>' + tail + '</span>';
+    }
+
+    function textHtml(parsed, esc) {
+        if (!parsed) return '';
+        const target = parsed.targetPubkey ? chip(parsed.targetPubkey, parsed.target, esc, 'nm-mention') : esc(parsed.target);
+        return esc(parsed.pre) + target + esc(parsed.post);
+    }
+
     function build(kind, actor, target) {
         if (kind === 'hug') return '* ' + HUG + ' ' + actor + ' hugs ' + target + ' *';
         if (kind === 'slap') return '* ' + FISH + ' ' + actor + ' slaps ' + target + TROUT + ' *';
         return null;
     }
 
-    G.NymBitchatActions = { parse, mentions, build, stripSuffix };
+    G.NymBitchatActions = { parse, mentions, build, stripSuffix, targetsMe, resolve, textHtml, chip };
 })();

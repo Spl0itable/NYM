@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -340,9 +341,10 @@ class FlairBadge extends StatelessWidget {
 
 /// Gold trophy plus "SUPPORTER" pill.
 class SupporterBadge extends StatelessWidget {
-  const SupporterBadge({super.key, this.height = 18});
+  const SupporterBadge({super.key, this.height = 18, this.fit = false});
 
   final double height;
+  final bool fit;
 
   static const Color _gold = Color(0xFFFFD700);
 
@@ -356,6 +358,19 @@ class SupporterBadge extends StatelessWidget {
     final border = isLight ? const Color(0xFFB8960A) : const Color(0x4DFFD700);
     final textColor = isLight ? const Color(0xFF7A5C00) : _gold;
     final iconColor = isLight ? const Color(0xFF9A7800) : _gold;
+    final label = Text(
+      tr('SUPPORTER'),
+      maxLines: fit ? 1 : null,
+      softWrap: fit ? false : null,
+      overflow: fit ? TextOverflow.ellipsis : null,
+      style: TextStyle(
+        color: textColor,
+        fontSize: 11,
+        letterSpacing: 1,
+        // No declared weight, so 400.
+        fontWeight: FontWeight.w400,
+      ),
+    );
     return Container(
       margin: const EdgeInsets.only(left: 5),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -374,16 +389,7 @@ class SupporterBadge extends StatelessWidget {
           // Gold glow behind the trophy, kept in light mode.
           _TrophyGlow(size: 14, color: iconColor),
           const SizedBox(width: 5),
-          Text(
-            tr('SUPPORTER'),
-            style: TextStyle(
-              color: textColor,
-              fontSize: 11,
-              letterSpacing: 1,
-              // No declared weight, so 400.
-              fontWeight: FontWeight.w400,
-            ),
-          ),
+          if (fit) Flexible(child: _NoMinWidth(child: label)) else label,
         ],
       ),
     );
@@ -420,6 +426,18 @@ class _TrophyGlow extends StatelessWidget {
       ],
     );
   }
+}
+
+class _NoMinWidth extends SingleChildRenderObjectWidget {
+  const _NoMinWidth({required super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderNoMinWidth();
+}
+
+class _RenderNoMinWidth extends RenderProxyBox {
+  @override
+  double computeMinIntrinsicWidth(double height) => 0;
 }
 
 class SupporterMark extends StatelessWidget {

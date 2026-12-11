@@ -574,6 +574,16 @@ Object.assign(NYM.prototype, {
         if (typeof MutationObserver === 'undefined') return;
         let pending = false;
         col._observer = new MutationObserver((mutations) => {
+            if (this._cvOwnArrived(col, mutations)) {
+                const h = this._rowHeld;
+                if (h && h.sc === col.scrollerEl) this._rowHoldEnd(h, false);
+                requestAnimationFrame(() => {
+                    if (!col.scrollerEl) return;
+                    col.scrollerEl.scrollTop = 0;
+                    col._atBottom = true;
+                });
+                return;
+            }
             if (this.settings && this.settings.autoscroll === false) return;
             if (!col._atBottom || pending || this._readerAwayOn(col.scrollerEl)) return;
             if (!mutations.some(m => m.addedNodes && m.addedNodes.length)) return;
@@ -586,10 +596,21 @@ Object.assign(NYM.prototype, {
         col._observer.observe(col.listEl, { childList: true });
     },
 
+    _cvOwnArrived(col, mutations) {
+        if (!col.listEl) return false;
+        const sel = '.message.self[data-message-id]';
+        if (!mutations.some((m) => [...(m.addedNodes || [])].some((n) => n.nodeType === 1 && (n.matches(sel) || !!n.querySelector(sel))))) return false;
+        const rows = col.listEl.querySelectorAll('.message[data-message-id]');
+        const newest = rows.length ? rows[rows.length - 1] : null;
+        if (!newest || !newest.classList.contains('self')) return false;
+        if (Date.now() - (parseInt(newest.dataset.timestamp, 10) || 0) >= 15000) return false;
+        return mutations.some((m) => [...(m.addedNodes || [])].some((n) => n === newest || (n.nodeType === 1 && n.contains(newest))));
+    },
+
     _cvScrollFocusedToBottom() {
         const col = this._cvColumns && this._cvColumns.find(c => c.id === this._cvFocusedId);
         if (!col || !col.scrollerEl || col._atBottom === false) return;
-        requestAnimationFrame(() => { if (col.scrollerEl) col.scrollerEl.scrollTop = 0; });
+        requestAnimationFrame(() => { if (col.scrollerEl && !this._readerAwayOn(col.scrollerEl)) col.scrollerEl.scrollTop = 0; });
     },
 
     _cvColIcon(col) {
@@ -599,8 +620,10 @@ Object.assign(NYM.prototype, {
         }
         if (col.type === 'group') {
             const g = this.groupConversations && this.groupConversations.get(col.groupId);
-            if (g && g.avatar && !(typeof this._groupMetaHidden === 'function' && this._groupMetaHidden(g, 'avatar'))) {
-                return `<img class="avatar-pm" src="${this.escapeHtml(this._profileMediaUrl(g.avatar))}" alt="" width="20" height="20" decoding="async" loading="lazy">`;
+            const gsrc = g && g.avatar && !(typeof this._groupMetaHidden === 'function' && this._groupMetaHidden(g, 'avatar'))
+                ? this._profileMediaUrl(g.avatar) : null;
+            if (gsrc) {
+                return `<img class="avatar-pm" src="${this.escapeHtml(gsrc)}" alt="" width="20" height="20" decoding="async" loading="lazy">`;
             }
             return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="2.75"/><path d="M5 21v-1.5a7 7 0 0 1 14 0V21"/><circle cx="4.5" cy="9.5" r="2"/><path d="M1 20v-1a4.5 4.5 0 0 1 5.5-4.35"/><circle cx="19.5" cy="9.5" r="2"/><path d="M23 20v-1a4.5 4.5 0 0 0-5.5-4.35"/></svg>`;
         }
@@ -608,6 +631,7 @@ Object.assign(NYM.prototype, {
     },
 
     _cvColTitle(col) {
+        if (col.type === 'channel' && typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(col.geohash || col.channel)) return window.NymMeshChannel.LABEL;
         if (col.type === 'channel') return '#' + (col.geohash || col.channel);
         if (col.type === 'pm') {
             const conv = this.pmConversations && this.pmConversations.get(col.pubkey);
@@ -760,6 +784,7 @@ Object.assign(NYM.prototype, {
         if (this.channels && !this.channels.has(key) && typeof this.addChannel === 'function') {
             this.addChannel(channel, geohash || '');
         }
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(key)) return;
         if (this.userJoinedChannels && geohash) this.userJoinedChannels.add(geohash);
         if (typeof this.channelRestoreFromD1 === 'function') this.channelRestoreFromD1(key);
         if (geohash) {
@@ -1055,8 +1080,10 @@ Object.assign(NYM.prototype, {
             for (const [groupId, g] of this.groupConversations) {
                 const desc = { type: 'group', groupId };
                 if (open.has(this._cvColKey(desc))) continue;
-                const gicon = g.avatar && !(typeof this._groupMetaHidden === 'function' && this._groupMetaHidden(g, 'avatar'))
-                    ? `<img class="avatar-pm" src="${this.escapeHtml(this._profileMediaUrl(g.avatar))}" alt="" width="20" height="20">`
+                const gsrc = g.avatar && !(typeof this._groupMetaHidden === 'function' && this._groupMetaHidden(g, 'avatar'))
+                    ? this._profileMediaUrl(g.avatar) : null;
+                const gicon = gsrc
+                    ? `<img class="avatar-pm" src="${this.escapeHtml(gsrc)}" alt="" width="20" height="20">`
                     : '◧';
                 out.push({ label: (typeof this._groupLabel === 'function' ? this._groupLabel(g) : (g.name || this.uiText('Group'))), icon: gicon, desc });
             }

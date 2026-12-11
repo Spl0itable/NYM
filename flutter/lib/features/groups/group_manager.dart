@@ -395,6 +395,7 @@ class GroupManager {
     required String selfPubkey,
     required String content,
     MessagingSettings settings = const MessagingSettings(),
+    int? nowSec,
   }) async {
     if (!_service.canSign) return false;
     final others = group.members.where((pk) => pk != selfPubkey).toList();
@@ -408,6 +409,7 @@ class GroupManager {
       nymMessageId: GroupLogic.generateGroupId(),
       recipients: others,
       content: content,
+      nowSec: nowSec,
     );
     return _service.publishGroupMessage(
       rumor: rumor,

@@ -24,6 +24,7 @@ import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common/nym_avatar.dart' show proxiedAvatarUrl;
+import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import 'mesh_bridge.dart';
 import 'mesh_diagnostics.dart';
 import '../share/nearby/nearby_share_entry.dart';
@@ -64,6 +65,8 @@ class MeshUiState {
     this.pings = const {},
     this.meshChannelKeys = const {},
     this.meshPmPubkeys = const {},
+    this.meshReach = const {},
+    this.meshRecentChannels = const {},
     this.error,
   });
 
@@ -83,6 +86,10 @@ class MeshUiState {
   /// PM peer pubkeys that are mesh-backed.
   final Set<String> meshPmPubkeys;
 
+  final Map<String, MeshReach> meshReach;
+
+  final Set<String> meshRecentChannels;
+
   final String? error;
 
   bool isMeshChannelKey(String key) =>
@@ -100,6 +107,8 @@ class MeshUiState {
     Map<String, MeshPingState>? pings,
     Set<String>? meshChannelKeys,
     Set<String>? meshPmPubkeys,
+    Map<String, MeshReach>? meshReach,
+    Set<String>? meshRecentChannels,
     String? error,
     bool clearError = false,
   }) {
@@ -113,6 +122,8 @@ class MeshUiState {
       pings: pings ?? this.pings,
       meshChannelKeys: meshChannelKeys ?? this.meshChannelKeys,
       meshPmPubkeys: meshPmPubkeys ?? this.meshPmPubkeys,
+      meshReach: meshReach ?? this.meshReach,
+      meshRecentChannels: meshRecentChannels ?? this.meshRecentChannels,
       error: clearError ? null : (error ?? this.error),
     );
   }
@@ -126,6 +137,12 @@ class MeshUiState {
 }
 
 Uri meshProfileImageUri(String url) => Uri.parse(proxiedAvatarUrl(url) ?? url);
+
+Future<http.Response> meshProfileImageGet(String url) {
+  final uri = meshProfileImageUri(url);
+  return http.get(uri,
+      headers: InlineNetworkImage.imageHeadersFor(uri.toString()));
+}
 
 /// Owns the [MeshService] lifecycle and the [MeshBridge], powering the radio from the `meshEnabled` setting.
 class MeshController extends StateNotifier<MeshUiState> {
@@ -267,6 +284,7 @@ class MeshController extends StateNotifier<MeshUiState> {
     } catch (e) {
       // Drop the peer list with the radio so stale unreachable peers aren't shown.
       await _teardown();
+      if (!mounted) return;
       state = state.copyWith(
           error: '$e',
           running: false,
@@ -284,7 +302,7 @@ class MeshController extends StateNotifier<MeshUiState> {
     if (password.isNotEmpty) {
       await _service?.setChannelPassword(channel, password);
     }
-    _bridge?.registerChannel(channel);
+    _bridge?.registerChannel(channel, password: password);
     refreshMarkers();
   }
 
@@ -299,6 +317,24 @@ class MeshController extends StateNotifier<MeshUiState> {
       meshChannelKeys: Set.of(b.meshChannelKeys),
       meshPmPubkeys: Set.of(b.meshPmPubkeys),
     );
+    refreshReach();
+  }
+
+  void refreshReach() {
+    if (!mounted) return;
+    final b = bridge;
+    if (b == null) {
+      if (state.meshReach.isEmpty && state.meshRecentChannels.isEmpty) return;
+      state = state.copyWith(meshReach: const {}, meshRecentChannels: const {});
+      return;
+    }
+    final reach = b.meshReach;
+    final recent = b.meshRecentChannels;
+    if (mapEquals(reach, state.meshReach) &&
+        setEquals(recent, state.meshRecentChannels)) {
+      return;
+    }
+    state = state.copyWith(meshReach: reach, meshRecentChannels: recent);
   }
 
   Uint8List? _computeNostrLink(NoiseIdentity identity) {
@@ -340,9 +376,8 @@ class MeshController extends StateNotifier<MeshUiState> {
   Future<(Uint8List, String?)?> _fetchCapped(String? url, int maxBytes) async {
     if (url == null || url.isEmpty) return null;
     try {
-      final resp = await http
-          .get(meshProfileImageUri(url))
-          .timeout(const Duration(seconds: 10));
+      final resp =
+          await meshProfileImageGet(url).timeout(const Duration(seconds: 10));
       if (resp.statusCode != 200 || resp.bodyBytes.length > maxBytes) {
         return null;
       }
@@ -480,6 +515,7 @@ class MeshController extends StateNotifier<MeshUiState> {
     _pingTimeouts.clear();
     await _bridge?.dispose();
     _bridge = null;
+    if (mounted) refreshReach();
     final service = _service;
     _service = null;
     if (service != null) onServiceChanged?.call(null);

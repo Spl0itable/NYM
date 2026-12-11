@@ -186,6 +186,7 @@ class PmLogic {
     bool pqEncrypted = false,
     // Applied to the resolved peer, which for our own copy is the `p` tag, not the author.
     bool Function(String peerPubkey)? pqRootFor,
+    bool joinLong = true,
   }) {
     if ((rumor['kind'] as num?)?.toInt() != EventKind.dmRumor) return null;
     final senderPubkey = rumor['pubkey'] as String?;
@@ -195,7 +196,7 @@ class PmLogic {
 
     final tags = _tags(rumor);
     var content = raw;
-    final longPart = LongText.partOf(tags);
+    final longPart = joinLong ? LongText.partOf(tags) : null;
     if (longPart != null) {
       final joined = LongText.join('$senderPubkey:${longPart.x}', longPart.index, longPart.total, raw);
       if (joined == null) return null;

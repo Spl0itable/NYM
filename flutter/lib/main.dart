@@ -16,6 +16,7 @@ import 'features/calls/call_providers.dart';
 import 'features/accounts/inactive_probe.dart';
 import 'features/identity/vault_settings_modal.dart' show identityVaultProvider;
 import 'features/identity/vault_boot_unlock.dart';
+import 'features/messages/avif_guard.dart';
 import 'features/notifications/background_wake.dart';
 import 'services/platform/background_refresh.dart';
 import 'services/storage/secure_store.dart';
@@ -25,6 +26,7 @@ import 'widgets/wallpaper/wallpaper_cache.dart';
 
 Future<void> main() async {
   _installErrorReporting();
+  NymImageCache.install();
 
   // Catch otherwise-fatal async errors (e.g. offline WebSocket DNS failures) so they don't kill the app.
   await runZonedGuarded(() async {

@@ -35,9 +35,7 @@ class GeoPresenceSendInput {
     required this.meshOnly,
     required this.locked,
     this.showInCounts = true,
-    this.anonymous = false,
     this.sendAs,
-    this.key = 'identity',
   });
 
   factory GeoPresenceSendInput.fromJson(Map<String, dynamic> i) =>
@@ -55,9 +53,7 @@ class GeoPresenceSendInput {
         meshOnly: i['meshOnly'] == true,
         locked: i['locked'] == true,
         showInCounts: i['showInCounts'] == true,
-        anonymous: i['anonymous'] == true,
         sendAs: i['sendAs'] is String ? i['sendAs'] as String : null,
-        key: i['key'] == 'anonymous' ? 'anonymous' : 'identity',
       );
 
   final String type;
@@ -73,30 +69,7 @@ class GeoPresenceSendInput {
   final bool meshOnly;
   final bool locked;
   final bool showInCounts;
-  final bool anonymous;
   final String? sendAs;
-  final String key;
-
-  GeoPresenceSendInput withOverrides(
-          {bool? onScreen, bool? focused, bool? idle, String? key}) =>
-      GeoPresenceSendInput(
-        type: type,
-        geohash: geohash,
-        name: name,
-        onScreen: onScreen ?? this.onScreen,
-        foreground: foreground,
-        focused: focused ?? this.focused,
-        idle: idle ?? this.idle,
-        presence: presence,
-        status: status,
-        connected: connected,
-        meshOnly: meshOnly,
-        locked: locked,
-        showInCounts: showInCounts,
-        anonymous: anonymous,
-        sendAs: sendAs,
-        key: key ?? this.key,
-      );
 }
 
 class GeoPresenceSendPlan {
@@ -105,48 +78,6 @@ class GeoPresenceSendPlan {
   final String reason;
   final String? key;
   Map<String, dynamic> toJson() => {'send': send, 'reason': reason, 'key': key};
-}
-
-class GeoPresenceAnonInput {
-  const GeoPresenceAnonInput({
-    required this.gate,
-    required this.pubkey,
-    required this.newest,
-    required this.signedIn,
-    required this.nowMs,
-    this.stopAtMs = 0,
-    this.identityMs = const [],
-  });
-
-  factory GeoPresenceAnonInput.fromJson(Map<String, dynamic> i) =>
-      GeoPresenceAnonInput(
-        gate: GeoPresenceSendInput.fromJson(i),
-        pubkey: i['pubkey'] is String ? i['pubkey'] as String : '',
-        newest: i['newest'] is String ? i['newest'] as String : '',
-        signedIn: i['signedIn'] == true,
-        nowMs: i['nowMs'] is num ? (i['nowMs'] as num).toInt() : 0,
-        stopAtMs: i['stopAtMs'] is num ? (i['stopAtMs'] as num).toInt() : 0,
-        identityMs: i['identityMs'] is List
-            ? List<Object?>.from(i['identityMs'] as List)
-            : const [],
-      );
-
-  final GeoPresenceSendInput gate;
-  final String pubkey;
-  final String newest;
-  final bool signedIn;
-  final int nowMs;
-  final int stopAtMs;
-  final List<Object?> identityMs;
-}
-
-class GeoPresenceAnonTick {
-  const GeoPresenceAnonTick(this.action, this.reason, this.atMs);
-  final String action;
-  final String reason;
-  final int atMs;
-  Map<String, dynamic> toJson() =>
-      {'action': action, 'reason': reason, 'atMs': atMs};
 }
 
 class GeoPresenceShape {
@@ -178,7 +109,6 @@ class GeoPresence {
   static const int channelCap = 500;
   static const int namedBusyThreshold = 50;
   static const int namedMaxLoopMs = 240000;
-  static const int anonSpacingMs = 5000;
   static const List<String> winningStatuses = ['away', 'hidden', 'offline'];
   static const List<String> listingStatuses = ['online', 'active'];
 
@@ -203,7 +133,6 @@ class GeoPresence {
         'winningStatuses': winningStatuses,
         'namedBusyThreshold': namedBusyThreshold,
         'namedMaxLoopMs': namedMaxLoopMs,
-        'anonSpacingMs': anonSpacingMs,
       };
 
   static bool isGeohash(String? g) => g != null && _geohashRe.hasMatch(g);
@@ -316,52 +245,8 @@ class GeoPresence {
     if (!o.presence || o.status != 'online') return no('status');
     if (!o.showInCounts) return no('counts-off');
     if (!o.connected || o.meshOnly) return no('offline');
-    return GeoPresenceSendPlan(
-        true, 'ok', o.key == 'anonymous' ? 'anonymous' : 'identity');
+    return const GeoPresenceSendPlan(true, 'ok', 'identity');
   }
-
-  static int spacedAtMs(int atMs, List<Object?> others) {
-    var t = atMs > 0 ? atMs : 0;
-    final list = others
-        .whereType<num>()
-        .where((x) => x.isFinite && x > 0)
-        .map((x) => x.toInt())
-        .toList()
-      ..sort();
-    for (final o in list) {
-      if ((t - o).abs() < anonSpacingMs) t = o + anonSpacingMs;
-    }
-    return t;
-  }
-
-  static GeoPresenceAnonTick anonTick(GeoPresenceAnonInput o) {
-    GeoPresenceAnonTick act(String action, String reason, [int atMs = 0]) =>
-        GeoPresenceAnonTick(action, reason, atMs);
-    if (o.pubkey.isEmpty || o.pubkey != o.newest) {
-      return act('stop', 'superseded');
-    }
-    if (!o.signedIn) return act('stop', 'signed-out');
-    final g = o.gate;
-    if (!g.foreground) return act('stop', 'background');
-    if (!g.presence) return act('stop', 'presence-off');
-    if (!g.showInCounts) return act('stop', 'counts-off');
-    final now = o.nowMs > 0 ? o.nowMs : 0;
-    final stopAt = o.stopAtMs > 0 ? o.stopAtMs : 0;
-    if (stopAt > 0 && now >= stopAt) return act('stop', 'left');
-    final gate = stopAt > 0
-        ? g.withOverrides(
-            onScreen: true, focused: true, idle: false, key: 'anonymous')
-        : g.withOverrides(key: 'anonymous');
-    final plan = sendPlan(gate);
-    if (!plan.send) return act('skip', plan.reason);
-    final at = spacedAtMs(now, o.identityMs);
-    if (at > now) return act('defer', 'spacing', at);
-    return act('send', 'ok');
-  }
-
-  static Map<String, dynamic> publishRoute(String key) => key == 'anonymous'
-      ? {'lane': 'anonymous', 'userRelays': false}
-      : {'lane': 'identity', 'userRelays': true};
 
   static int delayMs(String phase, double r) {
     final span = phase == 'loop'

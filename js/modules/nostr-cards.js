@@ -572,9 +572,7 @@
             const el = (typeof this.findMessageElementAnywhere === 'function')
                 ? this.findMessageElementAnywhere(id) : null;
             if (!el || !el.isConnected) return false;
-            if (typeof el.scrollIntoView === 'function') {
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
+            this._readerJumpTo(el);
             el.classList.add('message-scroll-flash');
             setTimeout(() => el.classList.remove('message-scroll-flash'), 1600);
             return true;

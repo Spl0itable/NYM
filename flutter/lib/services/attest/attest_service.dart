@@ -11,6 +11,7 @@ import '../../models/nostr_event.dart';
 import '../../services/storage/key_value_store.dart';
 import '../api/api_client.dart';
 import '../api/api_config.dart';
+import '../api/server_clock.dart';
 import '../nostr/event_signer.dart';
 import 'attest_badge.dart';
 
@@ -23,7 +24,8 @@ class AttestService {
     String? host,
     String? platform,
     bool? platformAttest,
-  })  : _client = client ?? http.Client(),
+  })  : _client =
+            ServerClockClient(client ?? http.Client(), host ?? ApiConfig.apiHost),
         _channel = channel ?? const MethodChannel(channelName),
         _host = host ?? ApiConfig.apiHost,
         _platform = platform ?? Platform.operatingSystem,

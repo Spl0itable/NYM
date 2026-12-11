@@ -607,18 +607,22 @@ Object.assign(NYM.prototype, {
     addComposerAttachments(files) {
         if (!this._composerAttachments) this._composerAttachments = [];
         const added = [];
+        const MN = window.NymMediaNotes;
         for (const f of (files || [])) {
+            const avif = !!(MN && f && MN.isAvifImage({ url: f.name || '', type: f.type || '' }));
             let objectUrl = '';
-            try { objectUrl = URL.createObjectURL(f); } catch (_) { }
-            if (!objectUrl) continue;
+            if (!avif) {
+                try { objectUrl = URL.createObjectURL(f); } catch (_) { }
+                if (!objectUrl) continue;
+            }
             const rec = {
                 id: 'att' + (++this._composerAttachmentSeq),
                 kind: (f.type || '').startsWith('video/') ? 'video' : 'image',
                 objectUrl,
-                status: 'uploading',
+                status: avif ? 'failed' : 'uploading',
                 url: '',
                 file: f,
-                error: '',
+                error: avif ? 'Content type not allowed: image/avif' : '',
             };
             this._composerAttachments.push(rec);
             added.push(rec);

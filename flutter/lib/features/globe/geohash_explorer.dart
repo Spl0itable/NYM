@@ -1832,8 +1832,10 @@ class _GeohashExplorerState extends ConsumerState<GeohashExplorer>
         if (distance != null) _infoRow(tr('Distance'), distance, nym),
         _infoRow(
             tr('Messages'),
-            _peekGh == gh && _peekSummary != null
-                ? geoPeekCountLabel(_peekSummary)
+            _peekGh == gh &&
+                    geoPeekCountLabel(_peekSummary, known: ch.messages)
+                        .isNotEmpty
+                ? geoPeekCountLabel(_peekSummary, known: ch.messages)
                 : '${ch.messages}',
             nym,
             isLast: true),

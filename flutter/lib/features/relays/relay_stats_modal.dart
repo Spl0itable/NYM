@@ -30,6 +30,8 @@ import 'relay_add.dart';
 import 'relay_add_check.dart';
 import 'relay_block.dart';
 import '../duo/duo_rail.dart';
+import '../composer/composer_conn.dart';
+import '../mesh/mesh_controller.dart';
 
 /// At or below this width: 3-column cards, no latency column, tighter padding.
 const double _kMobileMaxWidth = 480;
@@ -488,6 +490,9 @@ class _RelayStatsModalState extends ConsumerState<RelayStatsModal> {
                     _ConnectionModeLine(
                       connected: connected,
                       proxyMode: proxyMode,
+                      offline: ref.watch(connOfflineProvider) && connected == 0,
+                      meshRunning: ref.watch(
+                          meshControllerProvider.select((m) => m.running)),
                       fallbackActive: fallbackActive,
                       userDirect: userDirect,
                       canSwitch: nostr.canSwitchRelayTransport,
@@ -651,6 +656,8 @@ class _ConnectionModeLine extends StatelessWidget {
   const _ConnectionModeLine({
     required this.connected,
     required this.proxyMode,
+    this.offline = false,
+    this.meshRunning = false,
     required this.fallbackActive,
     this.userDirect = false,
     this.canSwitch = false,
@@ -663,6 +670,8 @@ class _ConnectionModeLine extends StatelessWidget {
 
   final int connected;
   final bool proxyMode;
+  final bool offline;
+  final bool meshRunning;
   final bool fallbackActive;
   final bool userDirect;
   final bool canSwitch;
@@ -677,7 +686,12 @@ class _ConnectionModeLine extends StatelessWidget {
     final c = context.nym;
     final String value;
     final String hint;
-    if (proxyMode) {
+    if (offline) {
+      value = tr('Offline');
+      hint = meshRunning
+          ? '${tr(ComposerConnStrings.offlineTip)} ${tr(ComposerConnStrings.meshTip)}'
+          : tr(ComposerConnStrings.offlineTip);
+    } else if (proxyMode) {
       value = tr('Proxy');
       hint = tr('Relay pool proxy: one multiplexed connection, relays only '
           'see the proxy, spam filtering applies.');

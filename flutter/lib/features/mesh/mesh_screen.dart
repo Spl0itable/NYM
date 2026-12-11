@@ -77,6 +77,18 @@ String _sanitizeGroupName(String raw) {
   return cleaned.length > 40 ? cleaned.substring(0, 40) : cleaned;
 }
 
+Future<void> promptMeshGroupPassword(
+    BuildContext context, WidgetRef ref, String group) async {
+  final result = await showMeshSheet<(String, String)>(
+      context, (_) => _JoinSheet(initialName: group));
+  if (result == null || !context.mounted) return;
+  final name = _sanitizeGroupName(result.$1);
+  if (name.isEmpty) return;
+  await ref
+      .read(meshControllerProvider.notifier)
+      .joinChannel(name, password: result.$2);
+}
+
 class MeshScreen extends ConsumerStatefulWidget {
   const MeshScreen({super.key, this.onOpenSidebar, this.onBackToList});
 
@@ -209,6 +221,7 @@ class _MeshBody extends ConsumerWidget {
     final c = context.nym;
     final textSize =
         ref.watch(settingsProvider.select((s) => s.textSize)).toDouble();
+    final prefer = ref.watch(settingsProvider.select((s) => s.meshPrefer));
     final needsPermission =
         enabled && mesh.availability == MeshTransportAvailability.unauthorized;
     final poweredOff =
@@ -301,6 +314,40 @@ class _MeshBody extends ConsumerWidget {
                 ],
               ),
             ),
+            if (enabled)
+              Container(
+                key: const ValueKey('meshPreferRow'),
+                margin: const EdgeInsets.fromLTRB(4, 0, 4, 16),
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                decoration: BoxDecoration(
+                  color: NymField.fill(c),
+                  borderRadius: NymRadius.rsm,
+                  border: Border.all(color: NymField.border(c)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                          tr('Send over Bluetooth first when the person is nearby'),
+                          style: TextStyle(
+                              color: c.text, fontSize: NymType.sm)),
+                    ),
+                    const SizedBox(width: 12),
+                    Semantics(
+                      label: tr(
+                          'Send over Bluetooth first when the person is nearby'),
+                      toggled: prefer,
+                      child: NymSwitch(
+                        key: const ValueKey('meshPreferSwitch'),
+                        value: prefer,
+                        onChanged: (v) => ref
+                            .read(settingsProvider.notifier)
+                            .setMeshPrefer(v),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if (needsPermission || poweredOff)
               Container(
                 key: const ValueKey('meshBanner'),
@@ -676,14 +723,16 @@ class _MeshDiagnosticsState extends State<_MeshDiagnostics> {
 }
 
 class _JoinSheet extends StatefulWidget {
-  const _JoinSheet();
+  const _JoinSheet({this.initialName = ''});
+
+  final String initialName;
 
   @override
   State<_JoinSheet> createState() => _JoinSheetState();
 }
 
 class _JoinSheetState extends State<_JoinSheet> {
-  final _name = TextEditingController();
+  late final _name = TextEditingController(text: widget.initialName);
   final _pass = TextEditingController();
 
   @override
@@ -711,7 +760,7 @@ class _JoinSheetState extends State<_JoinSheet> {
         TextField(
           key: const ValueKey('meshJoinName'),
           controller: _name,
-          autofocus: true,
+          autofocus: widget.initialName.isEmpty,
           style: TextStyle(color: c.inputText),
           decoration: NymField.decoration(c, hint: tr('Group name')).copyWith(
             prefixText: '#',
@@ -723,6 +772,7 @@ class _JoinSheetState extends State<_JoinSheet> {
         TextField(
           key: const ValueKey('meshJoinPassword'),
           controller: _pass,
+          autofocus: widget.initialName.isNotEmpty,
           obscureText: true,
           style: TextStyle(color: c.inputText),
           decoration: NymField.decoration(c,

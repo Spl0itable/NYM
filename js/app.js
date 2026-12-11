@@ -3239,6 +3239,7 @@ function fillNickEditForm() {
 }
 
 function editNick() {
+    if (profileKeysLive()) commitAllProfileKeys(false);
     hostNickEditForm('modal');
     fillNickEditForm();
 
@@ -3248,17 +3249,190 @@ function editNick() {
     document.getElementById('nickEditModal').classList.add('active');
 }
 
-async function saveProfileKeys() {
-    const btn = document.getElementById('profileKeysSaveBtn');
-    if (btn) btn.disabled = true;
-    try {
-        await changeNick();
-    } finally {
-        if (btn) btn.disabled = false;
-    }
+const profileKeysAuto = { owner: null, base: null, dirty: false, nick: false, refused: null };
+
+function profileKeysInSettings() {
     const body = document.getElementById('profileKeysBody');
-    if (body && body.contains(document.getElementById('newNickInput'))) fillNickEditForm();
+    return !!(body && body.contains(document.getElementById('newNickInput')));
 }
+
+function profileKeysLive() {
+    const settings = document.getElementById('settingsModal');
+    return profileKeysInSettings() && !!settings && settings.classList.contains('active');
+}
+
+function profileKeysPaneActive() {
+    return !!document.querySelector('#settingsModal.st-two-pane .settings-section[data-section-key="profile"].st-active');
+}
+
+function profileKeysBlocked() {
+    return typeof nym === 'undefined' || !nym || !nym.pubkey || !!nym._panicking || !!nym._remotePanicWiping || !!nym._deletingAccount;
+}
+
+function profileKeysOpened() {
+    if (profileKeysAuto.dirty) flushProfileKeys();
+    profileKeysAuto.dirty = false;
+    profileKeysAuto.nick = false;
+    profileKeysAuto.refused = null;
+    profileKeysAuto.owner = nym.pubkey;
+    profileKeysAuto.base = nym._ownProfileState();
+}
+
+function profileKeysMark(nick) {
+    profileKeysAuto.dirty = true;
+    if (nick) profileKeysAuto.nick = true;
+}
+
+function profileKeysHold() {
+    if (profileKeysBlocked()) return true;
+    if (!profileKeysLive() || nym.pubkey !== profileKeysAuto.owner) return false;
+    profileKeysMark(false);
+    return true;
+}
+
+function profileKeysAvatarIn(state) {
+    try { return String(JSON.parse(state)[4] || ''); } catch (_) { return ''; }
+}
+
+function flushProfileKeys() {
+    if (!profileKeysAuto.dirty) return;
+    const nick = profileKeysAuto.nick;
+    profileKeysAuto.dirty = false;
+    profileKeysAuto.nick = false;
+    if (profileKeysBlocked() || nym.pubkey !== profileKeysAuto.owner) return;
+    const now = nym._ownProfileState();
+    if (now === profileKeysAuto.base) return;
+    const avatar = profileKeysAvatarIn(now);
+    const avatarChanged = avatar !== profileKeysAvatarIn(profileKeysAuto.base);
+    profileKeysAuto.base = now;
+    if (now === nym._ownProfileSent) {
+        if (avatarChanged) nym.publishAvatarUpdate(avatar);
+        return;
+    }
+    const sent = Promise.resolve(nym.saveToNostrProfile(nick ? { chosenName: true } : undefined));
+    if (avatarChanged) {
+        sent.then(() => {
+            if (!profileKeysBlocked()) nym.publishAvatarUpdate(avatar);
+        }).catch(() => { });
+    }
+    if (nick) {
+        sent.then(() => {
+            if (!profileKeysBlocked()) nym.displaySystemMessage(nym.uiText("Your nym's new nick is now {nym}", { nym: nym.nym }));
+        }).catch(() => { });
+    }
+}
+
+function commitProfileKeysNick(prompt) {
+    if (profileKeysBlocked()) return;
+    const input = document.getElementById('newNickInput');
+    if (!input) return;
+    const base = window.NymSuffix.normalize(input.value, { pubkey: nym.pubkey });
+    if (!base || base === window.NymSuffix.normalize(nym.nym, { pubkey: nym.pubkey })) return;
+    if (nym.isReservedNick(base)) {
+        if (!prompt || profileKeysAuto.refused === base) return;
+        profileKeysAuto.refused = base;
+        commitReservedNick(base);
+        return;
+    }
+    nym.cmdNick(base, { defer: true });
+    profileKeysMark(true);
+}
+
+async function commitReservedNick(base) {
+    const result = await nym.cmdNick(base, { defer: true });
+    if (!result) return;
+    if (localStorage.getItem('nym_auto_ephemeral') === 'true') {
+        localStorage.setItem('nym_auto_ephemeral_nick', base);
+        if (result.nsec) nymSecretSet('nym_dev_nsec', nym.nsecFromPrivkeyInput(result.nsec) || result.nsec);
+    }
+    if (profileKeysBlocked()) return;
+    profileKeysOpened();
+    if (profileKeysInSettings()) fillNickEditForm();
+}
+
+function commitProfileKeysBio() {
+    if (profileKeysBlocked()) return;
+    const input = document.getElementById('nickEditBioInput');
+    if (!input) return;
+    const bio = input.value.trim().substring(0, 150);
+    if (bio === nym.getBio(nym.pubkey)) return;
+    nym.userBios.set(nym.pubkey, bio);
+    localStorage.setItem('nym_bio', bio);
+    profileKeysMark(false);
+}
+
+function commitProfileKeysLightning() {
+    if (profileKeysBlocked()) return;
+    const input = document.getElementById('nickEditLightningInput');
+    if (!input) return;
+    const ln = input.value.trim();
+    if (ln === (nym.lightningAddress || '')) return;
+    nym.lightningAddress = ln || null;
+    nym._lnStore(ln, true);
+    nym.updateLightningAddressDisplay();
+    nym.notePrefChanged('lightningAddress');
+    profileKeysMark(false);
+}
+
+function commitProfileKeysField(id, prompt) {
+    if (id === 'newNickInput') commitProfileKeysNick(prompt);
+    else if (id === 'nickEditBioInput') commitProfileKeysBio();
+    else if (id === 'nickEditLightningInput') commitProfileKeysLightning();
+}
+
+function commitAllProfileKeys(prompt) {
+    commitProfileKeysNick(prompt);
+    commitProfileKeysBio();
+    commitProfileKeysLightning();
+}
+
+function leaveProfileKeys() {
+    if (profileKeysLive()) commitAllProfileKeys(false);
+    flushProfileKeys();
+}
+
+function closedProfileKeys() {
+    if (!profileKeysInSettings()) return;
+    commitAllProfileKeys(false);
+    flushProfileKeys();
+    if (!profileKeysBlocked()) fillNickEditForm();
+}
+
+(function () {
+    const FIELDS = ['newNickInput', 'nickEditBioInput', 'nickEditLightningInput'];
+    document.addEventListener('focusout', (e) => {
+        const t = e.target;
+        if (!t || FIELDS.indexOf(t.id) < 0 || !profileKeysLive()) return;
+        const rt = e.relatedTarget;
+        const modal = document.getElementById('settingsModal');
+        commitProfileKeysField(t.id, !!(rt && modal && modal.contains(rt) && !rt.closest('[data-modal-id="settingsModal"]')));
+    }, true);
+    document.addEventListener('keydown', (e) => {
+        const t = e.target;
+        if (e.key !== 'Enter' || e.isComposing || !t || (t.id !== 'newNickInput' && t.id !== 'nickEditLightningInput') || !profileKeysLive()) return;
+        commitProfileKeysField(t.id, true);
+    }, true);
+    document.addEventListener('click', (e) => {
+        const item = e.target && e.target.closest ? e.target.closest('#settingsNav .settings-nav-item') : null;
+        if (item && item.dataset.stKey !== 'profile' && profileKeysPaneActive()) leaveProfileKeys();
+    }, true);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') leaveProfileKeys();
+    });
+    window.addEventListener('pagehide', leaveProfileKeys);
+    const watch = () => {
+        const modal = document.getElementById('settingsModal');
+        if (!modal || typeof MutationObserver !== 'function') return;
+        let was = modal.classList.contains('active');
+        new MutationObserver(() => {
+            const now = modal.classList.contains('active');
+            if (was && !now) closedProfileKeys();
+            was = now;
+        }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch);
+    else watch();
+})();
 
 function updateBioCharCount() {
     const bioInput = document.getElementById('nickEditBioInput');
@@ -3348,6 +3522,7 @@ function randomizeNick() {
     const baseName = nym.stripPubkeySuffix(generated);
     document.getElementById('newNickInput').value = baseName;
     updateFieldCharCount(document.getElementById('newNickInput'));
+    if (profileKeysLive()) commitProfileKeysNick(false);
 
     if (!nym.userAvatars.has(nym.pubkey)) {
         const preview = document.getElementById('nickEditAvatarPreview');
@@ -3778,7 +3953,7 @@ async function handleNickEditAvatarSelect(event) {
         showRemove: false
     });
 
-    const url = await nym.uploadAvatar(file);
+    const url = await nym.uploadAvatar(file, { hold: profileKeysHold });
 
     if (url) {
         if (preview) preview.src = url;
@@ -3805,7 +3980,7 @@ async function handleNickEditAvatarSelect(event) {
 }
 
 function removeNickEditAvatar() {
-    nym.removeAvatar();
+    nym.removeAvatar({ hold: profileKeysHold });
     const preview = document.getElementById('nickEditAvatarPreview');
     if (preview) {
         preview.src = nym.getAvatarUrl(nym.pubkey);
@@ -3847,7 +4022,7 @@ async function handleNickEditBannerSelect(event) {
         showRemove: false
     });
 
-    const url = await nym.uploadBanner(file);
+    const url = await nym.uploadBanner(file, { hold: profileKeysHold });
 
     if (url) {
         if (preview) preview.src = url;
@@ -3895,7 +4070,7 @@ function setBannerUploadState({ spinning, statusText, statusType, btnText, btnDi
 }
 
 function removeNickEditBanner() {
-    nym.removeBanner();
+    nym.removeBanner({ hold: profileKeysHold });
     const preview = document.getElementById('nickEditBannerPreview');
     const placeholder = document.getElementById('nickEditBannerPlaceholder');
     if (preview) { preview.src = ''; preview.style.display = 'none'; }
@@ -3944,7 +4119,10 @@ function verifyDevNsec() {
 
 async function showSettings() {
     nym.updateRelayStatus();
-    if (nym.pubkey && hostNickEditForm('settings')) fillNickEditForm();
+    if (nym.pubkey && hostNickEditForm('settings')) {
+        fillNickEditForm();
+        profileKeysOpened();
+    }
     if (window.NymKeyBackup) window.NymKeyBackup.refresh();
     if (window.NymPasskeyBackup) window.NymPasskeyBackup.refresh();
     const settingsSearchInput = document.getElementById('settingsSearchInput');
@@ -4797,7 +4975,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1130;
+const NYMCHAT_BUILD = 1176;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -5128,6 +5306,7 @@ async function checkSavedConnection() {
 
             document.getElementById('currentNym').innerHTML = nym.formatNymWithPubkey(nym.nym, nym.pubkey);
             nym.updateSidebarAvatar();
+            if (typeof nym.meshRestoreOnLoad === 'function') nym.meshRestoreOnLoad().catch(() => { });
 
             await nym.connectToRelays();
 
@@ -5219,6 +5398,7 @@ async function checkSavedConnection() {
             }
             document.getElementById('currentNym').innerHTML = nym.formatNymWithPubkey(nym.nym, nym.pubkey);
             nym.updateSidebarAvatar();
+            if (typeof nym.meshRestoreOnLoad === 'function') nym.meshRestoreOnLoad().catch(() => { });
 
             await nym.connectToRelays();
 
@@ -5402,6 +5582,7 @@ async function initializeNym() {
                 nym.nostrLoginMethod = nostrMethod;
             }
         }
+        if (typeof nym.meshRestoreOnLoad === 'function') nym.meshRestoreOnLoad().catch(() => { });
 
         nym.connectToRelays();
 
@@ -8007,7 +8188,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             const wasScrolledUp = nym.userScrolledUp;
-            nym.userScrolledUp = detached || threadAway || distanceFromBottom > 150;
+            nym.userScrolledUp = detached || threadAway || distanceFromBottom > 150 || nym._readerJumping(messagesScroller);
             if (wasScrolledUp && !nym.userScrolledUp) {
                 if (!nym.inPMMode && typeof nym.markVisibleChannelMessagesRead === 'function') {
                     nym.markVisibleChannelMessagesRead();
@@ -8462,7 +8643,14 @@ function renderRelayStats() {
     if (modeEl) {
         let modeText;
         let hint;
-        if (proxyMode) {
+        const ui = (t) => (typeof nym.uiText === 'function' ? nym.uiText(t) : t);
+        const offline = navigator.onLine === false && !nym._anyRelayOpen()
+            && typeof nym._connNoticeArmed === 'function' && nym._connNoticeArmed();
+        if (offline) {
+            modeText = 'Offline';
+            hint = ui('No internet. Relays reconnect on their own when the network is back.')
+                + (nym._mesh && nym._mesh.running ? ' ' + ui('Nearby chats keep working over the Bluetooth mesh.') : '');
+        } else if (proxyMode) {
             modeText = 'Proxy';
             hint = 'Relay pool proxy: one multiplexed connection, relays only see the proxy, spam filtering applies.';
         } else if (nym._userDirectMode) {

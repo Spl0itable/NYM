@@ -10,6 +10,7 @@ import '../i18n/i18n.dart';
 import '../../widgets/common/nym_sheet.dart';
 import '../../widgets/common/nym_label.dart';
 import '../../widgets/common/nym_field.dart';
+import '../mesh/mesh_channel.dart';
 
 class SharedPayload {
   const SharedPayload({this.text, this.filePaths = const []});
@@ -94,7 +95,7 @@ class _ShareDestinationSheetState
     if (chanMatches.isNotEmpty) {
       section(tr('Channels'));
       for (final ch in chanMatches) {
-        final label = '#${ch.isGeohash ? ch.geohashKey : ch.channel}';
+        final label = channelHashLabel(ch.isGeohash ? ch.geohashKey : ch.channel);
         rows.add(_row(
             c,
             NymSvgIcon(channelGlyphSvg(geohash: ch.isGeohash),

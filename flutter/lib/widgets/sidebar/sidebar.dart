@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../features/chat_tools/chat_tools_ui.dart';
+import '../../features/composer/composer_conn.dart';
 import '../../features/composer/composer_model.dart';
 import '../../features/duo/duo_rail.dart';
 import '../../features/notifications/notifications_panel.dart';
@@ -512,6 +513,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
         active: s.active,
         pinned: s.pinned,
         unread: s.unread,
+        mesh: s.mesh,
         textSize: textSize,
         onTap: () => select(ChatView.channel(ch.key)),
       ),
@@ -554,6 +556,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
         unread: e.unread,
         textSize: textSize,
         mesh: e.mesh,
+        meshRelayed: e.meshRelayed,
         onTap: () => select(ChatView.pm(pm.pubkey)),
       ),
     );
@@ -1241,6 +1244,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
                             connectedCount: ref.watch(
                                 relayStatusProvider.select((s) => s.connected)),
                             proxyMode: proxyMode,
+                            offline: ref.watch(connOfflineProvider),
                           ),
                         ),
                       ),
@@ -1260,6 +1264,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
                           connectedCount: ref.watch(
                               relayStatusProvider.select((s) => s.connected)),
                           proxyMode: proxyMode,
+                          offline: ref.watch(connOfflineProvider),
                         ),
                       ),
                       _MeshStatusIndicator(onItemSelected: widget.onItemSelected),
@@ -1559,27 +1564,34 @@ class _ConnectionStatusIndicator extends StatelessWidget {
   const _ConnectionStatusIndicator({
     required this.connectedCount,
     required this.proxyMode,
+    this.offline = false,
   });
 
   final int connectedCount;
   final bool proxyMode;
+  final bool offline;
 
   @override
   Widget build(BuildContext context) {
     final c = context.nym;
     final connected = connectedCount > 0;
+    final down = offline && !connected;
     final label = connected
         ? (proxyMode
             ? tr('Proxy Connected ({count} relays)', {'count': connectedCount})
             : tr('Direct Connected ({count} relays)',
                 {'count': connectedCount}))
-        : tr('Connecting...');
-    final dotColor = connected ? c.primary : c.warning;
+        : down
+            ? tr('Offline')
+            : tr('Connecting...');
+    final dotColor = connected ? c.primary : (down ? c.textDim : c.warning);
     return _StatusRow(
       key: TutorialTargets.keyFor(TutorialTarget.statusIndicator),
       rowKey: const ValueKey('sidebarNetRow'),
       onTap: () => RelayStatsModal.open(context),
-      tooltip: tr('View network stats'),
+      tooltip: down
+          ? tr(ComposerConnStrings.offlineTip)
+          : tr('View network stats'),
       leading: Container(
         width: 8,
         height: 8,

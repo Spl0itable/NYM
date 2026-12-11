@@ -7,6 +7,7 @@ import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/common/nym_label.dart';
 import '../../widgets/context_menu/context_menu_actions.dart';
 import '../../widgets/common/nym_sheet.dart';
+import '../../widgets/chat/list_anchor.dart';
 import '../../widgets/nym_icons.dart';
 import '../dm_polls/dm_polls.dart';
 import '../group_tools/group_tools.dart';
@@ -20,7 +21,7 @@ import 'quick_react_popup.dart';
 import '../../core/theme/nym_a11y.dart';
 
 final RegExp _imageUrl = RegExp(
-    r'(https?://[^\s#]+\.(?:png|jpe?g|gif|webp|avif)(?:\?[^\s#]*)?)(?:#\S*)?(?=\s|$)',
+    r'(https?://[^\s#]+\.(?:png|jpe?g|gif|webp)(?:\?[^\s#]*)?)(?:#\S*)?(?=\s|$)',
     caseSensitive: false);
 final RegExp _videoUrl = RegExp(
     r'(https?://[^\s#]+\.(?:mp4|webm|mov|m4v)(?:\?[^\s#]*)?)(?:#\S*)?(?=\s|$)',
@@ -81,7 +82,7 @@ Future<void> showMessageActionSheet(
   VoidCallback? onMore,
   required List<QuickContextItem> items,
 }) {
-  return showNymBottomSheet<void>(
+  return ListHold.instance.during(showNymBottomSheet<void>(
     context,
     (ctx) => MessageActionSheet(
       preview: preview,
@@ -90,7 +91,7 @@ Future<void> showMessageActionSheet(
       onMore: onMore,
       items: items,
     ),
-  );
+  ));
 }
 
 class MessageActionSheet extends StatelessWidget {

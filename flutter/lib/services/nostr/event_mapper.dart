@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../core/constants/event_kinds.dart';
 import '../../core/utils/nick_parse.dart';
 import '../../core/utils/nym_utils.dart';
+import '../../features/mesh/mesh_channel.dart';
 import '../../features/p2p/p2p_models.dart';
 import '../../models/channel.dart';
 import '../../models/message.dart';
@@ -40,6 +41,7 @@ class EventMapper {
     if (!isGeo && e.kind != EventKind.namedChannel) return null;
     final name = isGeo ? e.tagValue('g') : e.tagValue('d');
     if (name == null || !isValidChannelTag(name)) return null;
+    if (isBluetoothMeshChannel(name)) return null;
     if (isValidGeohash(name) != isGeo) return null;
     return name;
   }

@@ -6,16 +6,14 @@ class ComposerStrings {
   static const String pollMesh =
       "Polls need the internet. They can't be created over the Bluetooth mesh.";
   static const String sendLater = 'Send later';
-  static const String sendAnon = 'Send anonymously';
-  static const String sentAnon = 'Sent anonymously';
+  static const String notSent = 'Not sent';
 
   static Map<String, String> toJson() => {
         'meshOff': meshOff,
         'meshPhoto': meshPhoto,
         'pollMesh': pollMesh,
         'sendLater': sendLater,
-        'sendAnon': sendAnon,
-        'sentAnon': sentAnon,
+        'notSent': notSent,
       };
 
   static const List<String> ui = [
@@ -159,17 +157,8 @@ class SendMenuItem {
   Map<String, String> toJson() => {'id': id, 'label': label};
 }
 
-bool canSendAnon({
-  bool loggedIn = false,
-  String surface = 'channel',
-  bool editing = false,
-  bool mesh = false,
-}) =>
-    loggedIn && surface == 'channel' && !editing && !mesh;
-
-List<SendMenuItem> sendMenuItems({bool canAnon = false, bool editing = false}) => [
+List<SendMenuItem> sendMenuItems({bool editing = false}) => [
       if (!editing) const SendMenuItem('later', ComposerStrings.sendLater),
-      if (canAnon) const SendMenuItem('anon', ComposerStrings.sendAnon),
     ];
 
 bool sendLaterReady({
@@ -184,9 +173,8 @@ bool sendLaterReady({
   return attachments > 0 || quoting || text.trim().isNotEmpty;
 }
 
-bool sendMenuShown(
-        {bool canAnon = false, bool editing = false, bool sendAs = false}) =>
-    sendMenuItems(canAnon: canAnon, editing: editing).isNotEmpty || sendAs;
+bool sendMenuShown({bool editing = false, bool sendAs = false}) =>
+    sendMenuItems(editing: editing).isNotEmpty || sendAs;
 
 String menuPresentation(double width) =>
     width <= kComposerSheetMaxWidth ? 'sheet' : 'popover';

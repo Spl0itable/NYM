@@ -126,11 +126,23 @@
 
     // PKCS#7 privacy padding 
     const MessagePadding = {
-        blockSizes: [256, 512, 1024, 2048],
+        blockSizes: [256, 512, 768, 1024, 1280, 1536, 1792, 2048],
+        signingBlockSizes: [256, 512, 1024, 2048],
         optimalBlockSize(dataSize) {
-            const total = dataSize + 16;
-            for (const b of MessagePadding.blockSizes) if (total <= b) return b;
+            for (const b of MessagePadding.blockSizes) if (dataSize <= b) return b;
             return dataSize;
+        },
+        signingBlockSize(dataSize) {
+            const total = dataSize + 16;
+            for (const b of MessagePadding.signingBlockSizes) if (total <= b) return b;
+            return dataSize;
+        },
+        unpaddedCount(data) {
+            if (!data.length) return null;
+            const n = data[data.length - 1];
+            if (n <= 0 || n > data.length) return null;
+            for (let i = data.length - n; i < data.length; i++) if (data[i] !== n) return null;
+            return data.length - n;
         },
         pad(data, targetSize) {
             if (data.length >= targetSize) return data;
@@ -142,11 +154,8 @@
             return out;
         },
         unpad(data) {
-            if (data.length === 0) return data;
-            const n = data[data.length - 1];
-            if (n <= 0 || n > data.length) return data;
-            for (let i = data.length - n; i < data.length; i++) if (data[i] !== n) return data;
-            return data.slice(0, data.length - n);
+            const count = MessagePadding.unpaddedCount(data);
+            return count === null ? data : data.slice(0, count);
         },
     };
 
@@ -155,9 +164,30 @@
     const SENDER_ID_SIZE = 8, RECIPIENT_ID_SIZE = 8, SIGNATURE_SIZE = 64;
     const MAX_PAYLOAD = 10 * 1024 * 1024;
     const FLAG_HAS_RECIPIENT = 0x01, FLAG_HAS_SIGNATURE = 0x02,
-        FLAG_IS_COMPRESSED = 0x04, FLAG_HAS_ROUTE = 0x08;
+        FLAG_IS_COMPRESSED = 0x04, FLAG_HAS_ROUTE = 0x08, FLAG_IS_RSR = 0x10;
 
     const headerSize = (v) => (v === 1 ? HEADER_V1 : HEADER_V2);
+
+    const MAX_FRAMED_FILE_BYTES = 1024 * 1024 + 18 + 0xFFFF * 2 + HEADER_V2 + SENDER_ID_SIZE + RECIPIENT_ID_SIZE + SIGNATURE_SIZE;
+    const MAX_FRAME_OVERHEAD = HEADER_V2 + SENDER_ID_SIZE + RECIPIENT_ID_SIZE + 1 + 255 * SENDER_ID_SIZE + 4 + SIGNATURE_SIZE + 255;
+    const BITCHAT_TYPES = new Set([0x01, 0x02, 0x03, 0x04, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2C]);
+    const NYM_TYPES = new Set([0x50, 0x51, 0x52, 0x53, 0x54]);
+
+    function maxPayloadBytes(type) {
+        switch (type) {
+            case 0x11: case 0x22: return MAX_FRAMED_FILE_BYTES;
+            case 0x02: case 0x25: return 128 * 1024;
+            case 0x04: case 0x28: return 64 * 1024;
+            case 0x21: return 8 * 1024;
+            case 0x20: return 1280;
+            case 0x01: case 0x03: case 0x10: case 0x23: case 0x24: case 0x26: case 0x27: case 0x29: case 0x2C: return 4 * 1024;
+            case 0x51: return 512 * 1024;
+            default: return 128 * 1024;
+        }
+    }
+    const maxDeflateRatio = (type) => (type === 0x11 || type === 0x22 ? 32 : 1032);
+    const maxFrameBytes = (type) => maxPayloadBytes(type) + MAX_FRAME_OVERHEAD;
+    const isRelayableType = (type) => BITCHAT_TYPES.has(type) || NYM_TYPES.has(type);
 
     function makePacket(o) {
         return {
@@ -170,6 +200,8 @@
             signature: o.signature || null,
             ttl: o.ttl,
             route: o.route || null,
+            isRSR: !!o.isRSR,
+            wireCompressed: o.wireCompressed || null,
         };
     }
 
@@ -187,8 +219,12 @@
         const hasSignature = !!packet.signature;
         const hasRoute = version >= 2 && packet.route && packet.route.length > 0;
         const routeBytes = hasRoute ? 1 + Math.min(packet.route.length, 255) * SENDER_ID_SIZE : 0;
+        const compressed = packet.wireCompressed && packet.wireCompressed.length ? packet.wireCompressed : null;
+        if (compressed && payload.length > (version >= 2 ? 0xFFFFFFFF : 0xFFFF)) return null;
+        const body = compressed || payload;
+        const bodyLength = body.length + (compressed ? (version >= 2 ? 4 : 2) : 0);
         const capacity = headerSize(version) + SENDER_ID_SIZE +
-            (hasRecipient ? RECIPIENT_ID_SIZE : 0) + routeBytes + payload.length +
+            (hasRecipient ? RECIPIENT_ID_SIZE : 0) + routeBytes + bodyLength +
             (hasSignature ? SIGNATURE_SIZE : 0) + 16;
 
         const w = new Writer(Math.max(capacity, 512));
@@ -201,10 +237,12 @@
         if (hasRecipient) flags |= FLAG_HAS_RECIPIENT;
         if (hasSignature) flags |= FLAG_HAS_SIGNATURE;
         if (hasRoute) flags |= FLAG_HAS_ROUTE;
+        if (compressed) flags |= FLAG_IS_COMPRESSED;
+        if (packet.isRSR) flags |= FLAG_IS_RSR;
         w.u8(flags);
 
-        if (version >= 2) w.u32(payload.length);
-        else { if (payload.length > 0xFFFF) return null; w.u16(payload.length); }
+        if (version >= 2) w.u32(bodyLength);
+        else { if (bodyLength > 0xFFFF) return null; w.u16(bodyLength); }
 
         w.bytesFixed(packet.senderID, SENDER_ID_SIZE);
         if (hasRecipient) w.bytesFixed(packet.recipientID, RECIPIENT_ID_SIZE);
@@ -213,15 +251,15 @@
             w.u8(count);
             for (let i = 0; i < count; i++) w.bytesFixed(packet.route[i], SENDER_ID_SIZE);
         }
-        w.bytes(payload);
+        if (compressed) { if (version >= 2) w.u32(payload.length); else w.u16(payload.length); }
+        w.bytes(body);
         if (hasSignature) w.bytesFixed(packet.signature, SIGNATURE_SIZE);
 
         const result = w.toBytes();
         return padding ? MessagePadding.pad(result, MessagePadding.optimalBlockSize(result.length)) : result;
     }
 
-    // No signature, TTL zeroed (it mutates on relay), padded; matches bitchat's toBinaryDataForSigning.
-    function packetSigningBytes(packet) {
+    function unsignedEncoding(packet) {
         return encodePacket(makePacket({
             version: packet.version,
             type: packet.type,
@@ -232,18 +270,35 @@
             signature: null,
             ttl: 0,
             route: packet.route,
-        }), true);
+            isRSR: false,
+            wireCompressed: packet.wireCompressed,
+        }), false);
     }
 
-    function decodePacket(data) {
-        const direct = decodePacketCore(data);
+    // No signature, TTL zeroed (it mutates on relay), padded; matches bitchat's toBinaryDataForSigning.
+    function packetSigningBytes(packet) {
+        const unsigned = unsignedEncoding(packet);
+        return unsigned ? MessagePadding.pad(unsigned, MessagePadding.signingBlockSize(unsigned.length)) : null;
+    }
+
+    function packetSigningPreimages(packet) {
+        const unsigned = unsignedEncoding(packet);
+        if (!unsigned) return [];
+        const old = MessagePadding.pad(unsigned, MessagePadding.signingBlockSize(unsigned.length));
+        const stride = MessagePadding.pad(unsigned, MessagePadding.optimalBlockSize(unsigned.length));
+        return stride.length === old.length ? [old] : [old, stride];
+    }
+
+    function decodePacket(data, opts) {
+        const strict = !!(opts && opts.strict);
+        const direct = decodePacketCore(data, strict);
         if (direct) return direct;
-        const unpadded = MessagePadding.unpad(data);
-        if (unpadded.length === data.length) return null;
-        return decodePacketCore(unpadded);
+        const count = MessagePadding.unpaddedCount(data);
+        if (count === null) return null;
+        return decodePacketCore(data.subarray(0, count), strict);
     }
 
-    function decodePacketCore(raw) {
+    function decodePacketCore(raw, strict) {
         try {
             if (raw.length < HEADER_V1 + SENDER_ID_SIZE) return null;
             const r = new Reader(raw);
@@ -257,9 +312,11 @@
             const hasSignature = (flags & FLAG_HAS_SIGNATURE) !== 0;
             const isCompressed = (flags & FLAG_IS_COMPRESSED) !== 0;
             const hasRoute = version >= 2 && (flags & FLAG_HAS_ROUTE) !== 0;
+            const isRSR = (flags & FLAG_IS_RSR) !== 0;
 
             const payloadLength = version >= 2 ? r.u32() : r.u16();
-            if (payloadLength > MAX_PAYLOAD) return null;
+            if (payloadLength > MAX_FRAMED_FILE_BYTES) return null;
+            const typeCap = maxPayloadBytes(type);
 
             let expected = headerSize(version) + SENDER_ID_SIZE + payloadLength;
             if (hasRecipient) expected += RECIPIENT_ID_SIZE;
@@ -291,19 +348,20 @@
                 const lenFieldBytes = version >= 2 ? 4 : 2;
                 if (payloadLength < lenFieldBytes) return null;
                 const originalSize = version >= 2 ? r.u32() : r.u16();
-                if (originalSize <= 0 || originalSize > MAX_PAYLOAD) return null;
+                if (originalSize <= 0 || originalSize > typeCap) return null;
                 const compressedSize = payloadLength - lenFieldBytes;
-                if (compressedSize <= 0) return null;
-                // Decompression-bomb guard, same ratio bitchat uses.
-                if (originalSize / compressedSize > 50000) return null;
+                if (compressedSize <= 0 || compressedSize > typeCap) return null;
+                if (originalSize > compressedSize * maxDeflateRatio(type)) return null;
                 compressed = { originalSize, bytes: r.take(compressedSize) };
                 payload = new Uint8Array(0);
             } else {
+                if (payloadLength > typeCap) return null;
                 payload = r.take(payloadLength);
             }
             const signature = hasSignature ? r.take(SIGNATURE_SIZE) : null;
+            if (strict && r.offset !== raw.length) return null;
 
-            const packet = makePacket({ version, type, senderID, recipientID, timestamp, payload, signature, ttl, route });
+            const packet = makePacket({ version, type, senderID, recipientID, timestamp, payload, signature, ttl, route, isRSR });
             if (compressed) packet._compressed = compressed;
             return packet;
         } catch (_) {
@@ -322,20 +380,21 @@
     }
 
     // Use on the receive path; decodePacket alone leaves compressed packets with an empty payload.
-    async function decodePacketAsync(data) {
-        const packet = decodePacket(data);
+    async function decodePacketAsync(data, opts) {
+        const packet = decodePacket(data, opts);
         if (!packet || !packet._compressed) return packet;
         const { originalSize, bytes } = packet._compressed;
         const expanded = await inflateRaw(bytes);
         if (!expanded || expanded.length !== originalSize) return null;
         packet.payload = expanded;
+        packet.wireCompressed = bytes;
         delete packet._compressed;
         return packet;
     }
 
     // identity announcement TLV 
     const TLV_NICKNAME = 0x01, TLV_NOISE_PUB = 0x02, TLV_SIGNING_PUB = 0x03,
-        TLV_CAPABILITIES = 0x05, TLV_NOSTR_LINK = 0x50;
+        TLV_NEIGHBORS = 0x04, TLV_CAPABILITIES = 0x05, TLV_BRIDGE_GEOHASH = 0x06, TLV_NOSTR_LINK = 0x50;
 
     function encodeAnnouncement(a) {
         const nick = utf8.encode(a.nickname);
@@ -345,7 +404,15 @@
         tlv(TLV_NICKNAME, nick);
         tlv(TLV_NOISE_PUB, a.noisePublicKey);
         tlv(TLV_SIGNING_PUB, a.signingPublicKey);
+        const neighbors = (a.directNeighbors || []).slice(0, 10);
+        if (neighbors.length && neighbors.every(n => n.length === 8)) {
+            const v = new Uint8Array(neighbors.length * 8);
+            neighbors.forEach((n, i) => v.set(n, i * 8));
+            tlv(TLV_NEIGHBORS, v);
+        }
         if (a.capabilities && a.capabilities.length <= 255) tlv(TLV_CAPABILITIES, a.capabilities);
+        const bridge = a.bridgeGeohash ? utf8.encode(a.bridgeGeohash) : null;
+        if (bridge && bridge.length && bridge.length <= 12) tlv(TLV_BRIDGE_GEOHASH, bridge);
         if (a.nostrLink && a.nostrLink.length <= 255) tlv(TLV_NOSTR_LINK, a.nostrLink);
         for (const t of (a.unknownTlvs || [])) tlv(t.type, t.value);
         return w.toBytes();
@@ -353,7 +420,7 @@
 
     function decodeAnnouncement(data) {
         let offset = 0;
-        const out = { nickname: null, noisePublicKey: null, signingPublicKey: null, capabilities: null, nostrLink: null, unknownTlvs: [] };
+        const out = { nickname: null, noisePublicKey: null, signingPublicKey: null, capabilities: null, nostrLink: null, directNeighbors: null, bridgeGeohash: null, unknownTlvs: [] };
         while (offset + 2 <= data.length) {
             const type = data[offset], length = data[offset + 1];
             offset += 2;
@@ -364,11 +431,68 @@
             else if (type === TLV_NOISE_PUB) out.noisePublicKey = value;
             else if (type === TLV_SIGNING_PUB) out.signingPublicKey = value;
             else if (type === TLV_CAPABILITIES) out.capabilities = value;
-            else if (type === TLV_NOSTR_LINK) out.nostrLink = value;
+            else if (type === TLV_NEIGHBORS) {
+                if (value.length && value.length % 8 === 0) {
+                    out.directNeighbors = [];
+                    for (let i = 0; i < value.length; i += 8) out.directNeighbors.push(value.slice(i, i + 8));
+                }
+            } else if (type === TLV_BRIDGE_GEOHASH) {
+                if (value.length <= 12) out.bridgeGeohash = utf8d.decode(value);
+            } else if (type === TLV_NOSTR_LINK) out.nostrLink = value;
             else out.unknownTlvs.push({ type, value });
         }
         if (!out.nickname || !out.noisePublicKey || !out.signingPublicKey) return null;
         return out;
+    }
+
+    const CAP_PRIVATE_MEDIA = 0x100;
+
+    function encodeCapabilities(raw) {
+        const out = [];
+        let v = Math.max(0, Math.floor(raw || 0));
+        for (let i = 0; i < 8; i++) { out.push(v % 256); v = Math.floor(v / 256); }
+        while (out.length > 1 && out[out.length - 1] === 0) out.pop();
+        return new Uint8Array(out);
+    }
+
+    function decodeCapabilities(bytes) {
+        if (!bytes || !bytes.length) return 0;
+        let v = 0;
+        for (let i = Math.min(bytes.length, 8) - 1; i >= 0; i--) v = v * 256 + bytes[i];
+        return v;
+    }
+
+    function encodeAuthenticatedPeerState(s) {
+        const caps = s.capabilities;
+        if (!caps || !caps.length || caps.length > 8 || !s.signingPublicKey || s.signingPublicKey.length !== 32) return null;
+        const out = new Uint8Array(1 + 2 + caps.length + 2 + 32);
+        out[0] = 0x01;
+        out[1] = 0x01; out[2] = caps.length; out.set(caps, 3);
+        out[3 + caps.length] = 0x02; out[4 + caps.length] = 32; out.set(s.signingPublicKey, 5 + caps.length);
+        return out;
+    }
+
+    function decodeAuthenticatedPeerState(data) {
+        if (!data || !data.length || data[0] !== 0x01) return null;
+        let off = 1, capabilities = null, signingPublicKey = null;
+        while (off < data.length) {
+            if (off + 2 > data.length) return null;
+            const type = data[off], len = data[off + 1];
+            off += 2;
+            if (off + len > data.length) return null;
+            const value = data.slice(off, off + len);
+            off += len;
+            if (type === 0x01) {
+                if (capabilities || !len || len > 8) return null;
+                if (toHex(encodeCapabilities(decodeCapabilities(value))) !== toHex(value)) return null;
+                capabilities = value;
+            } else if (type === 0x02) {
+                if (signingPublicKey || len !== 32) return null;
+                signingPublicKey = value;
+            }
+        }
+        if (!capabilities || !signingPublicKey) return null;
+        return { capabilities, signingPublicKey };
     }
 
     // BitchatMessage TLV (named/encrypted channel messages) 
@@ -492,19 +616,35 @@
             payload: encodeFragment({ fragmentID, index: i, total: chunks.length, originalType: packet.type, data: chunk }),
             ttl: packet.ttl,
             route: packet.route,
+            isRSR: packet.isRSR,
         }));
     }
 
+    const FRAGMENT_MAX_TOTAL = 10000;
+    const FRAGMENT_BUDGET_BYTES = 16 * 1024 * 1024;
+
     class FragmentReassembler {
-        constructor() { this.assemblies = new Map(); }
-        accept(fragment) {
+        constructor() { this.assemblies = new Map(); this.bytes = 0; }
+        accept(fragment, senderID) {
             this._evict();
-            if (fragment.total < 1 || fragment.index < 0 || fragment.index >= fragment.total || fragment.total > 256) return null;
-            const key = toHex(fragment.fragmentID);
+            if (fragment.total < 1 || fragment.index < 0 || fragment.index >= fragment.total || fragment.total > FRAGMENT_MAX_TOTAL) return null;
+            if (fragment.originalType === MsgType.fragment) return null;
+            const key = (senderID ? toHex(senderID) : '') + ':' + toHex(fragment.fragmentID);
             let a = this.assemblies.get(key);
-            if (!a) { a = { total: fragment.total, startedAt: Date.now(), chunks: new Map() }; this.assemblies.set(key, a); }
-            if (a.total !== fragment.total) return null;
+            if (!a) { a = { total: fragment.total, originalType: fragment.originalType, startedAt: Date.now(), chunks: new Map(), bytes: 0 }; this.assemblies.set(key, a); }
+            if (a.total !== fragment.total || a.originalType !== fragment.originalType) return null;
+            if (a.chunks.has(fragment.index)) return null;
+            if (a.bytes + fragment.data.length > maxFrameBytes(a.originalType)) { this._drop(key); return null; }
             a.chunks.set(fragment.index, fragment.data);
+            a.bytes += fragment.data.length;
+            this.bytes += fragment.data.length;
+            if (this.bytes > FRAGMENT_BUDGET_BYTES) {
+                for (const k of [...this.assemblies.keys()]) {
+                    if (this.bytes <= FRAGMENT_BUDGET_BYTES) break;
+                    if (k !== key) this._drop(k);
+                }
+                if (this.bytes > FRAGMENT_BUDGET_BYTES) { this._drop(key); return null; }
+            }
             if (a.chunks.size !== a.total) return null;
             let size = 0;
             for (let i = 0; i < a.total; i++) {
@@ -515,16 +655,22 @@
             const out = new Uint8Array(size);
             let pos = 0;
             for (let i = 0; i < a.total; i++) { const c = a.chunks.get(i); out.set(c, pos); pos += c.length; }
-            this.assemblies.delete(key);
+            this._drop(key);
             return out;
+        }
+        _drop(key) {
+            const a = this.assemblies.get(key);
+            if (!a) return;
+            this.bytes -= a.bytes;
+            this.assemblies.delete(key);
         }
         _evict() {
             const now = Date.now();
             for (const [k, a] of this.assemblies) {
-                if (now - a.startedAt > MeshConst.fragmentTimeoutMs) this.assemblies.delete(k);
+                if (now - a.startedAt > MeshConst.fragmentTimeoutMs) this._drop(k);
             }
         }
-        clear() { this.assemblies.clear(); }
+        clear() { this.assemblies.clear(); this.bytes = 0; }
     }
 
     // dedup 
@@ -662,8 +808,11 @@
         MeshConst, MsgType, NoisePayloadType, BROADCAST_RECIPIENT,
         toHex, fromHex, bytesEqual, utf8, utf8d, Writer, Reader,
         MessagePadding, makePacket, versionForPayload, isBroadcast, encodePacket, decodePacket, decodePacketAsync,
-        inflateRaw, packetSigningBytes,
+        inflateRaw, packetSigningBytes, packetSigningPreimages,
+        maxPayloadBytes, maxDeflateRatio, maxFrameBytes, isRelayableType, MAX_FRAMED_FILE_BYTES,
         encodeAnnouncement, decodeAnnouncement,
+        CAP_PRIVATE_MEDIA, encodeCapabilities, decodeCapabilities,
+        encodeAuthenticatedPeerState, decodeAuthenticatedPeerState,
         encodeBitchatMessage, decodeBitchatMessage,
         encodeFragment, decodeFragment, fragmentPacket, FragmentReassembler,
         SeenPackets,

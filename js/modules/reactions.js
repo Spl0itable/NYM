@@ -497,7 +497,7 @@ Object.assign(NYM.prototype, {
     },
 
     _bitchatRxRowKey(key) {
-        return typeof key === 'string' && key.length > 1 && key[0] === '#' && key !== '#mesh' && this.isValidGeohash(key.slice(1));
+        return typeof key === 'string' && key.length > 1 && key[0] === '#' && !this._bitchatBluetoothKey(key) && this.isValidGeohash(key.slice(1));
     },
 
     _bitchatRxFromRow(row) {
@@ -693,7 +693,7 @@ Object.assign(NYM.prototype, {
     },
 
     _bitchatRxIdsOf(m, key) {
-        if (key === '#mesh') return [m.id, m.nymMessageId, m.meshAlias];
+        if (this._bitchatBluetoothKey(key)) return [m.id, m.nymMessageId, m.meshAlias];
         if (this._bitchatRxPmKey(key)) return [m.bitchatMessageId, m.nymMessageId, m.rumorId, m.bitchatMid, m.id];
         return [m.id];
     },
@@ -711,8 +711,12 @@ Object.assign(NYM.prototype, {
         return (m.isPM && m.nymMessageId) ? m.nymMessageId : m.id;
     },
 
+    _bitchatBluetoothKey(key) {
+        return !!(window.NymMeshChannel && window.NymMeshChannel.isBluetoothMeshChannel(key));
+    },
+
     _bitchatMeshRow(messageId) {
-        const list = this.messages && this.messages.get('#mesh');
+        const list = this.messages && window.NymMeshChannel && this.messages.get('#' + window.NymMeshChannel.KEY);
         if (!Array.isArray(list)) return null;
         const row = list.find((m) => m && m.id === messageId);
         if (!row) return null;
@@ -1521,6 +1525,15 @@ ${this._emojiSectionsHtml()}`;
 
         document.body.appendChild(modal);
         this.enhancedEmojiModal = modal;
+        const held = messageId && typeof this._rowHold === 'function' ? this._pickerHoldRow(messageId, button) : null;
+        if (held) this._rowHold(held, 'picker', () => this.enhancedEmojiModal === modal && modal.isConnected && modal.classList.contains('active'));
+    },
+
+    _pickerHoldRow(messageId, button) {
+        const own = button && button.closest ? button.closest('.message[data-message-id]') : null;
+        if (own) return own;
+        const h = this._rowHeld;
+        return h && h.id === messageId ? this._rowHoldRow(h) : null;
     },
 
     toggleEmojiPicker() {
@@ -1581,6 +1594,7 @@ ${this._emojiSectionsHtml()}`;
         this._activePickerOnSelect = null;
         this._activePickerMessageId = null;
         this._activePickerMode = null;
+        if (wasOpen && typeof this._rowRelease === 'function') this._rowRelease('picker');
         if (wasOpen && typeof this._composerPickerClosed === 'function') this._composerPickerClosed('emoji');
         if (wasOpen && !(opts && opts.keepFocus) && typeof this._focusMessageInput === 'function') this._focusMessageInput();
     },
@@ -1745,6 +1759,12 @@ ${this._emojiSectionsHtml()}`;
                 return;
             }
 
+            if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(this.currentGeohash || this.currentChannel)) {
+                messageReactions.get(emoji).delete(reactedAs);
+                this.updateMessageReactions(messageId);
+                return;
+            }
+
             const signedEvent = await this.signEvent(event);
 
             if (signedEvent) {
@@ -1870,6 +1890,8 @@ ${this._emojiSectionsHtml()}`;
                 try { await this._bitchatNostrDmReactionSend(pmRow, peer, emoji, true, claim, me); } catch (_) { }
                 return;
             }
+
+            if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(this.currentGeohash || this.currentChannel)) return;
 
             const signedEvent = await this.signEvent(event);
 

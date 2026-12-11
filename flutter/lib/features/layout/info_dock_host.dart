@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -65,6 +67,53 @@ void followConversationInfo(BuildContext context, WidgetRef ref) {
   }
 }
 
+class InfoDockSpace extends ConsumerWidget {
+  const InfoDockSpace({super.key, required this.over, required this.child});
+
+  final bool over;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final docked = infoPanelMode(MediaQuery.sizeOf(context).width) == 'docked';
+    final open =
+        ref.watch(infoDockProvider.select((d) => d != null)) && docked;
+    final end = open ? kDockWidth.toDouble() : 0.0;
+    final cover = over && docked;
+    return InfoDockInset(
+      end: over ? end : 0,
+      child: ClipRect(
+        clipper: cover
+            ? _DockCover(Directionality.of(context) == TextDirection.rtl)
+            : null,
+        clipBehavior: cover ? Clip.hardEdge : Clip.none,
+        child: Padding(
+          padding: EdgeInsetsDirectional.only(end: over ? 0 : end),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _DockCover extends CustomClipper<Rect> {
+  _DockCover(this.rtl) : super(reclip: infoDockCover);
+
+  final bool rtl;
+
+  @override
+  Rect getClip(Size size) {
+    final cut = infoDockCover.value.clamp(0.0, 1.0) * kDockWidth;
+    return rtl
+        ? Rect.fromLTRB(cut, -size.height, size.width * 2, size.height * 2)
+        : Rect.fromLTRB(
+            -size.width, -size.height, size.width - cut, size.height * 2);
+  }
+
+  @override
+  bool shouldReclip(_DockCover oldClipper) => oldClipper.rtl != rtl;
+}
+
 class InfoDockHost extends ConsumerStatefulWidget {
   const InfoDockHost({super.key});
 
@@ -86,12 +135,19 @@ class _InfoDockHostState extends ConsumerState<InfoDockHost>
   void initState() {
     super.initState();
     InfoDock.attach();
+    _slide.addListener(_cover);
+    _out.addListener(_cover);
     _shown = ref.read(infoDockProvider);
     if (_shown != null) _slide.value = 1;
+    _cover();
   }
+
+  void _cover() => infoDockCover.value =
+      math.max(_slide.value, _leaving == null ? 0.0 : _out.value);
 
   @override
   void dispose() {
+    infoDockCover.value = 0;
     _slide.dispose();
     _out.dispose();
     InfoDock.detach();
@@ -124,6 +180,7 @@ class _InfoDockHostState extends ConsumerState<InfoDockHost>
     }
     _leaving = null;
     _out.stop();
+    _cover();
     if (still || _shown == null) {
       _slide.value = 0;
       _shown = null;

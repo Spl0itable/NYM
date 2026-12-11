@@ -79,6 +79,10 @@
     let active = null;
     let pending = null;
     let timer = 0;
+    let holding = false;
+    let moved = null;
+    let lastX = NaN;
+    let lastY = NaN;
 
     function rowOf(target) {
         const row = target && target.closest ? target.closest('.message') : null;
@@ -222,6 +226,24 @@
             place(active);
             active.classList.add('msg-hover-active');
         }
+        hold(active && (held() || active === moved) ? active : null);
+    }
+
+    function held() {
+        const h = window.nym && window.nym._rowHeld;
+        return holding && !!(h && h.keys && h.keys.has('hover'));
+    }
+
+    function hold(row) {
+        const nym = window.nym;
+        const msgEl = row ? (row.matches('[data-message-id]') ? row : row.closest('.message[data-message-id]')) : null;
+        holding = !!msgEl;
+        if (!nym || typeof nym._rowHold !== 'function') return;
+        if (!msgEl) {
+            nym._rowRelease('hover');
+            return;
+        }
+        nym._rowHold(msgEl, 'hover', () => active === row && row.isConnected);
     }
 
     function schedule(row) {
@@ -250,6 +272,14 @@
         schedule(rowOf(e.target));
     }
 
+    function onMove(e) {
+        if (!isMouse(e) || (e.clientX === lastX && e.clientY === lastY)) return;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        moved = rowOf(e.target);
+        if (active && !held() && moved === active) hold(active);
+    }
+
     function onOut(e) {
         if (!isMouse(e)) return;
         if (!e.relatedTarget) schedule(null);
@@ -271,6 +301,7 @@
         document.addEventListener('mousedown', onMouseDown, true);
         document.addEventListener('pointerover', onOver, true);
         document.addEventListener('pointerout', onOut, true);
+        document.addEventListener('pointermove', onMove, { capture: true, passive: true });
         document.addEventListener('focusin', onFocusIn, true);
     }
 

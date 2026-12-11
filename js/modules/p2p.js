@@ -197,7 +197,7 @@ Object.assign(NYM.prototype, {
         const nowMs = Date.now();
         const now = Math.floor(nowMs / 1000);
         const wire = this.channelWire(this.currentGeohash);
-        const event = {
+        let event = {
             kind: wire.kind,
             created_at: now,
             tags: [
@@ -210,6 +210,8 @@ Object.assign(NYM.prototype, {
             pubkey: this.pubkey
         };
 
+        const difficulty = this._effectivePowDifficulty();
+        if (difficulty > 0) event = await this._minePow(event, difficulty);
         const signedEvent = await this.signEvent(event);
         this.displayMessage({
             id: signedEvent.id,

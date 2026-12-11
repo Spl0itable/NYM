@@ -202,10 +202,19 @@
     const COLUMN_DEFAULT = 360;
     const ADD_RAIL = 56;
 
-    function clampColumnWidth(w) {
+    const COLUMN_MIN_TEXT = 17;
+    const COLUMN_MIN_PER_TEXT_PX = 6.5;
+
+    function columnMinWidth(textSize) {
+        const t = textSize == null || (typeof textSize === 'string' && !textSize.trim()) ? NaN : Number(textSize);
+        if (!isFinite(t) || t <= COLUMN_MIN_TEXT) return COLUMN_MIN;
+        return Math.min(COLUMN_MAX, Math.ceil(COLUMN_MIN + (t - COLUMN_MIN_TEXT) * COLUMN_MIN_PER_TEXT_PX));
+    }
+
+    function clampColumnWidth(w, textSize) {
         const n = Number(w);
-        if (!isFinite(n) || (typeof w === 'string' && !w.trim())) return COLUMN_DEFAULT;
-        return Math.round(Math.min(COLUMN_MAX, Math.max(COLUMN_MIN, n)));
+        if (!isFinite(n) || (typeof w === 'string' && !w.trim())) return Math.max(COLUMN_DEFAULT, columnMinWidth(textSize));
+        return Math.round(Math.min(COLUMN_MAX, Math.max(columnMinWidth(textSize), n)));
     }
 
     const HEADER_MIN_TITLE = 96;
@@ -269,7 +278,7 @@
 
     G.NymLayoutModel = {
         MAX, DOCK_MIN, SETTINGS_TWO_PANE_MIN, DOCK_WIDTH, READ_CH, CH_EM, PREVIEW_BODY_MIN_EM,
-        stripMarkdown, rowPreview, rowPreviewParts, mentionSuffixRanges, relativeTime, infoPanelMode, settingsMode, chatHeaderHeight, CHAT_HEADER_H_COMPACT, CHAT_HEADER_H_WIDE, readWidthPx, notifGroupKey, groupNotifications, formatToolbarVisible, ROLE_SECTIONS, memberSections, presenceClass, SIDEBAR_MIN, SIDEBAR_MAX, SIDEBAR_DEFAULT, clampSidebarWidth, savedSidebarWidth, COLUMN_MIN, COLUMN_MAX, COLUMN_DEFAULT, ADD_RAIL, clampColumnWidth,
+        stripMarkdown, rowPreview, rowPreviewParts, mentionSuffixRanges, relativeTime, infoPanelMode, settingsMode, chatHeaderHeight, CHAT_HEADER_H_COMPACT, CHAT_HEADER_H_WIDE, readWidthPx, notifGroupKey, groupNotifications, formatToolbarVisible, ROLE_SECTIONS, memberSections, presenceClass, SIDEBAR_MIN, SIDEBAR_MAX, SIDEBAR_DEFAULT, clampSidebarWidth, savedSidebarWidth, COLUMN_MIN, COLUMN_MAX, COLUMN_DEFAULT, ADD_RAIL, columnMinWidth, clampColumnWidth,
         HEADER_MIN_TITLE, HEADER_BACK_MIN_TITLE, HEADER_ESSENTIAL, HEADER_PRIORITY, HEADER_PHONE_MORE, HEADER_KINDS, headerActionMetrics, headerOverflow, headerBackPlan
     };
 })();

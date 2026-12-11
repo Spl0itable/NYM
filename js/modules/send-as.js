@@ -525,7 +525,7 @@
         _sendAsPublishOnce(t, ev, geo) {
             return new Promise((resolve) => {
                 if (t.dead) { resolve({ ok: false, reason: 'closed', transport: true }); return; }
-                const timer = setTimeout(() => w.done({ ok: false, reason: 'timeout' }), OK_MS);
+                const timer = setTimeout(() => w.done(w.rejects.length ? { ok: false, reason: w.rejects[0] } : { ok: false, reason: 'timeout' }), OK_MS);
                 const resend = [];
                 const w = {
                     rejects: [],
@@ -1029,7 +1029,7 @@
                 tr.up(geo).then(() => { (typeof tr.publish === 'function' ? tr.publish : tr.send)(frame); tr.touch(); });
             };
             const as = { nym: job.sender.nym, pubkey: job.sender.pubkey, publish };
-            Promise.resolve(this._handleBotCommand(job.snap.rawInput, job.snap.geohash, job.snap.botQuote, job.snap.content, job.snap.threadRoot, null, as))
+            Promise.resolve(this._handleBotCommand(job.snap.rawInput, job.snap.geohash, job.snap.botQuote, job.snap.content, job.snap.threadRoot, as))
                 .catch(() => null)
                 .then(() => { if (t && !t.dead) t.release(); });
         },
@@ -1220,7 +1220,6 @@
         },
 
         _sendAsShutdown() {
-            if (typeof this._stopAllAnonPresence === 'function') this._stopAllAnonPresence();
             for (const lane of [...(this._anonLanes || [])]) { try { lane.kill(); } catch (_) { } }
             for (const t of [...((this._sendAsTransports && this._sendAsTransports.values()) || [])]) { try { t.close(); } catch (_) { } }
             if (this._sendAsTransports) this._sendAsTransports.clear();

@@ -74,6 +74,7 @@ class StorageKeys {
   static const backgroundConnectivity = 'nym_background_connectivity';
   static const heartbeatToken = 'nym_heartbeat_token';
   static const meshEnabled = 'nym_mesh_enabled';
+  static const meshPrefer = 'nym_mesh_prefer';
 
   /// Ghost Mode on/off; device-local so enabling it is not announced to other devices.
   static const ghostMode = 'nym_ghost_mode';
@@ -157,6 +158,8 @@ class StorageKeys {
   static const blockedChannels = 'nym_blocked_channels';
   static const userJoinedChannels = 'nym_user_joined_channels';
   static const userChannels = 'nym_user_channels';
+  static const meshSplitDone = 'nym_meshsplit_v1';
+  static const meshSplitSkipGeo = 'nym_meshsplit_skip_geo';
   static const unreadCounts = 'nym_unread_counts';
   static const channelActivity = 'nym_channel_activity';
   static const channelLastRead = 'nym_channel_last_read';
@@ -171,6 +174,7 @@ class StorageKeys {
 
   static const spamFilterEnabled = 'nym_spam_filter_enabled';
   static const spamFilterAggressive = 'nym_spam_filter_aggressive';
+  static const firstMsgFilter = 'nym_first_msg_filter';
 
   static const pubkeyFormat = 'nym_pubkey_format';
   static const voiceSpeed = 'nym_voice_speed';
@@ -206,11 +210,17 @@ class StorageKeys {
   /// One-time mesh prekey private halves, persisted so mail sealed before a restart still opens.
   static const meshPrekeys = 'nym_mesh_prekeys';
 
+  static const meshGroups = 'nym_mesh_groups';
+
+  static const meshGroupSecrets = 'nym_mesh_group_secrets';
+
   static const sealedPrefs = [
     leftGroups,
     leftGroupTimes,
     meshGossipArchive,
     meshPrekeys,
+    meshGroups,
+    meshGroupSecrets,
     switchOutbox,
   ];
 

@@ -487,7 +487,15 @@
         const messages = newest.map((e) => ({
             id: e.id, pubkey: e.pubkey, nym: tagValue(e.tags, 'n') || '', content: clip(labelVerifyLinks(e.content, o.verifyLabel)), createdAt: e.created_at,
         }));
-        return { messages, online: online.size, total: valid.length, capped: o.capped === true };
+        const out = { messages, online: online.size, total: valid.length, capped: o.capped === true };
+        if (o.partial === true) out.partial = true;
+        return out;
+    }
+
+    function peekOutcome(summary) {
+        if (!summary || !Array.isArray(summary.messages)) return 'failed';
+        if (summary.messages.length) return 'list';
+        return summary.partial === true ? 'failed' : 'empty';
     }
 
     function peekCapped(events) {
@@ -497,9 +505,13 @@
         return n >= PEEK_FETCH_CAP;
     }
 
-    function peekCountLabel(summary) {
+    function peekCountLabel(summary, known) {
         if (!summary || typeof summary.total !== 'number') return '';
-        return String(summary.total) + (summary.capped ? '+' : '');
+        const partial = summary.partial === true;
+        if (partial && summary.total === 0) return '';
+        const k = Number(known);
+        const shown = partial && Number.isFinite(k) && k > summary.total ? Math.floor(k) : summary.total;
+        return String(shown) + (summary.capped || partial ? '+' : '');
     }
 
     const MAX_DPR = 2;
@@ -710,7 +722,7 @@
         SEARCH_MIN_CHARS, SEARCH_LIMIT, MIN_TOUCH_PX, PRECISION_LABELS, KIND_PRECISION,
         foldText, normalizeQuery, classifyQuery, isValidGeohash, encodeGeohash, cellBounds, placeGeohash,
         rankPlaces, buildPlaceIndex, buildSearchResults, roomPlaceLabel, formatLength, cellSizeMeters, precisionSteps, haversineKm, formatDistanceKm,
-        rankActive, rankNearby, clusterChannels, clusterRadius, isRecent, normalizeWindowHours, summarizePeek, peekCapped, peekCountLabel, PEEK_FETCH_CAP,
+        rankActive, rankNearby, clusterChannels, clusterRadius, isRecent, normalizeWindowHours, summarizePeek, peekOutcome, peekCapped, peekCountLabel, PEEK_FETCH_CAP,
         MAX_DPR, TIER_PX_PER_DEG, LABEL_PAD, capDpr, tierFor, cityRankCutoff, placeLabels, fitLabelBox,
         STREET2, LINE_LABEL, LABEL_FROM, zvOf, bucketExpOf, bucketZvOf, baseTileZoom, planTiles, fallbackFor, labelAllowed, maxStreetLabels, roadDrawn, tilePath, tileCacheKey, lineLabel, placeLineLabels,
     });

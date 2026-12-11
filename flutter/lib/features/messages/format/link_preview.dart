@@ -10,6 +10,8 @@ import '../../../core/theme/nym_colors.dart';
 import '../../../core/theme/nym_metrics.dart';
 import '../../../services/api/api_client.dart';
 import '../../../core/utils/safe_url.dart';
+import '../avif.dart' show isAvifUrl;
+import '../inline_network_image.dart' show InlineNetworkImage;
 
 class LinkPreviewData {
   const LinkPreviewData({
@@ -42,15 +44,21 @@ class LinkPreviewData {
         url: r.url,
         title: r.title ?? '',
         description: r.description ?? '',
-        image: (r.image != null && r.image!.isNotEmpty) ? r.image : null,
+        image: (r.image != null && r.image!.isNotEmpty && !isAvifUrl(r.image))
+            ? r.image
+            : null,
         siteName: r.siteName ?? '',
-        favicon:
-            (r.favicon != null && r.favicon!.isNotEmpty) ? r.favicon : null,
+        favicon: (r.favicon != null &&
+                r.favicon!.isNotEmpty &&
+                !isAvifUrl(r.favicon))
+            ? r.favicon
+            : null,
       );
 }
 
 /// True for URLs already rendered as inline media, which get no preview.
 bool isInlineMediaUrl(String url) =>
+    isAvifUrl(url) ||
     RegExp(r'\.(jpg|jpeg|png|gif|webp|mp4|webm|ogg|mov)(\?.*)?$',
             caseSensitive: false)
         .hasMatch(url);
@@ -158,6 +166,7 @@ class _Card extends StatelessWidget {
     final c = context.nym;
     final size = _baseTextSize(context);
     final narrow = MediaQuery.of(context).size.width <= 768;
+    final image = data.image == null ? null : api.mediaProxyUrl(data.image!);
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: InkWell(
@@ -177,11 +186,12 @@ class _Card extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (data.image != null)
+                  if (image != null)
                     SizedBox(
                       width: narrow ? 80 : 120,
                       child: _picture(CachedNetworkImage(
-                        imageUrl: api.mediaProxyUrl(data.image!),
+                        imageUrl: image,
+                        httpHeaders: InlineNetworkImage.imageHeadersFor(image),
                         fit: BoxFit.cover,
                         // og:image is often full-size; decode at the card slot size.
                         memCacheWidth: ((narrow ? 80 : 120) *
@@ -252,7 +262,8 @@ class _Card extends StatelessWidget {
       DefaultTextStyle.of(context).style.fontSize ?? 15;
 
   Widget _siteRow(BuildContext context, NymColors c, double size) {
-    final favicon = data.favicon;
+    final favicon =
+        data.favicon == null ? null : api.mediaProxyUrl(data.favicon!);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -260,7 +271,8 @@ class _Card extends StatelessWidget {
           ClipRRect(
             borderRadius: const BorderRadius.all(Radius.circular(2)),
             child: _picture(CachedNetworkImage(
-              imageUrl: api.mediaProxyUrl(favicon),
+              imageUrl: favicon,
+              httpHeaders: InlineNetworkImage.imageHeadersFor(favicon),
               width: 14,
               height: 14,
               fit: BoxFit.cover,

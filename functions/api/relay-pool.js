@@ -186,6 +186,25 @@ function validatedPowBits(ev) {
   return bits >= target ? target : 0;
 }
 
+const ARCHIVE_DELETED_MAX = 2000;
+const archiveDeleted = new Set();
+
+function noteArchiveDeletion(ids, pubkey) {
+  const fresh = [];
+  if (typeof pubkey !== 'string' || !pubkey) return fresh;
+  for (const id of ids) {
+    const key = id + pubkey;
+    if (!archiveDeleted.delete(key)) fresh.push(id);
+    archiveDeleted.add(key);
+  }
+  while (archiveDeleted.size > ARCHIVE_DELETED_MAX) archiveDeleted.delete(archiveDeleted.values().next().value);
+  return fresh;
+}
+
+function deletedByAuthor(id, pubkey) {
+  return typeof id === 'string' && typeof pubkey === 'string' && !!pubkey && archiveDeleted.has(id + pubkey);
+}
+
 const ARCHIVE_RATE_WINDOW_MS = 60000;
 const ARCHIVE_RATE_MAX_KEYS = 5000;
 const ARCHIVE_RATE_LIMITS = { channel: 30, reaction: 60, record: 20, emoji: 6 };
@@ -490,6 +509,7 @@ export async function onRequest(context) {
         runArchive(loadGeoDirectory().then((d) => { if (d) geoDirectory = d; }, () => null));
         runArchive(flushArchive());
         runArchive(flushEmojiArchive());
+        probeQuietUpstreams();
       } else {
         clearInterval(keepaliveTimer);
         keepaliveTimer = null;
@@ -516,7 +536,6 @@ export async function onRequest(context) {
 
   const pendingReconnect = new Set();
   const reconnectTimers = new Map();
-  const intentionallyClosed = new Set();
   // Relays that returned auth-required / unsupported-query CLOSED; never reconnect.
   const permanentlySkipped = new Set();
 
@@ -717,6 +736,10 @@ export async function onRequest(context) {
     return /auth[\s\-_:]*required/i.test(reason) || /\bauthentic/i.test(reason) || /nip-?42/i.test(reason);
   }
 
+  function isRateLimited(reason) {
+    return typeof reason === 'string' && /rate[\s_-]?limit/i.test(reason);
+  }
+
   function isScopedFilter(f) {
     return !!f && typeof f === 'object' && (Array.isArray(f['#p']) || Array.isArray(f.authors));
   }
@@ -738,6 +761,45 @@ export async function onRequest(context) {
     }
     if (set.size >= 32) set.delete(set.values().next().value);
     set.add(reqShape(filters));
+  }
+
+  const resplitChildFilters = new Map();
+  const resplitByParent = new Map();
+  const splittableRefused = new Set();
+
+  function isSplittableRefusal(reason) {
+    return typeof reason === 'string'
+      && (/too many filters|max(imum)? (number of )?filters|filters? (limit|exceeded)/i.test(reason)
+        || /auth-protected kinds/i.test(reason));
+  }
+
+  function noteSplittable(relayUrl, filters) {
+    if (splittableRefused.size >= 4096) splittableRefused.delete(splittableRefused.values().next().value);
+    splittableRefused.add(relayUrl + '\n' + reqShape(filters));
+  }
+
+  function refusedForSplit(relayUrl, filters) {
+    return splittableRefused.has(relayUrl + '\n' + reqShape(filters));
+  }
+
+  function sendResplit(relayUrl, ws, parentSubId, filters, tag, blocked) {
+    if (!filters || filters.length === 0) return false;
+    if (relayRefuses(relayUrl, filters)) {
+      if (filters.length < 2 || !refusedForSplit(relayUrl, filters)) return false;
+      const mid = Math.ceil(filters.length / 2);
+      const a = sendResplit(relayUrl, ws, parentSubId, filters.slice(0, mid), tag + 'a', blocked);
+      const b = sendResplit(relayUrl, ws, parentSubId, filters.slice(mid), tag + 'b', blocked);
+      return a || b;
+    }
+    const childSubId = `${parentSubId}~cr${tag}`;
+    resplitChildFilters.set(childSubId, filters);
+    childToParent.set(childSubId, parentSubId);
+    let set = resplitByParent.get(parentSubId);
+    if (!set) { set = new Set(); resplitByParent.set(parentSubId, set); }
+    set.add(childSubId);
+    const payload = buildChildPayload({ childSubId, filters, rawChild: JSON.stringify(['REQ', childSubId, ...filters]) }, blocked);
+    if (payload === null) return false;
+    try { ws.send(payload); return true; } catch { return false; }
   }
 
   function relayRefuses(relayUrl, filters) {
@@ -1074,6 +1136,11 @@ export async function onRequest(context) {
     return allow.has(relayUrl);
   }
 
+  function channelArchiveRateOk(pubkey, kind, eventId) {
+    if ((kind === 20000 || kind === 23333) && typeof pubkey === 'string' && nymbotPubkeys(env).has(pubkey)) return true;
+    return archiveRateOk(pubkey, kind, eventId);
+  }
+
   function archiveInboundEvent(raw, kind, eventId) {
     if (!archiveEnabled || !eventId) return;
     const getTag = (n) => extractTagValue(raw, n);
@@ -1083,7 +1150,8 @@ export async function onRequest(context) {
     if (!objJson || objJson.length > archiveJsonMax(kind, getTag)) return;
     if (archiveBuf.has(eventId) || archiveVetoed.has(eventId)) return;
     const pubkey = extractEventStringField(raw, 'pubkey');
-    if (!archiveRateOk(pubkey, kind, eventId)) return;
+    if (deletedByAuthor(eventId, pubkey)) return;
+    if (!channelArchiveRateOk(pubkey, kind, eventId)) return;
     bufferArchive(channel, eventId, kind, pubkey, extractEventCreatedAt(raw), objJson);
   }
 
@@ -1104,10 +1172,16 @@ export async function onRequest(context) {
         .filter((t) => /^[0-9a-f]{64}$/.test(t))
         .slice(0, 100);
       if (!targets.length) return;
+      const fresh = noteArchiveDeletion(targets, ev.pubkey);
       const ph = targets.map(() => '?').join(',');
       await CHANNELS_DB.prepare(
         'DELETE FROM events WHERE pubkey = ? AND id IN (' + ph + ')'
       ).bind(ev.pubkey, ...targets).run();
+      if (fresh.length) {
+        await CHANNELS_DB.prepare(
+          'DELETE FROM events_pending WHERE pubkey = ? AND id IN (' + fresh.map(() => '?').join(',') + ')'
+        ).bind(ev.pubkey, ...fresh).run().catch(() => {});
+      }
     } catch {}
   }
 
@@ -1156,7 +1230,7 @@ export async function onRequest(context) {
       pendingAppArchive.set(ev.id, { channel, ev });
       return;
     }
-    if (!archiveRateOk(ev.pubkey, ev.kind, ev.id)) return;
+    if (!channelArchiveRateOk(ev.pubkey, ev.kind, ev.id)) return;
     if (bufferArchive(channel, ev.id, ev.kind, ev.pubkey,
       typeof ev.created_at === 'number' ? ev.created_at : 0, JSON.stringify(ev))) {
       outboundArchived.set(ev.id, ev.pubkey);
@@ -1170,7 +1244,7 @@ export async function onRequest(context) {
     pendingAppArchive.delete(eventId);
     if (!accepted) return false;
     const ev = held.ev;
-    if (!archiveRateOk(ev.pubkey, ev.kind, ev.id)) return false;
+    if (!channelArchiveRateOk(ev.pubkey, ev.kind, ev.id)) return false;
     return bufferArchive(held.channel, ev.id, ev.kind, typeof ev.pubkey === 'string' ? ev.pubkey : null,
       typeof ev.created_at === 'number' ? ev.created_at : 0, JSON.stringify(ev));
   }
@@ -1195,7 +1269,7 @@ export async function onRequest(context) {
   }
 
   function archiveRowReady(b, nowSec) {
-    if (spam.isHidden(b.id) || archiveVetoed.has(b.id) || (b.pubkey && spam.isMuted(b.pubkey))) return null;
+    if (spam.isHidden(b.id) || archiveVetoed.has(b.id) || deletedByAuthor(b.id, b.pubkey) || (b.pubkey && spam.isMuted(b.pubkey))) return null;
     return archiveRowFrom(b, nowSec);
   }
 
@@ -1318,7 +1392,6 @@ export async function onRequest(context) {
     }
   }
 
-  // Mirror of the client-side _looksLikeRandomToken heuristic for nanoid-style spam strings.
   function looksLikeRandomToken(token) {
     if (!token || token.length < 8) return false;
     if (!/^[A-Za-z0-9]+$/.test(token)) return false;
@@ -1470,10 +1543,6 @@ export async function onRequest(context) {
       .replace(/\b[0-9a-fA-F]{64}\b/g, ' ')
       .trim();
     return spamScore(scrubbed);
-  }
-
-  function isSpamContent(content) {
-    return contentSpamScore(content) >= 3;
   }
 
   // FNV-1a 32-bit
@@ -1646,11 +1715,12 @@ export async function onRequest(context) {
     const signals = { pubkey, content, score: 0, copies: 0 };
     lastSignals = signals;
     if (content === null || !pubkey) return true;
+    if (nymbotPubkeys(env).has(pubkey)) return false;
     if (content && isMachinePayload(content)) return true;
     if (kind === 20000) {
       if (content) {
         signals.score = contentSpamScore(content);
-        if (signals.score >= 3) return true;
+        if (content.includes('["client","chorus"]')) return true;
       }
       if (pubkey && content && parseBitchatReaction(content)) {
         if (observe !== false && !reactionCapTake(pubkey, now)) return true;
@@ -1706,8 +1776,20 @@ export async function onRequest(context) {
     const sig = lastSignals || { score: 0, copies: 0 };
     const job = Object.assign({
       release: () => {
-        if (archiveEnabled && !spam.isPending(eventId) && !spam.isUnjudged(eventId)) archiveInboundEvent(raw, kind, eventId);
+        if (archiveEnabled && !spam.isPending(eventId) && !spam.isUnjudged(eventId) && !spam.archivedUnjudged(eventId)) archiveInboundEvent(raw, kind, eventId);
         return trySendToClient(raw.slice(0, -1) + relayTail);
+      },
+      persist: () => {
+        if (!archiveEnabled || spam.isPending(eventId) || spam.isUnjudged(eventId)) return false;
+        if (deletedByAuthor(eventId, extractEventStringField(raw, 'pubkey'))) return false;
+        archiveInboundEvent(raw, kind, eventId);
+        return true;
+      },
+      archiveUnjudged: () => {
+        if (!archiveEnabled || spam.isHidden(eventId) || frameHit(gate, raw)) return false;
+        if (deletedByAuthor(eventId, extractEventStringField(raw, 'pubkey'))) return false;
+        archiveInboundEvent(raw, kind, eventId);
+        return archiveBuf.has(eventId);
       },
       retract: () => {
         vetoArchive(eventId);
@@ -1764,7 +1846,6 @@ export async function onRequest(context) {
     }
     permanentlySkipped.add(relayUrl);
     pendingGeoEvents.delete(relayUrl);
-    intentionallyClosed.add(relayUrl);
     const pendingTimer = reconnectTimers.get(relayUrl);
     if (pendingTimer) {
       clearTimeout(pendingTimer);
@@ -1772,10 +1853,10 @@ export async function onRequest(context) {
     }
     pendingReconnect.delete(relayUrl);
     const info = upstreams.get(relayUrl);
+    upstreams.delete(relayUrl);
     if (info && info.ws) {
       try { info.ws.close(); } catch {}
     }
-    upstreams.delete(relayUrl);
     for (const targets of subRelays.values()) targets.delete(relayUrl);
     sendToClient(JSON.stringify(['POOL:RELAY_BAN', relayUrl, reason]));
     schedulePoolStatus();
@@ -1798,7 +1879,7 @@ export async function onRequest(context) {
     const timerId = setTimeout(() => {
       reconnectTimers.delete(relayUrl);
       pendingReconnect.delete(relayUrl);
-      if (!serverOpen || upstreams.has(relayUrl) || intentionallyClosed.has(relayUrl)) return;
+      if (!serverOpen || upstreams.has(relayUrl) || permanentlySkipped.has(relayUrl)) return;
       failedRelays.delete(relayUrl);
       queueConnection(relayUrl, type);
     }, delay);
@@ -1813,8 +1894,12 @@ export async function onRequest(context) {
     let anySent = false;
     const children = splitChildren.get(parentSubId);
     if (children) {
-      for (const child of children) {
-        if (relayRefuses(relayUrl, child.filters)) continue;
+      for (let ci = 0; ci < children.length; ci++) {
+        const child = children[ci];
+        if (relayRefuses(relayUrl, child.filters)) {
+          if (sendResplit(relayUrl, ws, parentSubId, child.filters, String(ci), blocked)) anySent = true;
+          continue;
+        }
         const payload = buildChildPayload(child, blocked);
         if (payload === null) continue;
         try { ws.send(payload); anySent = true; } catch {}
@@ -1822,7 +1907,14 @@ export async function onRequest(context) {
     } else {
       const rawReq = activeSubscriptions.get(parentSubId);
       if (!rawReq) return;
-      if (relayRefuses(relayUrl, subFilters.get(parentSubId))) return;
+      if (relayRefuses(relayUrl, subFilters.get(parentSubId))) {
+        if (sendResplit(relayUrl, ws, parentSubId, subFilters.get(parentSubId), '', blocked)) {
+          let targets = subRelays.get(parentSubId);
+          if (!targets) { targets = new Set(); subRelays.set(parentSubId, targets); }
+          targets.add(relayUrl);
+        }
+        return;
+      }
       let payload = rawReq;
       if (blocked && blocked.size > 0) {
         const stripped = stripKindsFromReq(rawReq, blocked);
@@ -1866,6 +1958,55 @@ export async function onRequest(context) {
     pump();
   }
 
+  const PROBE_QUIET_MS = 5 * 60 * 1000;
+  const PROBE_WAIT_MS = 15 * 1000;
+
+  function probeHex(bytes) {
+    const a = new Uint8Array(bytes);
+    crypto.getRandomValues(a);
+    return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function dropSilentUpstream(relayUrl, info) {
+    if (upstreams.get(relayUrl) !== info || info.status !== 'connected') return;
+    info.handled = true;
+    info.status = 'closed';
+    upstreams.delete(relayUrl);
+    pendingGeoEvents.delete(relayUrl);
+    for (const targets of subRelays.values()) targets.delete(relayUrl);
+    for (const k of closedKindRetries.keys()) {
+      if (k.startsWith(relayUrl + '\n')) closedKindRetries.delete(k);
+    }
+    try { info.ws.close(); } catch {}
+    schedulePoolStatus();
+    scheduleReconnect(relayUrl, info.type);
+  }
+
+  function probeQuietUpstreams() {
+    const now = Date.now();
+    for (const [relayUrl, info] of upstreams) {
+      if (info.status !== 'connected' || !info.ws || info.ws.readyState !== 1 || info.probeSub) continue;
+      if (now - (info.lastFrameAt || info.openedAt || now) < PROBE_QUIET_MS) continue;
+      const sub = 'nym-up-' + probeHex(6);
+      try { info.ws.send(JSON.stringify(['REQ', sub, { ids: [probeHex(32)], limit: 1 }])); } catch { continue; }
+      info.probeSub = sub;
+      info.probeAt = now;
+      setTimeout(() => {
+        if (info.probeSub !== sub) return;
+        info.probeSub = null;
+        if ((info.lastFrameAt || 0) > info.probeAt) return;
+        dropSilentUpstream(relayUrl, info);
+      }, PROBE_WAIT_MS);
+    }
+  }
+
+  function answerProbe(info, ws, sub) {
+    if (!info.probeSub || sub !== info.probeSub) return false;
+    info.probeSub = null;
+    try { ws.send(JSON.stringify(['CLOSE', sub])); } catch {}
+    return true;
+  }
+
   // The caller already took the establishment slot; release it exactly once.
   function connectUpstream(relayUrl, type) {
     let slotReleased = false;
@@ -1880,6 +2021,7 @@ export async function onRequest(context) {
 
     const info = { ws: null, type, status: 'connecting', eventCount: 0, handled: false };
     upstreams.set(relayUrl, info);
+    const current = () => upstreams.get(relayUrl) === info;
 
     const connectStartTime = Date.now();
 
@@ -1900,11 +2042,12 @@ export async function onRequest(context) {
         if (info.status === 'connecting') {
           info.handled = true;
           info.status = 'failed';
-          trackRelayFailure(relayUrl);
           try { ws.close(); } catch {}
+          releaseSlot();
+          if (!current()) return;
+          trackRelayFailure(relayUrl);
           upstreams.delete(relayUrl);
           pendingGeoEvents.delete(relayUrl);
-          releaseSlot();
           retryAfterFailure(relayUrl, type);
           schedulePoolStatus();
         }
@@ -1915,6 +2058,7 @@ export async function onRequest(context) {
         releaseSlot();
         info.status = 'connected';
         info.openedAt = Date.now();
+        info.lastFrameAt = info.openedAt;
         everConnected.add(relayUrl);
         clearRelayFailure(relayUrl);
         relayLatency.set(relayUrl, Date.now() - connectStartTime);
@@ -2016,7 +2160,7 @@ export async function onRequest(context) {
           if (okId && relayUrl === APP_RELAY && pendingAppArchive.has(okId)) {
             if (settleAppArchive(okId, acceptedFlag)) runArchive(flushArchive());
           }
-          if (!acceptedFlag && isRelayWideRejection(reason)) refuseWritesAfter(relayUrl, okId);
+          if (!acceptedFlag && isRelayWideRejection(reason) && !isRateLimited(reason)) refuseWritesAfter(relayUrl, okId);
           if (okId) {
             if (relayUrl !== APP_RELAY && seenOKs.has(okId)) return;
             seenOKs.add(okId);
@@ -2027,6 +2171,7 @@ export async function onRequest(context) {
           const eoseMatch = raw.match(/^\["EOSE",\s*"([^"\\]{1,128})"/);
           if (!eoseMatch) return;
           const eoseSubId = eoseMatch[1];
+          if (answerProbe(info, ws, eoseSubId)) return;
           const parent = childToParent.get(eoseSubId) || eoseSubId;
           if (seenEOSE.has(parent)) return;
           seenEOSE.add(parent);
@@ -2049,15 +2194,32 @@ export async function onRequest(context) {
           if (!m) return;
           const closedSubId = m[1];
           const reason = m[2];
+          if (answerProbe(info, ws, closedSubId)) return;
           const parentSubId = childToParent.get(closedSubId) || closedSubId;
           if (!activeSubscriptions.has(parentSubId) && wroteKinds.has(closedSubId)) {
-            if (isRelayWideRejection(reason)) refuseWritesAfter(relayUrl, closedSubId);
+            if (isRelayWideRejection(reason) && !isRateLimited(reason)) refuseWritesAfter(relayUrl, closedSubId);
             sendToClient(JSON.stringify(['CLOSED', parentSubId, reason, relayUrl]));
             return;
           }
           const splitList = splitChildren.get(parentSubId);
           const closedChild = splitList ? splitList.find((c) => c.childSubId === closedSubId) : null;
-          const closedFilters = closedChild ? closedChild.filters : (splitList ? null : subFilters.get(parentSubId));
+          const closedFilters = resplitChildFilters.get(closedSubId) || (closedChild ? closedChild.filters : (splitList ? null : subFilters.get(parentSubId)));
+          if (isSplittableRefusal(reason) && closedFilters && closedFilters.length > 1
+            && !closedFilters.some(isScopedFilter) && activeSubscriptions.has(parentSubId)) {
+            noteRefused(relayUrl, closedFilters);
+            noteSplittable(relayUrl, closedFilters);
+            const tag = closedSubId.startsWith(parentSubId + '~cr') ? closedSubId.slice(parentSubId.length + 3)
+              : (closedChild ? String(splitList.indexOf(closedChild)) : '');
+            if (sendResplit(relayUrl, ws, parentSubId, closedFilters, tag, kindBlacklist.get(relayUrl))) return;
+          }
+          if (isRateLimited(reason)) {
+            if (!splitList) {
+              const targets = subRelays.get(parentSubId);
+              if (targets) targets.delete(relayUrl);
+            }
+            sendToClient(JSON.stringify(['CLOSED', parentSubId, reason, relayUrl]));
+            return;
+          }
           if (isAuthRejection(reason) || (isRelayWideRejection(reason) && !!closedFilters && closedFilters.some(isScopedFilter))) {
             noteRefused(relayUrl, closedFilters);
             if (!splitList) {
@@ -2119,6 +2281,7 @@ export async function onRequest(context) {
       };
 
       ws.addEventListener('message', (event) => {
+        info.lastFrameAt = Date.now();
         if (filtersReady) fromUpstream(event);
         else if (serverOpen) holdEarlyFrame(fromUpstream, event, false);
       });
@@ -2131,6 +2294,7 @@ export async function onRequest(context) {
 
         const wasConnected = info.status === 'connected';
         info.status = 'closed';
+        if (!current()) return;
         upstreams.delete(relayUrl);
         pendingGeoEvents.delete(relayUrl);
         for (const targets of subRelays.values()) targets.delete(relayUrl);
@@ -2138,11 +2302,6 @@ export async function onRequest(context) {
           if (k.startsWith(relayUrl + '\n')) closedKindRetries.delete(k);
         }
         schedulePoolStatus();
-
-        if (intentionallyClosed.has(relayUrl)) {
-          intentionallyClosed.delete(relayUrl);
-          return;
-        }
 
         if (wasConnected) {
           if (Date.now() - (info.openedAt || 0) >= STABLE_SESSION_MS) {
@@ -2162,6 +2321,7 @@ export async function onRequest(context) {
         info.handled = true;
 
         info.status = 'failed';
+        if (!current()) return;
         trackRelayFailure(relayUrl);
         upstreams.delete(relayUrl);
         pendingGeoEvents.delete(relayUrl);
@@ -2351,6 +2511,15 @@ export async function onRequest(context) {
     } else if (targets && targets.size > 0) {
       sendToUpstreams(JSON.stringify(['CLOSE', subId]), (url) => targets.has(url));
     }
+    const resplit = resplitByParent.get(subId);
+    if (resplit) {
+      for (const childSubId of resplit) {
+        if (targets && targets.size > 0) sendToUpstreams(JSON.stringify(['CLOSE', childSubId]), (url) => targets.has(url));
+        childToParent.delete(childSubId);
+        resplitChildFilters.delete(childSubId);
+      }
+      resplitByParent.delete(subId);
+    }
     activeSubscriptions.delete(subId);
     subFilters.delete(subId);
     subRole.delete(subId);
@@ -2387,13 +2556,19 @@ export async function onRequest(context) {
     const newRelaySet = new Set(requestedRelays);
     for (const url of [...relayRole.keys()]) if (!newRelaySet.has(url)) relayRole.delete(url);
 
-    for (const [url, info] of upstreams) {
+    let removed = false;
+    for (const [url, info] of [...upstreams]) {
       if (!newRelaySet.has(url)) {
-        intentionallyClosed.add(url);
-        try { if (info.ws) info.ws.close(); } catch {}
+        removed = true;
         upstreams.delete(url);
+        for (const targets of subRelays.values()) targets.delete(url);
+        for (const k of closedKindRetries.keys()) {
+          if (k.startsWith(url + '\n')) closedKindRetries.delete(k);
+        }
+        try { if (info.ws) info.ws.close(); } catch {}
       }
     }
+    if (removed) schedulePoolStatus();
     for (const url of [...pendingGeoEvents.keys()]) {
       if (!newRelaySet.has(url)) pendingGeoEvents.delete(url);
     }
@@ -2690,7 +2865,6 @@ export async function onRequest(context) {
     for (const [, timerId] of reconnectTimers) clearTimeout(timerId);
     reconnectTimers.clear();
     pendingReconnect.clear();
-    intentionallyClosed.clear();
     if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; }
     if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
     if (relaysTimer) { clearTimeout(relaysTimer); relaysTimer = null; }

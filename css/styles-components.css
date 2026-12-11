@@ -2049,6 +2049,33 @@ body.light-mode {
     color: #9aa0a6;
 }
 
+.mesh-glyph {
+    display: inline-flex;
+    align-items: center;
+    width: 12px;
+    height: 12px;
+    margin-left: 3px;
+    color: var(--primary);
+    vertical-align: middle;
+    flex-shrink: 0;
+}
+
+.mesh-reach {
+    display: inline-flex;
+    align-items: center;
+    margin: 0 4px;
+    color: var(--primary);
+    flex-shrink: 0;
+}
+
+.mesh-reach[data-reach="relayed"] {
+    color: var(--text-dim);
+}
+
+.mesh-reach[data-reach="relayed"] svg {
+    stroke-dasharray: 3 2;
+}
+
 .crypto-pq-badge.partial svg,
 .crypto-pq-badge.legacy svg {
     stroke-dasharray: 3 2;
@@ -4600,6 +4627,14 @@ html.info-docked .main-content {
     margin-right: 320px;
 }
 
+html.info-docked body:not(.columns-mode) .main-content {
+    overflow: clip;
+}
+
+html.info-docked body:not(.columns-mode) #messagesScroller {
+    margin-right: -320px;
+}
+
 #settingsModal.st-two-pane .modal-content {
     max-width: 960px;
     width: 92vw;
@@ -4695,16 +4730,16 @@ html.info-docked .main-content {
 }
 
 #settingsModal.st-page {
-    padding: 0;
+    padding: var(--safe-top) 0 0;
 }
 
 #settingsModal.st-page .modal-content {
     width: 100%;
     max-width: 100%;
     height: 100vh;
-    height: 100dvh;
+    height: calc(100dvh - var(--safe-top));
     max-height: 100vh;
-    max-height: 100dvh;
+    max-height: calc(100dvh - var(--safe-top));
     border-radius: 0;
     border: none;
     margin: 0;

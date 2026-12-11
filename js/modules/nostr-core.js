@@ -269,9 +269,11 @@ Object.assign(NYM.prototype, {
                 pubkey: this.pubkey
             };
 
+            const sentState = holdName ? null : this._ownProfileState();
             const signedEvent = await this.signEvent(profileEvent);
 
             if (signedEvent) {
+                this._ownProfileSent = sentState;
                 if (!this._kind0Ts) this._kind0Ts = new Map();
                 if (profileTs > (this._kind0Ts.get(this.pubkey) || 0)) this._kind0Ts.set(this.pubkey, profileTs);
                 this._noteKind0Seen(this.pubkey, this._kind0Name(profileToSave));
@@ -287,6 +289,12 @@ Object.assign(NYM.prototype, {
             }
         } catch (error) {
         }
+    },
+
+    _ownProfileState() {
+        const pk = this.pubkey;
+        return JSON.stringify([pk, this.nym, this.getBio(pk), this.lightningAddress || '',
+            this.userAvatars.get(pk) || '', this.userBanners.get(pk) || '']);
     },
 
     _hasCustomProfileData() {
@@ -423,7 +431,6 @@ Object.assign(NYM.prototype, {
 
         // Early dedup so reconnects don't re-process channel messages.
         if (event.kind === 20000 || event.kind === 23333) {
-            if (typeof this._localEchoReturned === 'function') this._localEchoReturned(event.id);
             if (this.processedMessageEventIds.has(event.id)) {
                 return;
             }
@@ -578,6 +585,12 @@ Object.assign(NYM.prototype, {
                 this.trackMessage(event.pubkey, geohash, isHistorical);
             }
 
+            const nymClient = event.pubkey !== this.pubkey && typeof this._fmNymchatEvent === 'function' && this._fmNymchatEvent(event);
+            if (event.pubkey !== this.pubkey && !senderBlocked && typeof this._fmNote === 'function'
+                && !event.tags.some((t) => Array.isArray(t) && t[0] === 'edit')) {
+                this._fmNote(event.pubkey, event.id, event.created_at, geohash ? `#${geohash}` : '', nymClient);
+            }
+
             const channelKey = geohash;
             if (!this.channelNotificationTracking) {
                 this.channelNotificationTracking = new Map();
@@ -591,7 +604,7 @@ Object.assign(NYM.prototype, {
             const intakeQuoted = typeof this._quotedFromTags === 'function' ? this._quotedFromTags(event.tags) : [];
             const intakePeople = this._botAskerOf(event);
             const intakeHidden = event.pubkey !== this.pubkey && typeof this.isContentHidden === 'function' &&
-                this.isContentHidden({ id: event.id, pubkey: event.pubkey, author: nym, content: displayContent, quoted: intakeQuoted, people: intakePeople });
+                this.isContentHidden({ id: event.id, pubkey: event.pubkey, author: nym, content: displayContent, quoted: intakeQuoted, people: intakePeople, geohash, channel: geohash, nymClient });
 
             const awayNow = !isHistorical && typeof this.awayState === 'function' ? this.awayState() : null;
             if (awayNow && awayNow.enabled && this._awayReplyAllowed({ geohash, pubkey: event.pubkey, nym, content: displayContent, id: event.id, quoted: intakeQuoted, people: intakePeople })) {
@@ -686,7 +699,8 @@ Object.assign(NYM.prototype, {
                 powTarget: this._powTargetFromEvent(event),
                 quoted: intakeQuoted.length ? intakeQuoted : undefined,
                 people: intakePeople,
-                ...(meshReplayTag ? { meshAlias: meshReplayTag[1] } : {})
+                ...(meshReplayTag ? { meshAlias: meshReplayTag[1] } : {}),
+                ...(nymClient ? { nymClient: true } : {})
             };
             if (emojiHidden) this._holdEmojiTags(message, event.tags);
 
@@ -951,141 +965,6 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _looksLikeRandomToken(token) {
-        if (!token || token.length < 8) return false;
-        if (!/^[A-Za-z0-9]+$/.test(token)) return false;
-
-        const half = Math.floor(token.length / 2);
-        for (let unit = 3; unit <= half; unit++) {
-            const head = token.substring(0, unit);
-            if (token.substring(unit, unit * 2) === head) {
-                if (new Set(head).size >= 3) return true;
-            }
-        }
-
-        const hasUpper = /[A-Z]/.test(token);
-        const hasLower = /[a-z]/.test(token);
-
-        if (hasUpper && hasLower) {
-            let interiorUpper = 0;
-            for (let i = 1; i < token.length; i++) {
-                const c = token.charCodeAt(i);
-                if (c >= 65 && c <= 90) interiorUpper++;
-            }
-            const interiorUpperRatio = interiorUpper / (token.length - 1);
-            if (interiorUpper >= 3 && interiorUpperRatio >= 0.3) return true;
-        }
-
-        return false;
-    },
-
-    _hasRepeatedTokenSpam(trimmed) {
-        const tokens = trimmed.split(/\s+/).filter(Boolean);
-        if (tokens.length >= 2) {
-            const first = tokens[0];
-            if (first.length >= 6 && /^[A-Za-z0-9]+$/.test(first) &&
-                tokens.every(t => t === first)) {
-                return true;
-            }
-            const baseLen = Math.min(...tokens.map(t => t.length));
-            if (baseLen >= 6) {
-                const base = tokens.find(t => t.length === baseLen);
-                if (base && /^[A-Za-z0-9]+$/.test(base) && tokens.every(t => {
-                    if (t.length % baseLen !== 0) return false;
-                    for (let i = 0; i < t.length; i += baseLen) {
-                        if (t.substring(i, i + baseLen) !== base) return false;
-                    }
-                    return true;
-                })) {
-                    return true;
-                }
-            }
-        }
-        if (tokens.length === 1 && tokens[0].length >= 12 && /^[A-Za-z0-9]+$/.test(tokens[0])) {
-            const t = tokens[0];
-            for (let unit = 4; unit <= Math.floor(t.length / 2); unit++) {
-                const head = t.substring(0, unit);
-                if (t.substring(unit, unit * 2) === head && new Set(head).size >= 3) return true;
-            }
-        }
-        return false;
-    },
-
-    _RX_ZERO_WIDTH: /[\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g,
-    _RARE_BIGRAMS: ['xw','xz','xj','xk','wx','wz','wj','wq','jq','jx','jz','kq','kx','kz','vq','vx','vz','zx','zk','zp','pq','pz','fq','fz','gq','gz','hq','hz'],
-
-    _scoreSingleAlphanumWord(token) {
-        if (!/^[A-Za-z0-9]{8,}$/.test(token)) return 0;
-        let score = 1;
-        const lower = token.toLowerCase();
-        const hasDigit = /[0-9]/.test(token);
-        if (hasDigit && /[A-Za-z]/.test(token)) score += 1;
-        const interiorUpper = (token.substring(1).match(/[A-Z]/g) || []).length;
-        if (interiorUpper >= 3) score += 1;
-        const vowelCount = (lower.match(/[aeiou]/g) || []).length;
-        const vowelRatio = vowelCount / token.length;
-        if (vowelRatio <= 0.2) score += 1;
-        // English 'q' is almost always followed by 'u'.
-        if (/q(?!u)/i.test(token)) score += 2;
-        let rare = 0;
-        for (const bg of this._RARE_BIGRAMS) {
-            if (lower.includes(bg)) rare++;
-        }
-        if (rare > 0) score += Math.min(rare, 2);
-        return score;
-    },
-
-    _hasMixedScriptToken(text) {
-        for (const tok of text.split(/\s+/)) {
-            if (tok.length < 4) continue;
-            const hasLatin = /[A-Za-z]/.test(tok);
-            const hasCyrillic = /[Ѐ-ӿ]/.test(tok);
-            const hasGreek = /[Ͱ-Ͽ]/.test(tok);
-            const scripts = (hasLatin ? 1 : 0) + (hasCyrillic ? 1 : 0) + (hasGreek ? 1 : 0);
-            if (scripts < 2) continue;
-            const letterCount = (tok.match(/[A-Za-zЀ-ӿͰ-Ͽ]/g) || []).length;
-            if (letterCount / tok.length < 0.6) continue;
-            return true;
-        }
-        return false;
-    },
-
-    _spamScore(trimmed) {
-        let score = 0;
-
-        trimmed = trimmed.replace(this._RX_ZERO_WIDTH, '');
-        if (this._hasRepeatedTokenSpam(trimmed)) score += 3;
-        if (this._hasMixedScriptToken(trimmed)) score += 2;
-
-        const tokens = trimmed.split(/\s+/).filter(Boolean);
-        if (tokens.length === 1) {
-            if (this._looksLikeRandomToken(tokens[0])) score += 3;
-            score += this._scoreSingleAlphanumWord(tokens[0]);
-            if (tokens[0].length >= 12) {
-                const alnum = (tokens[0].match(/[A-Za-z0-9]/g) || []).length;
-                if (alnum / tokens[0].length >= 0.5) score += 1;
-            }
-        } else {
-            let gibberish = 0, analyzable = 0;
-            for (const tok of tokens) {
-                if (tok.length < 6) continue;
-                analyzable++;
-                if (this._looksLikeRandomToken(tok)) gibberish++;
-            }
-            if (analyzable > 0 && gibberish / analyzable >= 0.5) score += 3;
-        }
-
-        const digitCount = (trimmed.match(/[0-9]/g) || []).length;
-        const letterCount = (trimmed.match(/[A-Za-z]/g) || []).length;
-        if (trimmed.length >= 8 && letterCount > 0 && digitCount / trimmed.length > 0.5) score += 1;
-
-        // A lone emoji is normal chat and never trips this.
-        const emojiMatches = trimmed.match(/\p{Extended_Pictographic}/gu) || [];
-        if (emojiMatches.length >= 4 && letterCount > 0) score += 1;
-
-        return score;
-    },
-
     // Relayed media/encoded blobs we never render: drop them outright.
     hasBlockedContentPrefix(content) {
         if (typeof content !== 'string') return false;
@@ -1201,15 +1080,7 @@ Object.assign(NYM.prototype, {
             }
         }
 
-        // Score the user's own text only: @mention suffixes and quoted lines would skew the heuristics.
-        const scrubbed = trimmed
-            .split('\n').filter(line => !line.trimStart().startsWith('>')).join('\n')
-            .replace(/@\S+/g, ' ')
-            .replace(/(nostr:)?(npub|nsec|note|nevent|naddr|nprofile)1[a-z0-9]+/gi, ' ')
-            .replace(/\b[0-9a-fA-F]{64}\b/g, ' ')
-            .trim();
-
-        return this._spamScore(scrubbed) >= 3;
+        return false;
     },
 
     handleMuteList(event) {
@@ -1260,10 +1131,11 @@ Object.assign(NYM.prototype, {
 
     // Used only by Bitchat's TLV encoder, which parses UUID format.
     generateUUID() {
-        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-            const r = Math.random() * 16 | 0;
-            return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
-        }).toUpperCase();
+        const b = crypto.getRandomValues(new Uint8Array(16));
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+        return (h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20)).toUpperCase();
     },
 
     _generateSharedEventId() {
@@ -1296,9 +1168,8 @@ Object.assign(NYM.prototype, {
         return out;
     },
 
-    encodeBitchatMessage(content, recipientPubkey = null) {
+    encodeBitchatMessage(content, recipientPubkey = null, messageID = this.generateUUID()) {
         const now = Date.now();
-        const messageID = this.generateUUID();
         const messageBytes = new TextEncoder().encode(content);
         const messageIDBytes = new TextEncoder().encode(messageID);
 
@@ -1361,11 +1232,10 @@ Object.assign(NYM.prototype, {
 
         for (const b of noisePayload) parts.push(b);
 
-        // Pad to the next block size (256, 512, 1024, 2048) with 0xBE.
-        const blockSizes = [256, 512, 1024, 2048];
-        let targetSize = blockSizes.find(s => s >= parts.length) || 2048;
-        while (parts.length < targetSize) {
-            parts.push(0xBE);
+        const blockSizes = [256, 512, 768, 1024, 1280, 1536, 1792, 2048];
+        const padLen = (blockSizes.find(s => s >= parts.length) || parts.length) - parts.length;
+        if (padLen >= 1 && padLen <= 255) {
+            for (let i = 0; i < padLen; i++) parts.push(padLen);
         }
 
         // base64url.
@@ -1415,10 +1285,10 @@ Object.assign(NYM.prototype, {
 
         for (const b of noisePayload) parts.push(b);
 
-        const blockSizes = [256, 512, 1024, 2048];
-        let targetSize = blockSizes.find(s => s >= parts.length) || 2048;
-        while (parts.length < targetSize) {
-            parts.push(0xBE);
+        const blockSizes = [256, 512, 768, 1024, 1280, 1536, 1792, 2048];
+        const padLen = (blockSizes.find(s => s >= parts.length) || parts.length) - parts.length;
+        if (padLen >= 1 && padLen <= 255) {
+            for (let i = 0; i < padLen; i++) parts.push(padLen);
         }
 
         const bytes = new Uint8Array(parts);
@@ -2083,6 +1953,7 @@ Object.assign(NYM.prototype, {
 
     async _sendChannelTypingEvent(status, geohash, activity, claim, threadRoot) {
         if (!geohash || !this._canPublishChannelEvent()) return;
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(geohash)) return;
         const sender = claim && claim.pubkey ? claim : { pubkey: this.pubkey, nym: this.nym, sk: null };
         if (!sender.sk && sender.pubkey !== this.pubkey) return;
         const wire = this.channelWire(geohash);
@@ -2284,7 +2155,8 @@ Object.assign(NYM.prototype, {
             for (const m of queue.splice(0, 20)) this.sendChannelReadReceipt(m.id, m.pubkey, m.geohash || geohash);
             if (queue.length) setTimeout(run, 0);
         };
-        setTimeout(run, 0);
+        if (typeof this._frameOrTimer === 'function') this._frameOrTimer(run, true);
+        else setTimeout(run, 0);
     },
 
     handleChannelReadReceipt(event) {
@@ -2420,15 +2292,16 @@ Object.assign(NYM.prototype, {
         return signed;
     },
 
-    async signerWrapAsync(event, recipientPublicKey, recipientKemPublicKey = null, pq2 = false, expirationTs = null, extraTags = null) {
+    async signerWrapAsync(event, recipientPublicKey, recipientKemPublicKey = null, pq2 = false, expirationTs = null, extraTags = null, stamp = null) {
         const signer = this._signerOps();
         if (!signer) throw new Error('No signer for this login');
+        const when = typeof stamp === 'function' ? stamp : () => this.randomNow();
         const NT = window.NostrTools;
         const rumor = { created_at: Math.floor(Date.now() / 1000), content: '', tags: [], ...event, pubkey: this.pubkey };
         delete rumor.id;
         rumor.id = NT.getEventHash(rumor);
         const sealContent = await signer.encrypt(recipientPublicKey, JSON.stringify(rumor));
-        const seal = await signer.sign({ kind: 13, content: sealContent, created_at: this.randomNow(), tags: [] });
+        const seal = await signer.sign({ kind: 13, content: sealContent, created_at: when(), tags: [] });
         const sealJson = JSON.stringify(seal);
         const ephSk = NT.generateSecretKey();
         const content = recipientKemPublicKey
@@ -2436,7 +2309,7 @@ Object.assign(NYM.prototype, {
                 ? window.NymCrypto.pq2Encrypt(sealJson, ephSk, recipientPublicKey, recipientKemPublicKey)
                 : window.NymCrypto.pqEncrypt(sealJson, ephSk, recipientPublicKey, recipientKemPublicKey))
             : NT.nip44.encrypt(sealJson, NT.nip44.getConversationKey(ephSk, recipientPublicKey));
-        const wrap = { kind: 1059, content, created_at: this.randomNow(), tags: [['p', recipientPublicKey]] };
+        const wrap = { kind: 1059, content, created_at: when(), tags: [['p', recipientPublicKey]] };
         if (Array.isArray(extraTags)) for (const t of extraTags) wrap.tags.push(t);
         if (expirationTs) wrap.tags.push(['expiration', String(expirationTs)]);
         return NT.finalizeEvent(wrap, ephSk);
@@ -3001,11 +2874,17 @@ Object.assign(NYM.prototype, {
             }
         }
 
+        let orphaned = false;
         this.messages.forEach((msgs, channel) => {
             const idx = msgs.findIndex(channelMatch);
             if (idx !== -1) {
+                const gone = msgs[idx];
                 msgs.splice(idx, 1);
                 if (this._msgIndex) this._msgIndex.delete(msgs);
+                if (gone && gone.id && msgs.some((r) => r && r.threadRoot === gone.id)) {
+                    orphaned = true;
+                    if (this.channelDOMCache) this.channelDOMCache.delete(channel);
+                }
                 this.persistChannelMessages(channel);
                 // Re-derive rather than bump: updateUnreadCount would add one for a removed message.
                 if (typeof this.refreshUnreadCount === 'function') {
@@ -3013,6 +2892,8 @@ Object.assign(NYM.prototype, {
                 }
             }
         });
+
+        if (orphaned && typeof this._refreshActiveViewsAfterHydration === 'function') this._refreshActiveViewsAfterHydration();
 
         this.pmMessages.forEach((msgs, convKey) => {
             let removed = false;
@@ -3583,6 +3464,7 @@ Object.assign(NYM.prototype, {
     },
 
     async publishMessage(content, channel = this.currentChannel, geohash = this.currentGeohash, quoteData = null, threadRoot = null, opts = null) {
+        if (typeof this.isBluetoothMeshChannel === 'function' && (this.isBluetoothMeshChannel(geohash) || (!geohash && this.isBluetoothMeshChannel(channel)))) return null;
         try {
             const buildOnly = !!(opts && opts.buildOnly);
             const claim = (opts && opts.claim) || this._claimChannelKey();
@@ -3679,156 +3561,6 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    async publishMessagePseudonymous(content, channel = this.currentChannel, geohash = this.currentGeohash, quoteData = null, threadRoot = null, opts = null) {
-        try {
-            if (!this.connected) {
-                throw new Error('Not connected to relay');
-            }
-            if (typeof this._anonLane !== 'function') {
-                throw new Error('Not connected to relay');
-            }
-
-            const presenceCh = this._presenceChannelOf(channel, geohash);
-            const ephSk = window.NostrTools.generateSecretKey();
-            const ephPk = window.NostrTools.getPublicKey(ephSk);
-            this._noteOwnAnonKey(ephPk);
-
-            const ephSuffix = ephPk.slice(-4);
-            const style = localStorage.getItem('nym_nick_style') || 'fancy';
-            let anonNym;
-            if (style === 'simple') {
-                const randomNum = Math.floor(1000 + Math.random() * 9000);
-                anonNym = `nym${randomNum}`;
-            } else {
-                const adjectives = [
-                    'quantum', 'neon', 'cyber', 'shadow', 'plasma',
-                    'echo', 'nexus', 'void', 'flux', 'ghost',
-                    'phantom', 'stealth', 'cryptic', 'dark', 'neural',
-                    'binary', 'matrix', 'digital', 'virtual', 'zero',
-                    'null', 'nym', 'masked', 'hidden', 'cipher',
-                    'enigma', 'spectral', 'rogue', 'omega', 'alpha'
-                ];
-                const nouns = [
-                    'ghost', 'nomad', 'drift', 'pulse', 'wave',
-                    'spark', 'node', 'byte', 'mesh', 'link',
-                    'runner', 'hacker', 'coder', 'agent', 'proxy',
-                    'daemon', 'virus', 'worm', 'bot', 'droid',
-                    'reaper', 'shadow', 'wraith', 'specter', 'shade'
-                ];
-                const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
-                const noun = nouns[Math.floor(Math.random() * nouns.length)];
-                anonNym = `${adj}_${noun}`;
-            }
-
-            const nowMs = Date.now();
-            const now = Math.floor(nowMs / 1000);
-            const tags = [
-                ['n', anonNym],
-                ['ms', String(nowMs)]
-            ];
-
-            const channelKey = geohash || 'nymchat';
-            const wire = this.channelWire(channelKey);
-            const kind = wire.kind;
-            tags.push([wire.tag, channelKey]);
-
-            // NIP-10 marked root reference (threads.js).
-            if (threadRoot && /^[0-9a-f]{64}$/i.test(threadRoot)) {
-                tags.push(['e', threadRoot, '', 'root']);
-            } else {
-                threadRoot = null;
-            }
-
-            // Quotes go out as an @mention so other Nostr clients see a normal mention.
-            let wireContent = content;
-            if (quoteData) {
-                tags.push(['nymquote', quoteData.author, this._capUtf8(typeof quoteData.text === 'string' ? quoteData.text : (quoteData.fullText || ''), 1000)]);
-                const lines = content.split('\n');
-                const nonQuoteLines = [];
-                let pastQuote = false;
-                for (const line of lines) {
-                    if (!pastQuote && line.startsWith('>')) continue;
-                    if (!pastQuote && line.trim() === '') { pastQuote = true; continue; }
-                    pastQuote = true;
-                    nonQuoteLines.push(line);
-                }
-                const userMessage = nonQuoteLines.join('\n').trim();
-                wireContent = userMessage ? `@${quoteData.author} ${userMessage}` : `@${quoteData.author}`;
-            }
-
-            // NIP-30 custom emoji.
-            tags.push(...this.customEmojiTagsForContent(wireContent, null, { anon: true }));
-            if (typeof this.quoteTagsForContent === 'function') tags.push(...this.quoteTagsForContent(content));
-
-            // NIP-92 Blossom mirror URLs.
-            if (typeof this.imetaTagsForContent === 'function') {
-                tags.push(...this.imetaTagsForContent(wireContent));
-            }
-
-            let event = {
-                kind: kind,
-                created_at: now,
-                tags: kind === 20000 ? this._bitchatTagLimits(tags) : tags,
-                content: wireContent,
-                pubkey: ephPk
-            };
-
-            const tempId = '_optim_' + Math.random().toString(36).slice(2) + nowMs.toString(36);
-            const storageKey = geohash ? `#${geohash}` : channel;
-            const optimisticMessage = {
-                id: tempId,
-                content: content,
-                author: anonNym,
-                pubkey: ephPk,
-                created_at: now,
-                _ms: nowMs,
-                _seq: ++this._msgSeq,
-                timestamp: new Date(now * 1000),
-                channel: channel,
-                geohash: geohash,
-                isOwn: true,
-                isHistorical: false,
-                isPM: false,
-                threadRoot: threadRoot || undefined,
-                _optimistic: true,
-                _storageKey: storageKey
-            };
-
-            this.userScrolledUp = false;
-            this.displayMessage(optimisticMessage);
-            this._scheduleScrollToBottom(true);
-
-            const lane = this._anonLane(channelKey);
-            lane.hold();
-            if (opts && opts.keep) lane.hold();
-            const posted = (async () => {
-                let sentId = tempId;
-                try {
-                    const psDifficulty = this._effectivePowDifficulty();
-                    if (psDifficulty > 0) event = await this._minePow(event, psDifficulty);
-                    const signedEvent = window.NostrTools.finalizeEvent(event, ephSk);
-                    this._replaceOptimisticMessage(tempId, signedEvent, storageKey, false);
-                    if (typeof this._noteLocalEcho === 'function') this._noteLocalEcho(signedEvent.id);
-                    sentId = signedEvent.id;
-                    const res = await lane.publish(signedEvent);
-                    if (!res || !res.ok) throw new Error(res && !res.transport && res.reason && res.reason !== 'timeout' ? res.reason : 'Not connected to relay');
-                    this._startAnonPresence(presenceCh, ephSk, ephPk, lane);
-                    return true;
-                } catch (err) {
-                    this._markOptimisticFailed(sentId, storageKey, err);
-                    return false;
-                } finally {
-                    lane.release();
-                }
-            })();
-
-            return { nym: anonNym, pubkey: ephPk, lane, posted };
-        } catch (error) {
-            this.displaySystemMessage(this.uiText('Failed to send pseudonymous message: {error}', { error: error.message }));
-            return false;
-        }
-    },
-
     // Valid PoW or a read receipt; drives transitive trust via the kind-30078 vouch list.
     _observeNymchatPubkey(pubkey) {
         if (!pubkey || pubkey === this.pubkey) return;
@@ -3843,15 +3575,7 @@ Object.assign(NYM.prototype, {
         this._scheduleVouchPublish();
     },
 
-    _noteOwnAnonKey(pubkey) {
-        if (!pubkey) return;
-        if (!this._anonOwnKeys) this._anonOwnKeys = new Set();
-        this._anonOwnKeys.add(pubkey);
-        if (this._anonOwnKeys.size > 2000) this._anonOwnKeys = new Set(Array.from(this._anonOwnKeys).slice(-1000));
-    },
-
     _ownOtherKey(pubkey) {
-        if (this._anonOwnKeys && this._anonOwnKeys.has(pubkey)) return true;
         try {
             const A = window.NymAccounts;
             const idx = A && typeof A.read === 'function' ? A.read() : null;
@@ -4171,7 +3895,6 @@ Object.assign(NYM.prototype, {
     _syncGeoPresenceSend() {
         const G = (typeof self !== 'undefined' && self.NymGeoPresence) || null;
         if (!G) return;
-        this._syncAnonPresence();
         const plan = G.sendPlan(this._geoPresenceInput());
         const key = this._geoPresenceSendKey();
         if (!plan.send || !key) {
@@ -4198,15 +3921,6 @@ Object.assign(NYM.prototype, {
         this._geoPresenceTimer = setTimeout(() => { this._fireGeoPresence(); }, ms);
     },
 
-    _anonPresenceTimes() {
-        const out = [];
-        for (const e of this._anonPresenceLive || []) {
-            if (e.lastAt) out.push(e.lastAt);
-            if (e.nextAt) out.push(e.nextAt);
-        }
-        return out;
-    },
-
     async _fireGeoPresence() {
         this._geoPresenceTimer = null;
         this._geoPresenceNextAt = 0;
@@ -4219,11 +3933,6 @@ Object.assign(NYM.prototype, {
             return;
         }
         const now = Date.now();
-        const at = G.spacedAtMs(now, this._anonPresenceTimes());
-        if (at > now) {
-            this._scheduleGeoPresence('loop', at);
-            return;
-        }
         this._geoPresenceLastAt = now;
         this._scheduleGeoPresence('loop');
         const nowSec = Math.floor(now / 1000);
@@ -4232,13 +3941,7 @@ Object.assign(NYM.prototype, {
         try {
             const signed = await this.signEvent(Object.assign({ pubkey: this.pubkey }, t));
             if (this._geoPresenceSendKey() !== key) return;
-            const signedAt = Date.now();
-            const sendAt = G.spacedAtMs(signedAt, this._anonPresenceTimes());
-            this._geoPresenceLastAt = sendAt;
-            if (sendAt > signedAt) {
-                await new Promise((r) => setTimeout(r, sendAt - signedAt));
-                if (this._geoPresenceSendKey() !== key) return;
-            }
+            this._geoPresenceLastAt = Date.now();
             this.sendToRelay(["EVENT", signed]);
             if (ch.type === 'geohash') this.ensureGeoRelayDelivery(signed, ch.id);
         } catch (_) { }
@@ -4249,104 +3952,6 @@ Object.assign(NYM.prototype, {
         this._geoPresenceTimer = null;
         this._geoPresenceNextAt = 0;
         this._geoPresenceSending = null;
-    },
-
-    _startAnonPresence(ch, sk, pk, lane) {
-        const G = (typeof self !== 'undefined' && self.NymGeoPresence) || null;
-        if (!G || !ch || !sk || !pk || !lane || !this.pubkey) return;
-        if (!this._anonPresence) this._anonPresence = new Map();
-        if (!this._anonPresenceLive) this._anonPresenceLive = new Set();
-        const entry = {
-            key: ch.type + ':' + ch.id, ch, pk, sk: Uint8Array.from(sk), owner: this.pubkey, lane,
-            timer: null, nextAt: 0, lastAt: 0, stopAtMs: 0, online: this._channelPresenceCount(ch)
-        };
-        lane.hold();
-        this._anonPresence.set(entry.key, entry);
-        this._anonPresenceLive.add(entry);
-        this._scheduleAnonPresence(entry, Date.now() + G.delayMs('first', Math.random()));
-    },
-
-    _scheduleAnonPresence(entry, atMs) {
-        if (entry.timer) clearTimeout(entry.timer);
-        entry.nextAt = atMs;
-        entry.timer = setTimeout(() => { this._tickAnonPresence(entry); }, Math.max(0, atMs - Date.now()));
-    },
-
-    _anonPresenceVerdict(entry, now) {
-        const G = self.NymGeoPresence;
-        const cur = this._presenceChannel();
-        if (cur && cur.type === entry.ch.type && cur.id === entry.ch.id) {
-            entry.stopAtMs = 0;
-            entry.online = this._channelPresenceCount(cur);
-        } else if (!entry.stopAtMs) {
-            entry.stopAtMs = now + G.delayMs('tail', Math.random());
-        }
-        const newest = this._anonPresence ? this._anonPresence.get(entry.key) : null;
-        return G.anonTick(Object.assign(this._geoPresenceInput(entry.ch), {
-            pubkey: entry.pk,
-            newest: newest ? newest.pk : '',
-            signedIn: !!this.pubkey && this.pubkey === entry.owner,
-            nowMs: now,
-            stopAtMs: entry.stopAtMs,
-            identityMs: [this._geoPresenceLastAt || 0, this._geoPresenceNextAt || 0]
-        }));
-    },
-
-    async _tickAnonPresence(entry) {
-        entry.timer = null;
-        entry.nextAt = 0;
-        if (!this._anonPresenceLive || !this._anonPresenceLive.has(entry)) return;
-        const G = self.NymGeoPresence;
-        const now = Date.now();
-        const v = this._anonPresenceVerdict(entry, now);
-        if (v.action === 'stop') {
-            this._stopAnonPresence(entry);
-            return;
-        }
-        if (v.action === 'defer') {
-            this._scheduleAnonPresence(entry, v.atMs);
-            return;
-        }
-        const next = now + G.loopMs(entry.ch.type, entry.online, Math.random());
-        this._scheduleAnonPresence(entry, entry.stopAtMs && entry.stopAtMs < next ? entry.stopAtMs : next);
-        if (v.action !== 'send') return;
-        const nowSec = Math.floor(now / 1000);
-        const t = entry.ch.type === 'named' ? G.namedTemplate(entry.ch.id, nowSec) : G.template(entry.ch.id, nowSec);
-        if (!t || !entry.sk || !entry.lane) return;
-        try {
-            const signed = window.NostrTools.finalizeEvent(t, entry.sk);
-            entry.lastAt = Date.now();
-            await entry.lane.publish(signed);
-        } catch (_) { }
-    },
-
-    _syncAnonPresence() {
-        if (!this._anonPresenceLive || !this._anonPresenceLive.size) return;
-        const now = Date.now();
-        for (const entry of [...this._anonPresenceLive]) {
-            const v = this._anonPresenceVerdict(entry, now);
-            if (v.action === 'stop') this._stopAnonPresence(entry);
-            else if (entry.stopAtMs && entry.nextAt > entry.stopAtMs) this._scheduleAnonPresence(entry, entry.stopAtMs);
-        }
-    },
-
-    _stopAnonPresence(entry) {
-        if (entry.timer) clearTimeout(entry.timer);
-        entry.timer = null;
-        entry.nextAt = 0;
-        if (this._anonPresenceLive) this._anonPresenceLive.delete(entry);
-        if (this._anonPresence && this._anonPresence.get(entry.key) === entry) this._anonPresence.delete(entry.key);
-        if (entry.sk) entry.sk.fill(0);
-        entry.sk = null;
-        const lane = entry.lane;
-        entry.lane = null;
-        if (lane) {
-            try { lane.release(); } catch (_) { }
-        }
-    },
-
-    _stopAllAnonPresence() {
-        for (const entry of [...(this._anonPresenceLive || [])]) this._stopAnonPresence(entry);
     },
 
     installPresenceActivity() {

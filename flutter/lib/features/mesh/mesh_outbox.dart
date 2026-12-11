@@ -18,6 +18,7 @@ class MeshOutboxEntry {
     this.signedEvent,
     this.owner,
     this.attempts = 0,
+    this.holdUntilMs = 0,
   });
 
   /// channel replays as a public channel message; pm as a gift-wrapped DM.
@@ -51,6 +52,8 @@ class MeshOutboxEntry {
   /// Publish attempts spent, bounded so a dead relay set can't retry forever.
   int attempts;
 
+  final int holdUntilMs;
+
   String? get _who {
     final signed = signedEvent?['pubkey'];
     final who = owner ?? (signed is String ? signed : null);
@@ -73,6 +76,7 @@ class MeshOutboxEntry {
         signedEvent: signedEvent,
         owner: pubkey,
         attempts: attempts,
+        holdUntilMs: holdUntilMs,
       );
 
   Map<String, dynamic> toJson() => {
@@ -87,6 +91,7 @@ class MeshOutboxEntry {
         if (signedEvent != null) 'signedEvent': signedEvent,
         if (owner != null) 'owner': owner,
         if (attempts > 0) 'attempts': attempts,
+        if (holdUntilMs > 0) 'holdUntil': holdUntilMs,
       };
 
   /// Null for a row missing required fields, so a corrupt blob costs one message rather than throwing.
@@ -125,6 +130,8 @@ class MeshOutboxEntry {
           : null,
       owner: str('owner'),
       attempts: raw['attempts'] is num ? (raw['attempts'] as num).toInt() : 0,
+      holdUntilMs:
+          raw['holdUntil'] is num ? (raw['holdUntil'] as num).toInt() : 0,
     );
   }
 }
@@ -200,6 +207,7 @@ class MeshOutbox {
         signedEvent: event,
         owner: e.owner,
         attempts: e.attempts,
+        holdUntilMs: e.holdUntilMs,
       );
       return true;
     }
@@ -208,7 +216,7 @@ class MeshOutbox {
 
   List<MeshOutboxEntry> due(int nowMs) {
     prune(nowMs);
-    return List.unmodifiable(_entries);
+    return List.unmodifiable(_entries.where((e) => e.holdUntilMs <= nowMs));
   }
 
   /// Records a spent attempt, dropping the entry at [maxAttempts]; true when dropped.

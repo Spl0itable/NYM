@@ -1,5 +1,6 @@
 const _RX_EMOJI_SHORTCODE = /^[a-zA-Z0-9_]+$/;
 const _RX_EMOJI_URL = /^https?:\/\//i;
+const _emojiUrlOk = (url) => _RX_EMOJI_URL.test(url) && !(typeof window !== 'undefined' && window.NymMediaNotes && window.NymMediaNotes.isAvifUrl(url));
 const _RX_REACTION_SHORTCODE = /^:[a-zA-Z0-9_]{1,64}:$/;
 const _RX_REACTION_EMOJI = new RegExp('^(?:(?:[\\u{1F1E0}-\\u{1F1FF}]{2})|(?:[#*0-9]\\u{FE0F}?\\u{20E3})|(?:(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic})(?:\\u{FE0F}|\\u{FE0E})?(?:[\\u{1F3FB}-\\u{1F3FF}])?(?:\\u{200D}(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic})(?:\\u{FE0F}|\\u{FE0E})?(?:[\\u{1F3FB}-\\u{1F3FF}])?)*)(?:[\\u{E0020}-\\u{E007E}]+\\u{E007F})?)$', 'u');
 const _REACTION_MAX_LENGTH = 64;
@@ -284,7 +285,7 @@ Object.assign(NYM.prototype, {
 
     registerCustomEmoji(shortcode, url) {
         if (!shortcode || !url || !this.customEmojis) return;
-        if (!_RX_EMOJI_SHORTCODE.test(shortcode) || !_RX_EMOJI_URL.test(url)) return;
+        if (!_RX_EMOJI_SHORTCODE.test(shortcode) || !_emojiUrlOk(url)) return;
         if (this.emojiMap && this.emojiMap[shortcode.toLowerCase()]) return;
         if (this.customEmojis.get(shortcode) === url) return;
         this.customEmojis.set(shortcode, url);
@@ -635,7 +636,7 @@ Object.assign(NYM.prototype, {
         const seen = new Set();
         for (const t of event.tags) {
             if (t[0] === 'emoji' && t[1] && t[2] &&
-                _RX_EMOJI_SHORTCODE.test(t[1]) && _RX_EMOJI_URL.test(t[2]) && !seen.has(t[1])) {
+                _RX_EMOJI_SHORTCODE.test(t[1]) && _emojiUrlOk(t[2]) && !seen.has(t[1])) {
                 seen.add(t[1]);
                 emojis.push({ shortcode: t[1], url: t[2] });
                 if (emojis.length >= 120) break;
@@ -745,7 +746,7 @@ Object.assign(NYM.prototype, {
         const map = new Map();
         const add = (code, url) => {
             if (!code || !url || typeof code !== 'string' || typeof url !== 'string') return;
-            if (!_RX_EMOJI_SHORTCODE.test(code) || !_RX_EMOJI_URL.test(url)) return;
+            if (!_RX_EMOJI_SHORTCODE.test(code) || !_emojiUrlOk(url)) return;
             if (this.emojiMap && this.emojiMap[code.toLowerCase()]) return;
             map.set(code, url);
         };

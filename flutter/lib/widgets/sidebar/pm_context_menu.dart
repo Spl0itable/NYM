@@ -17,7 +17,9 @@ import '../../state/settings_provider.dart';
 import 'sidebar_folders_ui.dart';
 import '../common/app_dialog.dart';
 import '../common/nym_action_sheet.dart';
-import '../context_menu/group_context_menu_panel.dart' show showGroupMenuSheet;
+import '../../features/groups/group_logic.dart';
+import '../context_menu/group_context_menu_panel.dart'
+    show GroupContextMenuPanel, showGroupMenuSheet;
 import '../../features/chat_nav/chat_nav_ui.dart';
 import '../../features/chat_lock/chat_lock_ui.dart';
 import '../nym_icons.dart';
@@ -399,6 +401,13 @@ List<SidebarQuickMenuItem> groupRowMenuItems(
       danger: true,
       onSelected: () async {
         if (!menu.mounted) return;
+        final st = ref.read(appStateProvider);
+        final group = ref.read(appStateProvider.notifier).groupById(groupId);
+        if (group != null &&
+            GroupLogic.mustHandOverToLeave(group, st.selfPubkey)) {
+          await GroupContextMenuPanel.showLeavePicker(menu, groupId);
+          return;
+        }
         final ok = await showAppConfirm(
           menu,
           tr('Leave and delete this group conversation?'),

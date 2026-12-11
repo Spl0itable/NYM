@@ -43,6 +43,7 @@ class MsgActionFacts {
     this.bot = false,
     this.anonLane = false,
     this.noReport = false,
+    this.bluetooth = false,
   });
 
   factory MsgActionFacts.fromJson(Map<String, dynamic> j) {
@@ -64,6 +65,7 @@ class MsgActionFacts {
       bot: b('bot'),
       anonLane: b('anonLane'),
       noReport: b('noReport'),
+      bluetooth: b('bluetooth'),
     );
   }
 
@@ -83,6 +85,7 @@ class MsgActionFacts {
   final bool bot;
   final bool anonLane;
   final bool noReport;
+  final bool bluetooth;
 }
 
 List<MsgAction> buildMessageActions(MsgActionFacts f) {
@@ -96,8 +99,10 @@ List<MsgAction> buildMessageActions(MsgActionFacts f) {
     if (tools) f.saved ? MsgAction.unsave : MsgAction.save,
     if (tools && f.keepOffered) f.kept ? MsgAction.unkeep : MsgAction.keep,
     if (!f.isSelf && f.hasId && f.hasAuthor && !f.anonLane) MsgAction.zap,
-    if (f.isSelf && f.hasId && f.hasContent && !f.anonLane) MsgAction.edit,
-    if (f.hasId && !f.anonLane && (f.isSelf || f.modDelete)) MsgAction.delete,
+    if (f.isSelf && f.hasId && f.hasContent && !f.anonLane && !f.bluetooth)
+      MsgAction.edit,
+    if (f.hasId && !f.anonLane && !f.bluetooth && (f.isSelf || f.modDelete))
+      MsgAction.delete,
     if (f.edited && f.hasId) MsgAction.editHistory,
     if (f.hexId) MsgAction.eventDetails,
     if (!f.isSelf && f.hasAuthor && !f.noReport) MsgAction.report,

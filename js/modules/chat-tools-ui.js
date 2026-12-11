@@ -771,7 +771,7 @@
             return true;
         },
 
-        async sendPMOverMesh(content, pubkey, peerID) {
+        async sendPMOverMesh(content, pubkey, peerID, opts) {
             const mesh = this._mesh;
             if (!mesh || !mesh.running) {
                 this._ctNotice(this._ct("The Bluetooth mesh isn't running."));
@@ -813,6 +813,9 @@
             if (typeof this.persistPMMessages === 'function') this.persistPMMessages(conversationKey);
             if (typeof this.displayMessage === 'function') this.displayMessage(msg);
             if (typeof this._meshMaybeSendRoute === 'function') this._meshMaybeSendRoute(peerID).catch(() => { });
+            if (opts && opts.failover && typeof this._meshArmFailover === 'function') {
+                this._meshArmFailover({ mid, pubkey, peerID, content, threadRoot: opts.threadRoot });
+            }
             return true;
         },
 

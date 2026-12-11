@@ -7,6 +7,8 @@ import '../../core/utils/nym_utils.dart';
 import '../../features/chat_nav/chat_nav.dart' show pinKey, pinList, pinSort;
 import '../../features/chat_nav/chat_nav_providers.dart';
 import '../../features/groups/group_logic.dart';
+import '../../features/mesh/mesh_bridge.dart'
+    show MeshReach, isBluetoothMeshChannel;
 import '../../features/mesh/mesh_controller.dart';
 import '../../features/presence/nyms_online.dart';
 import '../../features/sidebar_folders/folders.dart';
@@ -160,7 +162,8 @@ typedef SidebarChannelSig = ({
   ChannelEntry entry,
   bool active,
   bool pinned,
-  int unread
+  int unread,
+  bool mesh
 });
 
 class SidebarPmEntry {
@@ -178,6 +181,7 @@ class SidebarPmEntry {
   bool active = false;
   int unread = 0;
   bool mesh = false;
+  bool meshRelayed = false;
 
   String get key => group != null
       ? 'group-${group!.id}'
@@ -193,6 +197,8 @@ final sidebarChannelRowsProvider =
   final app = ref.read(appStateProvider);
   final view = ref.watch(currentViewProvider);
   final meshOpen = ref.watch(meshScreenOpenProvider);
+  final meshRecent =
+      ref.watch(meshControllerProvider.select((s) => s.meshRecentChannels));
   final sortByProximity =
       ref.watch(settingsProvider.select((s) => s.sortByProximity));
   final hideNonPinned =
@@ -246,6 +252,7 @@ final sidebarChannelRowsProvider =
         active: !meshOpen && view.kind == ViewKind.channel && view.id == key,
         pinned: pinned,
         unread: unread,
+        mesh: isBluetoothMeshChannel(key) || meshRecent.contains(key),
       ),
     ));
   }
@@ -262,8 +269,8 @@ final sidebarPmRowsProvider = Provider<SidebarRows<SidebarPmEntry>>((ref) {
   final pms = ref.read(pmListProvider);
   final groups = ref.read(groupsProvider);
   final users = ref.read(usersProvider);
-  final meshPmPubkeys =
-      ref.watch(meshControllerProvider.select((s) => s.meshPmPubkeys));
+  final meshReach =
+      ref.watch(meshControllerProvider.select((s) => s.meshReach));
   ref.watch(chatLockRevisionProvider);
   final chatLock = ref.read(chatLockProvider);
   ref.watch(chatNavRevisionProvider);
@@ -302,8 +309,11 @@ final sidebarPmRowsProvider = Provider<SidebarRows<SidebarPmEntry>>((ref) {
       e
         ..active = !meshOpen && view.kind == ViewKind.pm && view.id == pm.pubkey
         ..unread = unread[pm.pubkey] ?? 0
-        ..mesh = meshPmPubkeys.contains(pm.pubkey.toLowerCase());
-      rows.add(SidebarRow(e, (pm.pubkey, pm.nym, e.active, e.unread, e.mesh)));
+        ..mesh = meshReach.containsKey(pm.pubkey.toLowerCase())
+        ..meshRelayed =
+            meshReach[pm.pubkey.toLowerCase()] == MeshReach.relayed;
+      rows.add(SidebarRow(e,
+          (pm.pubkey, pm.nym, e.active, e.unread, e.mesh, e.meshRelayed)));
     }
   }
   return SidebarRows(rows);
@@ -552,10 +562,12 @@ final sidebarFolderSplitProvider = Provider<SidebarFolderSplit>((ref) {
   final app = ref.read(appStateProvider);
   final view = ref.watch(currentViewProvider);
   final meshOpen = ref.watch(meshScreenOpenProvider);
+  final meshRecent =
+      ref.watch(meshControllerProvider.select((s) => s.meshRecentChannels));
   final pmOnly =
       ref.watch(settingsProvider.select((s) => s.groupChatPMOnlyMode));
-  final meshPmPubkeys =
-      ref.watch(meshControllerProvider.select((s) => s.meshPmPubkeys));
+  final meshReach =
+      ref.watch(meshControllerProvider.select((s) => s.meshReach));
   ref.watch(chatLockRevisionProvider);
   final chatLock = ref.read(chatLockProvider);
   ref.watch(chatNavRevisionProvider);
@@ -591,6 +603,7 @@ final sidebarFolderSplitProvider = Provider<SidebarFolderSplit>((ref) {
       active: !meshOpen && view.kind == ViewKind.channel && view.id == ch.key,
       pinned: app.pinnedChannels.contains(ch.key),
       unread: n,
+      mesh: isBluetoothMeshChannel(ch.key) || meshRecent.contains(ch.key),
     ));
   }
   for (final pm in ref.read(pmListProvider)) {
@@ -602,10 +615,12 @@ final sidebarFolderSplitProvider = Provider<SidebarFolderSplit>((ref) {
     e
       ..active = !meshOpen && view.kind == ViewKind.pm && view.id == pm.pubkey
       ..unread = unread[pm.pubkey] ?? 0
-      ..mesh = meshPmPubkeys.contains(pm.pubkey.toLowerCase());
+      ..mesh = meshReach.containsKey(pm.pubkey.toLowerCase())
+      ..meshRelayed = meshReach[pm.pubkey.toLowerCase()] == MeshReach.relayed;
     unreadOf[r] = e.unread;
     activity[r] = _folderActivity(pm.lastMessageTime);
-    rowOf[r] = SidebarRow<Object>(e, (pm.pubkey, pm.nym, e.active, e.unread, e.mesh));
+    rowOf[r] = SidebarRow<Object>(e,
+        (pm.pubkey, pm.nym, e.active, e.unread, e.mesh, e.meshRelayed));
   }
   for (final g in ref.read(groupsProvider)) {
     final r = pinKey('group', g.id);

@@ -36,6 +36,8 @@
     const RX_ONCE_ID = /^[0-9a-f]{16}$/;
     const RX_KEY = /^[0-9a-f]{64}$/;
     const RX_NONCE = /^[0-9a-f]{24}$/;
+    const RX_BC_KEY = /^[A-Za-z0-9_-]{43}$/;
+    const BC_MAX_BYTES = 2 * 1024 * 1024;
     const RX_IN_TEXT = /(https?:\/\/[^\s#<>"]+)#(nym:[A-Za-z0-9=;:.\/_+-]+)/g;
     const RX_LOCAL_IN_TEXT = /nymlocal:([A-Za-z0-9]{1,40})#(nym:[A-Za-z0-9=;:.\/_+-]+)/g;
     const KIND_PREFIX = { voice: 'audio/', round: 'video/', photo: 'image/', video: 'video/' };
@@ -117,7 +119,46 @@
         return (levels || []).map(v => Math.round(Math.max(0, Math.min(63, v)) * 100 / 63));
     }
 
+    const RX_AVIF_PATH = /\.avifs?$/i;
+    const AVIF_BRANDS = ['avif', 'avis'];
+
+    function isAvifType(type) {
+        const t = String(type || '').split(';')[0].trim().toLowerCase();
+        return t === 'image/avif' || t === 'image/avif-sequence';
+    }
+
+    function isAvifUrl(url) {
+        const s = String(url || '').trim();
+        if (!s) return false;
+        if (/^data:/i.test(s)) return isAvifType(s.slice(5).split(/[;,]/)[0]);
+        const path = s.split(/[?#]/)[0];
+        if (RX_AVIF_PATH.test(path)) return true;
+        const q = s.indexOf('?');
+        if (q < 0) return false;
+        let inner = '';
+        try { inner = new URLSearchParams(s.slice(q + 1).split('#')[0]).get('url') || ''; } catch (_) { inner = ''; }
+        return !!inner && inner !== s && RX_AVIF_PATH.test(inner.split(/[?#]/)[0]);
+    }
+
+    function isAvifBytes(head) {
+        const b = head || [];
+        if (b.length < 12) return false;
+        const at = (i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+        if (at(4) !== 'ftyp') return false;
+        if (AVIF_BRANDS.indexOf(at(8)) >= 0) return true;
+        const size = ((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3];
+        const end = Math.min(b.length, size >= 16 ? size : b.length);
+        for (let i = 16; i + 4 <= end; i += 4) if (AVIF_BRANDS.indexOf(at(i)) >= 0) return true;
+        return false;
+    }
+
+    function isAvifImage(o) {
+        const x = o || {};
+        return isAvifUrl(x.url) || isAvifType(x.type) || isAvifBytes(x.head);
+    }
+
     function mimeFitsKind(kind, mime) {
+        if (kind === 'photo' && isAvifType(mime)) return false;
         if (mime.indexOf(KIND_PREFIX[kind]) === 0) return true;
         return kind === 'voice' && VOICE_VIDEO_CONTAINERS.indexOf(mime) >= 0;
     }
@@ -135,6 +176,13 @@
             if (hasKey && (!RX_KEY.test(d.key || '') || !RX_NONCE.test(d.nonce || ''))) return '';
             parts.push('o=1', 'i=' + d.onceId);
             if (hasKey) parts.push('x=' + d.key, 'n=' + d.nonce);
+        }
+        if (d.bc) {
+            if (d.once || (d.kind !== 'photo' && d.kind !== 'voice')) return '';
+            const b = d.bc;
+            if (!RX_BC_KEY.test(b.key || '') || !RX_KEY.test(b.cipherHash || '') || !RX_KEY.test(b.plainHash || '')) return '';
+            if (!(d.size > 0 && d.size <= BC_MAX_BYTES)) return '';
+            parts.push('b=' + b.key, 'h=' + b.cipherHash, 'p=' + b.plainHash);
         }
         return 'nym:' + parts.join(';');
     }
@@ -159,7 +207,7 @@
         if (KINDS.indexOf(kind) < 0) return null;
         const mime = map.m || '';
         if (!RX_MIME.test(mime) || !mimeFitsKind(kind, mime)) return null;
-        const out = { kind, mime, duration: null, size: null, waveform: [], once: false, onceId: '', key: '', nonce: '' };
+        const out = { kind, mime, duration: null, size: null, waveform: [], once: false, onceId: '', key: '', nonce: '', bc: null };
         if (map.d != null) {
             if (!RX_DURATION.test(map.d)) return null;
             const dur = parseFloat(map.d);
@@ -183,6 +231,12 @@
             out.key = hasKey ? map.x : '';
             out.nonce = hasKey ? map.n : '';
         }
+        if (map.b != null || map.h != null || map.p != null) {
+            if (out.once || (kind !== 'photo' && kind !== 'voice')) return null;
+            if (!RX_BC_KEY.test(map.b || '') || !RX_KEY.test(map.h || '') || !RX_KEY.test(map.p || '')) return null;
+            if (!(out.size > 0 && out.size <= BC_MAX_BYTES)) return null;
+            out.bc = { key: map.b, cipherHash: map.h, plainHash: map.p };
+        }
         return out;
     }
 
@@ -196,7 +250,8 @@
         const d = parseDescriptor(full.slice(hash + 1));
         if (!d) return null;
         if (remote && d.once && !d.key) return null;
-        if (remote && (d.kind === 'photo' || d.kind === 'video') && !d.once) return null;
+        if (remote && (d.kind === 'photo' || d.kind === 'video') && !d.once && !d.bc) return null;
+        if (!remote && d.bc) return null;
         d.local = !remote;
         d.url = base;
         d.fullUrl = full;
@@ -228,7 +283,7 @@
         const tags = [];
         const seen = new Set();
         for (const d of findMediaNotes(content)) {
-            if (d.once || seen.has(d.fullUrl) || d.url.indexOf('nymlocal:') === 0) continue;
+            if (d.once || d.bc || seen.has(d.fullUrl) || d.url.indexOf('nymlocal:') === 0) continue;
             seen.add(d.fullUrl);
             const tag = ['imeta', 'url ' + d.fullUrl, 'm ' + d.mime];
             if (d.size != null) tag.push('size ' + d.size);
@@ -736,7 +791,7 @@
         encodeDescriptor, attachDescriptor, parseDescriptor, parseMediaUrl, findMediaNotes,
         imetaTagsForContent, stripMediaNotes, previewText, plainLabel, onceLabel, onceContent,
         formatClock, formatBytes, nextSpeed, parseSpeed, speedLabel, scaledDimensions,
-        extForMime, baseMime, mimeCodecs, isPortableVoiceMime, voiceDescriptorMime, noteUploadTypes, blossomFailureText, blossomRejectsType, profileImageType, PROFILE_IMAGE_LIMITS, encodeWav, PORTABLE_VOICE_RATE,
+        extForMime, baseMime, mimeCodecs, isPortableVoiceMime, voiceDescriptorMime, noteUploadTypes, blossomFailureText, blossomRejectsType, profileImageType, PROFILE_IMAGE_LIMITS, isAvifUrl, isAvifType, isAvifBytes, isAvifImage, encodeWav, PORTABLE_VOICE_RATE,
         VOICE_CONVERT, checkPortableVoice, MODEL_DOWNLOAD, modelDownloadStage, voiceProbeSignal, voiceProbeMatches, meshFileName, parseMeshFileName, meshOnceReceiptId, parseMeshOnceReceiptId,
         featureState, meshSizeCheck, preferredMime,
         hexToBytes, bytesToHex, randomHex, newOnceSecret, encryptOnce, decryptOnce,

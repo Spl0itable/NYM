@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show Size;
 
-import '../../core/utils/nym_utils.dart' show receivedNymBase;
 import '../messages/bitchat_verify.dart' show kBitchatVerifyLabel, labelBitchatVerifyLinks;
 import 'topojson.dart';
 
@@ -859,18 +858,27 @@ class GeoPeekSummary {
     required this.online,
     required this.total,
     this.capped = false,
+    this.partial = false,
   });
   final List<GeoPeekMessage> messages;
   final int online;
   final int total;
   final bool capped;
+  final bool partial;
 
   Map<String, Object?> toJson() => {
         'messages': [for (final m in messages) m.toJson()],
         'online': online,
         'total': total,
         'capped': capped,
+        if (partial) 'partial': true,
       };
+}
+
+String geoPeekOutcome(GeoPeekSummary? summary) {
+  if (summary == null) return 'failed';
+  if (summary.messages.isNotEmpty) return 'list';
+  return summary.partial ? 'failed' : 'empty';
 }
 
 bool geoPeekCapped(List<Map<String, dynamic>> events) {
@@ -881,9 +889,12 @@ bool geoPeekCapped(List<Map<String, dynamic>> events) {
   return n >= kGeoPeekFetchCap;
 }
 
-String geoPeekCountLabel(GeoPeekSummary? summary) {
+String geoPeekCountLabel(GeoPeekSummary? summary, {int known = 0}) {
   if (summary == null) return '';
-  return '${summary.total}${summary.capped ? '+' : ''}';
+  if (summary.partial && summary.total == 0) return '';
+  final shown =
+      summary.partial && known > summary.total ? known : summary.total;
+  return '$shown${summary.capped || summary.partial ? '+' : ''}';
 }
 
 String? _tagValue(Object? tags, String name) {
@@ -912,6 +923,7 @@ GeoPeekSummary summarizeGeoPeek(
   List<String> localOnline = const [],
   int limit = 5,
   bool capped = false,
+  bool partial = false,
   String verifyLabel = kBitchatVerifyLabel,
 }) {
   final gh = geohash.toLowerCase();
@@ -953,7 +965,7 @@ GeoPeekSummary summarizeGeoPeek(
         GeoPeekMessage(
           id: e['id'] as String,
           pubkey: e['pubkey'] as String,
-          nym: receivedNymBase(_tagValue(e['tags'], 'n'), e['pubkey'] as String),
+          nym: _tagValue(e['tags'], 'n') ?? '',
           content: _clip(labelBitchatVerifyLinks(e['content'] as String, verifyLabel)),
           createdAt: e['created_at'] as int,
         ),
@@ -961,6 +973,7 @@ GeoPeekSummary summarizeGeoPeek(
     online: online.length,
     total: valid.length,
     capped: capped,
+    partial: partial,
   );
 }
 

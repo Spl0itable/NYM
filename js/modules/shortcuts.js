@@ -167,7 +167,7 @@
         const el = lastOwnMessage();
         if (!el || typeof n._msgActionContext !== 'function' || typeof n.startEditMessage !== 'function') return false;
         const x = n._msgActionContext(el);
-        if (!x.messageId || !x.content || !x.self || (x.facts && x.facts.anonLane)) return false;
+        if (!x.messageId || !x.content || !x.self || (x.facts && (x.facts.anonLane || x.facts.bluetooth))) return false;
         n.startEditMessage({ messageId: x.messageId, content: x.content, pubkey: x.pubkey });
         return !!n.pendingEdit;
     }
@@ -183,6 +183,7 @@
             popups.forEach((p) => p.remove());
             document.querySelectorAll('.has-long-press-highlight').forEach((el) => el.classList.remove('has-long-press-highlight'));
             document.querySelectorAll('.message.long-press-highlight').forEach((el) => el.classList.remove('long-press-highlight'));
+            if (n && typeof n._rowRelease === 'function') n._rowRelease('menu');
             return true;
         }
         const menu = document.getElementById('contextMenu');
@@ -193,6 +194,7 @@
         const picker = document.querySelector('.enhanced-emoji-modal.active, .reaction-picker.active');
         if (picker) {
             picker.classList.remove('active');
+            if (n && typeof n._rowRelease === 'function') n._rowRelease('picker');
             return true;
         }
         if (n && n.activeThread && typeof n.closeThreadView === 'function') {

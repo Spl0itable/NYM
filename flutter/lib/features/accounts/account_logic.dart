@@ -232,6 +232,8 @@ class AccountLogic {
     'nym_settings_sections_split',
     'nym_global_emoji_blocks',
     'nym_global_emoji_block_urls',
+    'nym_global_pm_blocks',
+    'nym_global_channel_blocks',
     'nym_screen_security',
     'nym_incognito_keyboard',
     'nym_background_connectivity',
@@ -249,6 +251,7 @@ class AccountLogic {
   static const Set<String> nativeDeviceKeys = {
     'nym_installed',
     'nym_mesh_enabled',
+    'nym_mesh_prefer',
     'nym_ghost_mode',
     'nym_heartbeat_token',
     'nym_geo_relays',

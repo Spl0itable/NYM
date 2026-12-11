@@ -38,6 +38,7 @@ class Settings {
     this.lowDataMode = false,
     this.backgroundConnectivity = false,
     this.meshEnabled = true,
+    this.meshPrefer = true,
     this.textSize = 15,
     this.transparencyEnabled = false,
     this.groupChatPMOnlyMode = false,
@@ -93,6 +94,7 @@ class Settings {
 
   /// Bluetooth mesh transport alongside the Nostr relays.
   final bool meshEnabled;
+  final bool meshPrefer;
   final int textSize;
   final bool transparencyEnabled;
   final bool groupChatPMOnlyMode;
@@ -171,6 +173,7 @@ class Settings {
     bool? lowDataMode,
     bool? backgroundConnectivity,
     bool? meshEnabled,
+    bool? meshPrefer,
     int? textSize,
     bool? transparencyEnabled,
     bool? groupChatPMOnlyMode,
@@ -223,6 +226,7 @@ class Settings {
       backgroundConnectivity:
           backgroundConnectivity ?? this.backgroundConnectivity,
       meshEnabled: meshEnabled ?? this.meshEnabled,
+      meshPrefer: meshPrefer ?? this.meshPrefer,
       textSize: textSize ?? this.textSize,
       transparencyEnabled: transparencyEnabled ?? this.transparencyEnabled,
       groupChatPMOnlyMode: groupChatPMOnlyMode ?? this.groupChatPMOnlyMode,
@@ -325,6 +329,7 @@ class Settings {
           defaultValue: BackgroundConnectivityService.isSupported),
       // On by default; the radio only starts once Bluetooth permission is granted.
       meshEnabled: kv.getBool(StorageKeys.meshEnabled, defaultValue: true),
+      meshPrefer: kv.getBool(StorageKeys.meshPrefer, defaultValue: true),
       textSize: kv.getInt(StorageKeys.textSize, defaultValue: 15),
       transparencyEnabled:
           kv.getBool(StorageKeys.transparencyEnabled, defaultValue: false),

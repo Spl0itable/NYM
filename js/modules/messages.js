@@ -197,16 +197,21 @@ Object.assign(NYM.prototype, {
         return !!m && m.id === id;
     },
 
-    _hasLocalThreadRoot(arr, id, byNymId) {
+    _localThreadRoot(arr, id, byNymId) {
         const idx = this._msgIndexOf(arr);
-        if (!idx || !id) return false;
+        if (!idx || !id) return null;
         const keyOf = (m) => (byNymId ? (m.nymMessageId || m.id) : m.id);
         if (idx.clash) {
-            for (const m of arr) if (m && !m.threadRoot && keyOf(m) === id) return true;
-            return false;
+            for (const m of arr) if (m && !m.threadRoot && keyOf(m) === id) return m;
+            return null;
         }
         const m = idx.map.get(id);
-        return !!m && !m.threadRoot && keyOf(m) === id;
+        return m && !m.threadRoot && keyOf(m) === id ? m : null;
+    },
+
+    _hasLocalThreadRoot(arr, id, byNymId) {
+        const root = this._localThreadRoot(arr, id, byNymId);
+        return !!root && (typeof this._threadRootShown !== 'function' || this._threadRootShown(root));
     },
 
     hasBlockedKeyword(text, nickname, pubkey) {
@@ -240,7 +245,8 @@ Object.assign(NYM.prototype, {
             deleted: (m) => n._cfDeleted(m),
             quiet: (m) => typeof n._quietMessage === 'function' && n._quietMessage(m),
             spam: (m) => (m.isPM || gates()) && typeof n.isSpamMessage === 'function' && n.isSpamMessage(m.content),
-            gated: (m) => m._spamGated === true
+            gated: (m) => m._spamGated === true || n._fmHeld(m),
+            held: (pk) => n._fmHeldPk(pk)
         };
         return this._cfCtxObj;
     },
@@ -816,9 +822,23 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _notSentHtml() {
+        return `<span class="not-sent" role="status">${this.escapeHtml(this.uiText(window.NymComposer ? window.NymComposer.STRINGS.notSent : 'Not sent'))}</span>`;
+    },
+
     _markOptimisticFailed(tempId, storageKey, err) {
-        const el = document.querySelector(`[data-message-id="${tempId.replace(/"/g, '\\"')}"]`);
-        if (el) el.classList.add('optimistic-failed');
+        const list = storageKey && this.messages && typeof this.messages.get === 'function' ? this.messages.get(storageKey) : null;
+        const msg = Array.isArray(list) ? list.find((m) => m && m.id === tempId) : null;
+        if (msg && msg.isOwn && !msg.isPM) {
+            msg.deliveryStatus = 'failed';
+            if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(storageKey);
+        }
+        document.querySelectorAll(`.message[data-message-id="${tempId.replace(/"/g, '\\"')}"]`).forEach((el) => {
+            el.classList.add('optimistic-failed');
+            if (!msg || msg.deliveryStatus !== 'failed' || el.querySelector(':scope > .not-sent, :scope > .delivery-status.failed')) return;
+            el.querySelectorAll(':scope > .channel-readers').forEach((r) => r.remove());
+            el.insertAdjacentHTML('beforeend', (typeof this._channelRetryMarkHtml === 'function' && this._channelRetryMarkHtml(msg)) || this._notSentHtml());
+        });
         if (typeof this.displaySystemMessage === 'function') {
             this.displaySystemMessage(this.uiText('Failed to send message: {error}', { error: (err && err.message) || err }));
         }
@@ -1188,6 +1208,244 @@ Object.assign(NYM.prototype, {
         });
     },
 
+    _fm() {
+        if (!this._fmGate && typeof window !== 'undefined' && window.NymFirstMsg) this._fmGate = window.NymFirstMsg.create();
+        return this._fmGate || null;
+    },
+
+    _fmExempt(pk) {
+        if (!pk || pk === this.pubkey) return true;
+        if (typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(pk)) return true;
+        if (this.verifiedDeveloper && pk === this.verifiedDeveloper.pubkey) return true;
+        if (typeof this.isFriend === 'function' && this.isFriend(pk)) return true;
+        if (typeof this.attestedTier === 'function' && this.attestedTier(pk)) return true;
+        if (this.pmConversations && typeof this.pmConversations.has === 'function' && this.pmConversations.has(pk)) return true;
+        if (this._anonOwnKeys && this._anonOwnKeys.has(pk)) return true;
+        return typeof this._unreadOwnKeys === 'function' && this._unreadOwnKeys().has(pk);
+    },
+
+    _fmHeldPk(pk) {
+        if (this.firstMsgFilter !== true || typeof pk !== 'string' || !pk) return false;
+        const g = this._fm();
+        if (!g || g.isKnown(pk)) return false;
+        return !this._fmExempt(pk);
+    },
+
+    _fmHeld(m) {
+        if (this.firstMsgFilter !== true || !m || m.isOwn || m.isPM || m.isGroup || m.isMesh || m.isNotice || m.nymClient) return false;
+        if (!m.geohash && !m.channel) return false;
+        return this._fmHeldPk(m.pubkey);
+    },
+
+    _fmNymchatEvent(event, verify) {
+        const M = typeof window !== 'undefined' ? window.NymFirstMsg : null;
+        if (!M || !event || typeof event.pubkey !== 'string') return false;
+        let verified = !!(typeof this.attestedTier === 'function' && this.attestedTier(event.pubkey));
+        if (!verified && verify && typeof this.verifyAttestBadge === 'function' && Array.isArray(event.tags)) {
+            const name = this.ATTEST_BADGE_TAG || 'nymattest';
+            const t = event.tags.find((x) => Array.isArray(x) && x[0] === name);
+            verified = !!(t && typeof t[1] === 'string' && this.verifyAttestBadge(t[1], event.pubkey));
+        }
+        return M.nymchatSender(event.tags, verified, typeof this.validatedPowBits === 'function' ? this.validatedPowBits(event) : 0);
+    },
+
+    _fmNote(pk, id, at, room, nymchat) {
+        const g = this._fm();
+        if (!g) return;
+        const nym = nymchat === true || !!(typeof this.attestedTier === 'function' && this.attestedTier(pk));
+        const r = g.admit(pk, id, at, nym);
+        if (r === 'first' || r === 'promoted' || r === 'nymchat') this._fmSave();
+        if (r === 'first') this._fmNoteRoom(pk, room);
+        if (r !== 'promoted' && !(r === 'nymchat' && this._fmRooms && this._fmRooms.has(pk))) return;
+        this._cfVersion = (this._cfVersion || 0) + 1;
+        this._fmQueueReveal(pk);
+    },
+
+    _fmNoteRoom(pk, room) {
+        if (!pk || !room) return;
+        if (!this._fmRooms) this._fmRooms = new Map();
+        let set = this._fmRooms.get(pk);
+        if (!set) {
+            set = new Set();
+            this._fmRooms.set(pk, set);
+            const g = this._fm();
+            const max = g ? g.limits.pendingMax : 2000;
+            if (this._fmRooms.size > max) {
+                for (const k of Array.from(this._fmRooms.keys())) {
+                    if (this._fmRooms.size <= max) break;
+                    if (k !== pk && !(g && g.isPending(k))) this._fmRooms.delete(k);
+                }
+                while (this._fmRooms.size > max) this._fmRooms.delete(this._fmRooms.keys().next().value);
+            }
+        }
+        set.add(room);
+    },
+
+    _fmHeldAt(key) {
+        if (this.firstMsgFilter !== true || !this.messages) return 0;
+        const list = this.messages.get(key);
+        if (!Array.isArray(list)) return 0;
+        let at = 0;
+        for (const m of list) {
+            if (!m || !this._fmHeld(m)) continue;
+            const t = Math.max(m.created_at || 0, m._originalCreatedAt || 0);
+            if (t > at) at = t;
+        }
+        return at;
+    },
+
+    _fmCovers(key, ms) {
+        if (!(ms > 0)) return false;
+        const at = this._fmHeldAt(key);
+        return at > 0 && at * 1000 >= ms;
+    },
+
+    _fmQueueReveal(pk) {
+        if (!this._fmRevealSet) this._fmRevealSet = new Set();
+        this._fmRevealSet.add(pk);
+        if (!this._fmRevealTimer) this._fmRevealTimer = setTimeout(() => this._fmReveal(), 250);
+    },
+
+    _fmReveal() {
+        this._fmRevealTimer = null;
+        const pks = this._fmRevealSet;
+        this._fmRevealSet = null;
+        if (!pks || !pks.size) return;
+        const keys = this._fmShow(pks);
+        if (!keys.length) return;
+        let here = false;
+        let geo = false;
+        for (const key of keys) {
+            if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(key);
+            if (typeof this._cnRenderMentionBadge === 'function') this._cnRenderMentionBadge(key);
+            if (typeof this._cnUpdateFabs === 'function') this._cnUpdateFabs(key);
+            if (this.geohashMap && this.isValidGeohash && this.isValidGeohash(key.slice(1))) geo = true;
+            if (typeof this._channelIsOnScreen === 'function' && this._channelIsOnScreen(key)) { here = true; continue; }
+            if (this._cvActive && typeof this._cvListForKey === 'function' && this._cvListForKey(key)) here = true;
+            if (typeof this.refreshUnreadCount === 'function') this.refreshUnreadCount(key);
+        }
+        if (here && typeof this._refreshAllThreadIndicators === 'function') this._refreshAllThreadIndicators();
+        if (geo && typeof this._scheduleGeohashMapUpdate === 'function') this._scheduleGeohashMapUpdate();
+        if (typeof this._psSchedule === 'function') this._psSchedule();
+    },
+
+    _fmShow(pks) {
+        const out = [];
+        if (!this.messages) return out;
+        const cur = this.currentGeohash ? `#${this.currentGeohash}` : this.currentChannel;
+        let rooms = null;
+        if (pks) {
+            rooms = new Set();
+            for (const pk of pks) {
+                const set = this._fmRooms && this._fmRooms.get(pk);
+                if (!set) { rooms = null; break; }
+                for (const k of set) rooms.add(k);
+            }
+            for (const pk of pks) if (this._fmRooms) this._fmRooms.delete(pk);
+        }
+        const visit = (msgs, key) => {
+            if (!Array.isArray(msgs) || !msgs.length) return;
+            const hits = [];
+            for (const m of msgs) {
+                if (m && !m.isOwn && (!pks || pks.has(m.pubkey)) && !this.isContentHidden(m)) hits.push(m);
+            }
+            if (!hits.length) return;
+            out.push(key);
+            if (pks && key.startsWith('#') && this.channels && !this.channels.has(key.slice(1))
+                && typeof this.addChannelToList === 'function'
+                && !(typeof this.isChannelBlocked === 'function' && this.isChannelBlocked(key.slice(1), key.slice(1)))) {
+                this.addChannelToList(key.slice(1), key.slice(1));
+            }
+            if (pks && this.channelLastActivity) {
+                let newest = 0;
+                for (const m of hits) newest = Math.max(newest, (m.created_at || 0) * 1000);
+                if (newest > (this.channelLastActivity.get(key) || 0)) {
+                    this.channelLastActivity.set(key, newest);
+                    if (typeof this._scheduleChannelSort === 'function') this._scheduleChannelSort();
+                }
+                if (typeof this.updateUserPresence === 'function') {
+                    for (const m of hits) {
+                        if (m.pubkey && m.pubkey !== this.pubkey) this.updateUserPresence(m.author, m.pubkey, m.channel, m.geohash, m.created_at);
+                    }
+                }
+            }
+            const open = this._cvActive
+                ? !!(typeof this._cvListForKey === 'function' && this._cvListForKey(key))
+                : (!this.inPMMode && key === cur);
+            if (!open) {
+                if (this.channelDOMCache && typeof this.channelDOMCache.delete === 'function') this.channelDOMCache.delete(key);
+                return;
+            }
+            const drawn = (id) => typeof document !== 'undefined' && typeof document.querySelector === 'function'
+                && /^[0-9a-zA-Z_-]+$/.test(String(id || '')) && !!document.querySelector(`.message[data-message-id="${id}"]`);
+            for (const m of hits) {
+                if (drawn(m.id)) continue;
+                m.isHistorical = true;
+                this.displayMessage(m);
+            }
+        };
+        if (rooms) {
+            for (const k of rooms) visit(this.messages.get(k), k);
+        } else {
+            this.messages.forEach(visit);
+        }
+        return out;
+    },
+
+    _fmSave(now) {
+        if (this._cacheDisabled || typeof this._cachePut !== 'function') return;
+        if (this._fmSaveTimer) {
+            if (!now) return;
+            clearTimeout(this._fmSaveTimer);
+        }
+        const run = () => {
+            this._fmSaveTimer = null;
+            const g = this._fm();
+            if (!g) return;
+            g.prune(Math.floor(Date.now() / 1000));
+            this._cachePut('meta', { key: 'firstMsgGate', data: g.toJSON() });
+        };
+        if (now) run();
+        else this._fmSaveTimer = setTimeout(run, 15000);
+    },
+
+    _fmHydrate(keys) {
+        const g = this._fm();
+        if (!g) return;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const seen = [];
+        const rooms = [];
+        for (const key of keys || []) {
+            for (const m of (this.messages && this.messages.get(key)) || []) {
+                if (!m || m.isOwn || !m.pubkey || m.pubkey === this.pubkey || !m.id || m.isPM || m.isGroup) continue;
+                seen.push(m);
+                rooms.push(key);
+            }
+        }
+        const saved = this._fmSaved;
+        this._fmSaved = null;
+        if (this._fmLoaded || (saved && typeof saved === 'object')) {
+            if (!this._fmLoaded) g.load(saved);
+            for (const m of seen) g.admit(m.pubkey, m.id, m.created_at, m.nymClient === true);
+            for (let i = 0; i < seen.length; i++) if (g.isPending(seen[i].pubkey)) this._fmNoteRoom(seen[i].pubkey, rooms[i]);
+        } else {
+            g.seed(seen.map((m) => m.pubkey), nowSec);
+            if (this.trustedPubkeys) g.seed(Array.from(this.trustedPubkeys), nowSec);
+        }
+        this._fmLoaded = true;
+        g.prune(nowSec);
+        this._cfVersion = (this._cfVersion || 0) + 1;
+        this._fmSave(true);
+    },
+
+    _fmRefreshView() {
+        if (typeof this._contentFiltersChanged === 'function') this._contentFiltersChanged({ force: true });
+        if (this.geohashMap && typeof this._scheduleGeohashMapUpdate === 'function') this._scheduleGeohashMapUpdate();
+        if (typeof this._refreshRenderedVisibility === 'function') this._refreshRenderedVisibility();
+        this._fmShow(null);
+        if (typeof this._psSchedule === 'function') this._psSchedule();
+    },
+
     _bitchatActionFor(message) {
         const A = window.NymBitchatActions;
         const content = message && message.content;
@@ -1203,15 +1461,52 @@ Object.assign(NYM.prototype, {
         const parsed = A.parse(content, { sender, isPM: !!message.isPM });
         if (!parsed) return null;
         const me = typeof this._wireNym === 'function' ? this._wireNym(this.pubkey, this.nym) : A.stripSuffix(this.nym);
-        parsed.mentioned = !message.isOwn && A.mentions(parsed.target, { me, suffix: this.pubkey ? this.pubkey.slice(-4) : '', isPM: !!message.isPM });
+        const oneToOne = !!message.isPM && !message.isGroup;
+        parsed.mentioned = !message.isOwn && !oneToOne && A.mentions(parsed.target, { me, suffix: this.pubkey ? this.pubkey.slice(-4) : '', isPM: oneToOne });
+        parsed.targetPubkey = parsed.target ? A.resolve(parsed.target, {
+            bySuffix: (name, sfx) => {
+                const pk = typeof this._mentionPubkey === 'function' ? this._mentionPubkey(name, sfx) : null;
+                return pk ? { pubkey: pk } : null;
+            },
+            participants: /#[0-9a-f]{4}$/i.test(parsed.target) ? [] : this._emoteParticipants(message)
+        }) : null;
         return parsed;
+    },
+
+    _emoteParticipants(message) {
+        const out = [];
+        const seen = new Set();
+        const add = (pk, nym) => {
+            if (typeof pk !== 'string' || !nym || seen.has(pk)) return;
+            seen.add(pk);
+            out.push({ pubkey: pk, nym: String(nym) });
+        };
+        const known = (pk) => { const u = this.users && this.users.get(pk); return u && u.nym; };
+        if (this.pubkey && this.nym) add(this.pubkey, this.nym);
+        if (message.isPM && !message.isGroup && message.conversationPubkey) add(message.conversationPubkey, known(message.conversationPubkey));
+        const list = typeof this._threadListForMessage === 'function' ? this._threadListForMessage(message) : null;
+        if (Array.isArray(list)) {
+            for (let i = list.length - 1, n = 0; i >= 0 && n < 1000; i--, n++) {
+                const m = list[i];
+                if (m && m.pubkey) add(m.pubkey, m.author || known(m.pubkey));
+            }
+        }
+        return out;
+    },
+
+    _emoteActorHtml(message, nameHtml) {
+        const pk = String(message.pubkey || '');
+        if (!/^[0-9a-f]{64}$/i.test(pk)) return nameHtml;
+        return `<span class="nm-mention nm-actor" data-mention-pubkey="${this.escapeHtml(pk.toLowerCase())}">${nameHtml}</span>`;
     },
 
     isMentioned(content) {
         const NP = window.NymNickParse;
         if (!content || !this.nym || !NP) return false;
         const r = NP.selfMention(content, NP.baseOf({ nym: this.nym, pubkey: this.pubkey }), this.pubkey, (name, sfx) => !!this._mentionPubkey(name, sfx));
-        return r.mentioned || r.quoted;
+        if (r.mentioned || r.quoted) return true;
+        const A = window.NymBitchatActions;
+        return !!(A && content.trimStart().charCodeAt(0) === 42 && A.targetsMe(content, { me: NP.baseOf({ nym: this.nym, pubkey: this.pubkey }), suffix: this.pubkey ? this.pubkey.slice(-4) : '' }));
     },
 
     isDuplicateMessage(message) {
@@ -1407,6 +1702,7 @@ Object.assign(NYM.prototype, {
 
             const exists = this._msgListHas(this.messages.get(storageKey), message.id);
             if (exists) this._syncEditCopies(storageKey, message);
+            const arrivedHidden = !message.isOwn && this.isContentHidden(message);
             if (!exists) {
                 const msgTime = (message.created_at || 0) * 1000;
                 const prevActivity = this.channelLastActivity.get(storageKey) || 0;
@@ -1440,7 +1736,7 @@ Object.assign(NYM.prototype, {
 
                 this.persistChannelMessages(storageKey);
 
-                if (this.geohashMap && message.geohash && this.isValidGeohash && this.isValidGeohash(message.geohash)) {
+                if (!arrivedHidden && this.geohashMap && message.geohash && this.isValidGeohash && this.isValidGeohash(message.geohash)) {
                     this._scheduleGeohashMapUpdate();
                 }
             }
@@ -1451,9 +1747,8 @@ Object.assign(NYM.prototype, {
                 return;
             }
 
-            if (!exists && typeof this._psSchedule === 'function') this._psSchedule();
+            if (!exists && !arrivedHidden && typeof this._psSchedule === 'function') this._psSchedule();
 
-            const arrivedHidden = !message.isOwn && this.isContentHidden(message);
             if (this._cvActive) {
                 _cvContainer = this._cvListForKey(storageKey);
                 if (!_cvContainer) {
@@ -1626,12 +1921,12 @@ Object.assign(NYM.prototype, {
             const actionAvatarSrc = this.getAvatarUrl(message.pubkey);
             const safePk = this._safePubkey(message.pubkey);
             // Dim the suffix as everywhere else a nym is shown.
-            const authorWithFlair = `<img src="${this.escapeHtml(actionAvatarSrc)}" class="avatar-message${ringCls}"${ringOff} data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy">${window.NymSuffix.sqHtml(cleanAuthor, this.getPubkeySuffix(message.pubkey))}${authorFlairHtml}`;
+            const authorWithFlair = `<img src="${this.escapeHtml(actionAvatarSrc)}" class="avatar-message${ringCls}"${ringOff} data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy">${this._emoteActorHtml(message, window.NymSuffix.sqHtml(cleanAuthor, this.getPubkeySuffix(message.pubkey)))}${authorFlairHtml}`;
 
             const actionContent = message.content.substring(4);
 
             // Mentions get avatar + flair from the formatter's ctx.mentionInfo pass.
-            const formattedAction = bitchatAction ? this.escapeHtml(bitchatAction.text) : this.formatMessage(actionContent);
+            const formattedAction = bitchatAction ? window.NymBitchatActions.textHtml(bitchatAction, (t) => this.escapeHtml(t)) : this.formatMessage(actionContent);
 
             messageEl.innerHTML = `* ${authorWithFlair} ${formattedAction} *`;
         } else {
@@ -1719,6 +2014,7 @@ Object.assign(NYM.prototype, {
             const _pqState = this._pqBadgeState(message);
             if (_pqState) messageEl.dataset.pqEncrypted = _pqState;
             const mkPqBadge = (layoutClass) => this._pqBadgeSpan(_pqState, layoutClass);
+            const meshGlyph = (layoutClass) => typeof this._meshGlyphSpan === 'function' ? this._meshGlyphSpan(message, layoutClass) : '';
 
             // PMs use nymMessageId (UUID) as the shared reaction key, so accept those too.
             const isValidEventId = (message.isPM && message.nymMessageId)
@@ -1766,7 +2062,12 @@ Object.assign(NYM.prototype, {
             const fullTimestamp = this._rowTimeFormat('full', displayTimestamp).format(displayTimestamp);
 
             let deliveryCheckmark = '';
-            if (message.isOwn && !message.isPM && message.geohash &&
+            const channelRetryMark = !message.isPM && typeof this._channelRetryMarkHtml === 'function' ? this._channelRetryMarkHtml(message) : '';
+            if (channelRetryMark) {
+                deliveryCheckmark = channelRetryMark;
+            } else if (message.isOwn && !message.isPM && message.deliveryStatus === 'failed') {
+                deliveryCheckmark = this._notSentHtml();
+            } else if (message.isOwn && !message.isPM && message.geohash &&
                 message.id && /^[0-9a-f]{64}$/i.test(message.id) &&
                 typeof this._buildChannelReadersHtml === 'function') {
                 const avatarHtml = this._buildChannelReadersHtml(message);
@@ -1884,9 +2185,9 @@ Object.assign(NYM.prototype, {
             const keptIRC = typeof this._keptBadgeHtml === 'function' ? this._keptBadgeHtml(message, true) : '';
 
             messageEl.innerHTML = `
-    ${time ? `<span class="message-time clickable-timestamp ${this.settings.timeFormat === '12hr' ? 'time-12hr' : ''}" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${time}${mkLock('crypto-lock-irc')}${mkPqBadge('crypto-lock-irc')}</span>` : ''}
+    ${time ? `<span class="message-time clickable-timestamp ${this.settings.timeFormat === '12hr' ? 'time-12hr' : ''}" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${time}${mkLock('crypto-lock-irc')}${mkPqBadge('crypto-lock-irc')}${meshGlyph('crypto-lock-irc')}</span>` : ''}
     <span class="message-author ${authorClass} ${userColorClass} ${authorExtraClass}"><span class="bubble-time clickable-timestamp" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${bubbleTime}</span><span class="author-clickable">${displayAuthor}${verifiedBadge}${supporterBadge}${friendBadge}</span><span class="nym-bracket">&gt;</span></span>
-    <span class="message-content ${userColorClass}${emojiOnlyClass}">${messageContentHtml}<span class="bubble-time-inner clickable-timestamp" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${keptBubble}${editedBubble}<span class="bubble-time-text">${bubbleTimeText}</span>${mkLock('crypto-lock-bubble')}${mkPqBadge('crypto-lock-bubble')}</span>${hoverButtons}</span>
+    <span class="message-content ${userColorClass}${emojiOnlyClass}">${messageContentHtml}<span class="bubble-time-inner clickable-timestamp" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${keptBubble}${editedBubble}<span class="bubble-time-text">${bubbleTimeText}</span>${mkLock('crypto-lock-bubble')}${mkPqBadge('crypto-lock-bubble')}${meshGlyph('crypto-lock-bubble')}</span>${hoverButtons}</span>
     ${keptIRC}${editedIRC}
     ${deliveryCheckmark}
 `;
@@ -2718,7 +3019,7 @@ Object.assign(NYM.prototype, {
 
     _readerAwayOn(sc) {
         if (!sc) return false;
-        if (sc._readerAway) return true;
+        if (sc._readerAway || this._readerJumping(sc) || (sc._rowHeld && this._rowHoldLive(sc._rowHeld))) return true;
         return Math.abs(sc.scrollTop) >= 2 && (!!sc._readerHeld || Date.now() - Math.max(sc._readerInputAt || 0, this._readerKeyAt || 0) < 400);
     },
 
@@ -2726,6 +3027,208 @@ Object.assign(NYM.prototype, {
         if (!sc) return;
         sc._readerAway = false;
         sc._readerInputAt = 0;
+        sc._readerJumpUntil = 0;
+        sc._readerJumpSeq = (sc._readerJumpSeq || 0) + 1;
+    },
+
+    _readerJumping(sc) {
+        return !!sc && sc._readerJumpUntil > Date.now();
+    },
+
+    _readerJumpTo(el) {
+        if (!el) return;
+        const sc = typeof el.closest === 'function' ? el.closest('#messagesScroller, .cv-scroller') : null;
+        if (sc) this._readerJumpHold(sc, el);
+        this._readerJumpAim(el, 'smooth');
+    },
+
+    _readerJumpAim(el, behavior) {
+        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior, block: 'center' });
+    },
+
+    _readerJumpFind(sc, el, id) {
+        if (el && el.isConnected) return el;
+        if (!id || typeof sc.querySelector !== 'function') return null;
+        const safe = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(id)) : String(id).replace(/"/g, '\\"');
+        return sc.querySelector('.message[data-message-id="' + safe + '"]');
+    },
+
+    _readerJumpOff(sc, el) {
+        if (!el || typeof el.getBoundingClientRect !== 'function' || typeof sc.getBoundingClientRect !== 'function') return 0;
+        const s = sc.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        if (!(s.height > 0) || !(r.height > 0)) return 0;
+        const d = r.top - (s.top + Math.max(0, s.height - r.height) / 2);
+        if (Math.abs(d) <= Math.max(24, s.height * 0.15)) return 0;
+        if (d > 0 && sc.scrollTop >= -1) return 0;
+        if (d < 0 && Math.abs(sc.scrollTop) >= sc.scrollHeight - sc.clientHeight - 1) return 0;
+        return d;
+    },
+
+    _readerJumpHold(sc, el) {
+        const seq = (sc._readerJumpSeq || 0) + 1;
+        sc._readerJumpSeq = seq;
+        const start = Date.now();
+        sc._readerJumpUntil = start + 3000;
+        if (sc === this._getMessagesScroller()) this.userScrolledUp = true;
+        const col = Array.isArray(this._cvColumns) ? this._cvColumns.find((c) => c.scrollerEl === sc) : null;
+        if (col) col._atBottom = false;
+        const id = el && el.dataset ? el.dataset.messageId : null;
+        const input = sc._readerInputAt || 0;
+        const key = this._readerKeyAt || 0;
+        let last = sc.scrollTop;
+        let still = 0;
+        let aims = 0;
+        const tick = () => {
+            if (sc._readerJumpSeq !== seq) return;
+            const now = sc.scrollTop;
+            still = Math.abs(now - last) < 1 ? still + 1 : 0;
+            last = now;
+            const user = !!sc._readerHeld || (sc._readerInputAt || 0) !== input || (this._readerKeyAt || 0) !== key;
+            const target = user ? null : this._readerJumpFind(sc, el, id);
+            if (!user && Date.now() < sc._readerJumpUntil) {
+                if (still >= 3 && aims < 8 && target && this._readerJumpOff(sc, target)) {
+                    aims++;
+                    still = 0;
+                    this._readerJumpAim(target, 'smooth');
+                }
+                if (still < 6) {
+                    requestAnimationFrame(tick);
+                    return;
+                }
+            }
+            if (target && this._readerJumpOff(sc, target)) this._readerJumpAim(target, 'auto');
+            sc._readerJumpUntil = 0;
+            if (Math.abs(sc.scrollTop) >= 2) sc._readerAway = true;
+            if (typeof Event === 'function' && typeof sc.dispatchEvent === 'function') sc.dispatchEvent(new Event('scroll'));
+        };
+        requestAnimationFrame(tick);
+    },
+
+    _rowHoldList(sc, row) {
+        let el = row;
+        while (el && el.parentElement && el.parentElement !== sc) el = el.parentElement;
+        return el && el.parentElement === sc ? el : null;
+    },
+
+    _rowHold(row, key, live) {
+        const sc = row && row.closest ? row.closest('.messages-container') : null;
+        if (!sc || !row.dataset || !row.dataset.messageId || typeof ResizeObserver === 'undefined') return;
+        let h = this._rowHeld;
+        if (h && h.sc !== sc) {
+            this._rowHoldEnd(h, true);
+            h = null;
+        }
+        if (!h) {
+            h = { sc, keys: new Map(), bottom: Math.abs(sc.scrollTop) < 24 && !this._readerAwayOn(sc), moved: false, list: null, row: null, id: '', top: 0, depth: 0 };
+            h.ro = new ResizeObserver(() => this._rowHoldKeep(h));
+            h.ro.observe(sc);
+            h.mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => this._rowHoldSettle(h));
+            if (h.mo) h.mo.observe(sc, { childList: true, subtree: true });
+            h.onScroll = () => this._rowHoldScrolled(h);
+            sc.addEventListener('scroll', h.onScroll, { passive: true });
+            this._rowHeld = h;
+            sc._rowHeld = h;
+        }
+        h.keys.set(key, typeof live === 'function' ? live : null);
+        if (key === 'hover' && h.row && [...h.keys.keys()].some((k) => k !== 'hover')) return;
+        this._rowHoldAnchor(h, row);
+    },
+
+    _rowHoldAnchor(h, row) {
+        const list = this._rowHoldList(h.sc, row);
+        if (!list) return;
+        if (h.list !== list) {
+            if (h.list) h.ro.unobserve(h.list);
+            h.list = list;
+            h.ro.observe(list);
+        }
+        const lit = !!(h.row && h.row !== row && h.row.classList.contains('long-press-highlight'));
+        h.row = row;
+        h.id = row.dataset.messageId;
+        if (lit) row.classList.add('long-press-highlight');
+        h.top = row.getBoundingClientRect().top;
+        h.depth = list.getBoundingClientRect().bottom - h.top;
+    },
+
+    _rowHoldRow(h) {
+        if (h.row && h.row.isConnected && h.sc.contains(h.row)) return h.row;
+        const id = window.CSS && CSS.escape ? CSS.escape(h.id) : h.id;
+        const row = h.sc.querySelector('.message[data-message-id="' + id + '"]');
+        if (!row) return null;
+        const top = h.top;
+        this._rowHoldAnchor(h, row);
+        h.top = top;
+        h.stale = true;
+        return row;
+    },
+
+    _rowHoldLive(h) {
+        if (!h || h.ended) return false;
+        for (const [k, live] of [...h.keys]) {
+            if (live && !live()) h.keys.delete(k);
+        }
+        if (h.keys.size) return true;
+        this._rowHoldEnd(h, true);
+        return false;
+    },
+
+    _rowHoldKeep(h) {
+        if (!this._rowHoldLive(h)) return;
+        const row = this._rowHoldRow(h);
+        if (!row || !h.list) return;
+        const top = row.getBoundingClientRect().top;
+        h.depth = h.list.getBoundingClientRect().bottom - top;
+        h.stale = false;
+        const d = top - h.top;
+        if (Math.abs(d) >= 1) h.sc.scrollTop += d;
+    },
+
+    _rowHoldSettle(h) {
+        if (h.settling || h.ended) return;
+        h.settling = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            h.settling = false;
+            this._rowHoldKeep(h);
+        }));
+    },
+
+    _rowHoldScrolled(h) {
+        if (h.ended) return;
+        const row = this._rowHoldRow(h);
+        if (!row || !h.list) return;
+        const top = row.getBoundingClientRect().top;
+        const depth = h.list.getBoundingClientRect().bottom - top;
+        if (h.stale) {
+            h.depth = depth;
+            h.stale = false;
+            return;
+        }
+        if (Math.abs(depth - h.depth) >= 0.5 || Math.abs(top - h.top) < 2) return;
+        h.top = top;
+        if (h.sc._readerHeld || Date.now() - Math.max(h.sc._readerInputAt || 0, this._readerKeyAt || 0) < 1000) h.moved = true;
+    },
+
+    _rowRelease(key, stay) {
+        const h = this._rowHeld;
+        if (!h || !h.keys.has(key)) return;
+        h.keys.delete(key);
+        if (stay) h.moved = true;
+        if (!h.keys.size) this._rowHoldEnd(h, true);
+    },
+
+    _rowHoldEnd(h, catchUp) {
+        if (!h || h.ended) return;
+        h.ended = true;
+        h.ro.disconnect();
+        if (h.mo) h.mo.disconnect();
+        h.sc.removeEventListener('scroll', h.onScroll);
+        if (h.sc._rowHeld === h) h.sc._rowHeld = null;
+        if (this._rowHeld === h) this._rowHeld = null;
+        if (!catchUp || !h.bottom || h.moved || !h.sc.isConnected) return;
+        this._readerReset(h.sc);
+        if (h.sc === this._getMessagesScroller()) this.userScrolledUp = false;
+        h.sc.scrollTop = 0;
     },
 
     _readerPlace(container, sc) {
@@ -2759,6 +3262,8 @@ Object.assign(NYM.prototype, {
             this._scrollRAFForce = false;
             const scroller = this._getMessagesScroller();
             if (!forced && this._readerAwayOn(scroller)) return;
+            const h = this._rowHeld;
+            if (forced && h && h.sc === scroller) this._rowHoldEnd(h, false);
             // Reverse-column flex: scrollTop is 0 at the bottom and negative scrolling up.
             if (scroller) scroller.scrollTop = 0;
         });
@@ -3889,8 +4394,22 @@ Object.assign(NYM.prototype, {
 
         const meshOnly = typeof this.meshShouldCarry === 'function' &&
             this.meshShouldCarry(this.currentGeohash || this.currentChannel);
-        const meshPm = (!this.connected && this.inPMMode && !this.currentGroup && this.currentPM
-            && typeof this.meshPmPeerId === 'function') ? this.meshPmPeerId(this.currentPM) : null;
+        const bluetoothChannel = !this.inPMMode && typeof this.isBluetoothMeshChannel === 'function' &&
+            this.isBluetoothMeshChannel(this.currentGeohash || this.currentChannel);
+        const pmRoute = (this.inPMMode && !this.currentGroup && this.currentPM && typeof this.meshRouteFor === 'function')
+            ? this.meshRouteFor({ pubkey: this.currentPM }) : 'nostr';
+        const meshPm = (pmRoute !== 'nostr' && typeof this.meshPmPeerId === 'function') ? this.meshPmPeerId(this.currentPM) : null;
+        const meshRefusal = (!this.inPMMode && typeof this.meshSendRefused === 'function')
+            ? this.meshSendRefused(this.currentGeohash || this.currentChannel) : null;
+        if (meshRefusal && !content.startsWith('/')) {
+            this.displaySystemMessage(meshRefusal);
+            return;
+        }
+        if (!this.inPMMode && !content.startsWith('/') && typeof this.meshGroupLocked === 'function'
+            && this.meshGroupLocked(this.currentGeohash || this.currentChannel)) {
+            this.meshPromptGroupPassword(this.currentGeohash || this.currentChannel);
+            return;
+        }
         if (!this.pendingEdit && this.inPMMode && this.currentGroup && !content.startsWith('/')
             && typeof this._gtGroupSendBlocked === 'function') {
             const blocked = this._gtGroupSendBlocked(content, this.currentGroup);
@@ -3946,7 +4465,7 @@ Object.assign(NYM.prototype, {
         if (typeof this.aiConsentEnsure === 'function' && !rawInput.startsWith('/')) {
             const needsAi = (this.inPMMode && !this.currentGroup && this.currentPM)
                 ? this.aiConsentNeededForPM(rawInput, this.currentPM)
-                : (!this.inPMMode && !!this.currentGeohash && this.aiConsentNeededForChannel(rawInput, savedQuote || threadBotQuote));
+                : (!this.inPMMode && !!this.currentGeohash && !bluetoothChannel && this.aiConsentNeededForChannel(rawInput, savedQuote || threadBotQuote));
             if (needsAi && !(await this.aiConsentEnsure('nymbot'))) {
                 this.aiConsentBlocked('nymbot');
                 return;
@@ -3981,8 +4500,9 @@ Object.assign(NYM.prototype, {
                 if (this.inPMMode && this.currentGroup) {
                     channelClaim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
                     await this.sendGroupMessage(content, this.currentGroup, { threadRoot, claim: channelClaim });
-                } else if (this.inPMMode && this.currentPM && meshPm) {
-                    await this.sendPMOverMesh(content, this.currentPM, meshPm);
+                } else if (this.inPMMode && this.currentPM && meshPm
+                    && (pmRoute !== 'meshFirst' || (typeof this.meshPmFits === 'function' && this.meshPmFits(content)))) {
+                    await this.sendPMOverMesh(content, this.currentPM, meshPm, { failover: true, threadRoot });
                 } else if (this.inPMMode && this.currentPM) {
                     channelClaim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
                     await this.sendPM(content, this.currentPM, { threadRoot, claim: channelClaim, quoteSource });
@@ -3992,15 +4512,18 @@ Object.assign(NYM.prototype, {
                     if (meshOnly) {
                         await this._sendChannelOverMesh(content, this.currentGeohash, channelClaim);
                     } else {
-                        await this.publishMessage(content, this.currentGeohash, this.currentGeohash, quoteData, threadRoot, channelClaim ? { claim: channelClaim } : null);
+                        const baseOpts = channelClaim ? { claim: channelClaim } : null;
+                        const pubOpts = typeof this.meshChannelPublishOpts === 'function'
+                            ? await this.meshChannelPublishOpts(this.currentGeohash, content, baseOpts) : baseOpts;
+                        await this.publishMessage(content, this.currentGeohash, this.currentGeohash, quoteData, threadRoot, pubOpts);
                     }
                     // Use rawInput for trigger detection, since the quote prepend may hide the prefix.
                     const ownInput = rawInput.replace(/^>.*$/gm, '>');
                     const isBotCmd = rawInput.startsWith('?') || /(^|[^A-Za-z0-9_])@nymbot(?:#[0-9a-f]{4})?(?![A-Za-z0-9_])/i.test(ownInput);
                     const botQuote = savedQuote || threadBotQuote;
                     const isNymbotReply = botQuote && /^nymbot(?:#[a-f0-9]{4})?$/i.test(botQuote.author);
-                    if (isBotCmd || isNymbotReply) {
-                        this._handleBotCommand(rawInput, this.currentGeohash, botQuote, content, threadRoot, undefined, undefined, channelClaim);
+                    if ((isBotCmd || isNymbotReply) && !bluetoothChannel) {
+                        this._handleBotCommand(rawInput, this.currentGeohash, botQuote, content, threadRoot, undefined, channelClaim);
                     }
                 }
             }
@@ -4044,129 +4567,6 @@ Object.assign(NYM.prototype, {
             if (m && m.isOwn && m.deliveryStatus === 'sending' && m.content === content && (m.threadRoot || null) === (threadRoot || null)) return true;
         }
         return false;
-    },
-
-    async sendMessagePseudonymous() {
-        const input = document.getElementById('messageInput');
-        if (!input) return false;
-        if (typeof this._composerCanSendAnon === 'function' ? !this._composerCanSendAnon() : (!this.nostrLoginMethod || this.inPMMode || this.pendingEdit)) return false;
-        let content = input.value.trim();
-
-        if (typeof this.composerHasPendingUploads === 'function'
-            && this.composerHasPendingUploads()) {
-            this.displaySystemMessage('Still uploading — send again once the attachments finish.');
-            return false;
-        }
-        const attachmentUrls = typeof this.composerAttachmentUrls === 'function'
-            ? this.composerAttachmentUrls() : [];
-        if (attachmentUrls.length) {
-            content = (content ? content + ' ' : '') + attachmentUrls.join(' ');
-        }
-
-        if (this.pendingQuote && !this._refreshPendingQuote()) return false;
-        if (!content && !this.pendingQuote) return false;
-
-        if (!this.connected) {
-            this.displaySystemMessage('Not connected to relay. Please wait...');
-            return false;
-        }
-
-        const savedQuote = this.pendingQuote ? { author: this.pendingQuote.author, text: this.pendingQuote.text, fullText: this.pendingQuote.fullText } : null;
-        const threadRoot = (typeof this._threadRootForSend === 'function')
-            ? this._threadRootForSend() : null;
-        const rawInput = content;
-        const threadBotQuote = (!savedQuote && threadRoot && typeof this._threadBotQuoteContext === 'function')
-            ? this._threadBotQuoteContext(threadRoot, this.currentGeohash ? `#${this.currentGeohash}` : this.currentChannel)
-            : null;
-        const botQuote = savedQuote || threadBotQuote;
-        const anonModel = window.NymAnonNymbot;
-        const askBot = !!(anonModel && !rawInput.startsWith('/') && anonModel.triggers({
-            body: rawInput.replace(/^>.*$/gm, '>'),
-            quoteAuthor: botQuote ? botQuote.author : '',
-            threadBot: !!threadBotQuote
-        }));
-
-        if (askBot && typeof this.aiConsentEnsure === 'function' && !(await this.aiConsentEnsure('nymbot'))) {
-            this.aiConsentBlocked('nymbot');
-            return false;
-        }
-
-        if (this.pendingQuote) {
-            const textLines = this.pendingQuote.text.split('\n');
-            const anonQuote = !!(this.pendingQuote.sourceId && typeof this._anonLaneMsg === 'function' && this._anonLaneMsg(this.pendingQuote.sourceId));
-            const quoteLine = (anonQuote ? `> ${textLines[0]}` : `> @${window.NymNickParse.headerName(this.pendingQuote.author)}: ${textLines[0]}`) +
-                (textLines.length > 1 ? '\n' + textLines.slice(1).map(line => `> ${line}`).join('\n') : '');
-            content = content ? `${quoteLine}\n\n${content}` : quoteLine;
-        }
-
-        let sent = false;
-        if (content.startsWith('/')) {
-            this.handleCommand(content);
-        } else if (this.currentGeohash) {
-            this._lapseChannelTyping(this.currentGeohash);
-            sent = await this.publishMessagePseudonymous(content, this.currentGeohash, this.currentGeohash, savedQuote, threadRoot, { keep: askBot });
-            if (!sent) return false;
-        } else {
-            return false;
-        }
-
-        if (this.pendingQuote) this.clearQuoteReply();
-        this.commandHistory.push(content);
-        this.historyIndex = this.commandHistory.length;
-        input.value = '';
-        if (typeof this.clearComposerAttachments === 'function') this.clearComposerAttachments();
-        this.autoResizeTextarea(input);
-        this.hideCommandPalette();
-        this.hideAutocomplete();
-        this.hideEmojiAutocomplete();
-        if (sent) {
-            this._lapseChannelTyping(this.currentGeohash);
-        } else {
-            this.sendTypingStop();
-            this.sendChannelTypingStop();
-        }
-        input.focus();
-        if (sent) {
-            if (window.nymHaptic) window.nymHaptic('light');
-            if (typeof this.showToast === 'function') {
-                const label = window.NymComposer ? window.NymComposer.STRINGS.sentAnon : 'Sent anonymously';
-                this.showToast(typeof this.uiText === 'function' ? this.uiText(label) : label);
-            }
-            if (askBot) this._askNymbotAnonymously(rawInput, botQuote, content, threadRoot, sent);
-        }
-        return !!sent;
-    },
-
-    _askNymbotAnonymously(rawInput, botQuote, content, threadRoot, sender) {
-        const anonModel = window.NymAnonNymbot;
-        const geohash = this.currentGeohash;
-        const say = (reason) => {
-            const text = reason ? anonModel.notice(reason) : '';
-            if (text && typeof this.showToast === 'function') {
-                this.showToast(typeof this.uiText === 'function' ? this.uiText(text) : text);
-            }
-        };
-        const blocked = anonModel.blocker({
-            apiHost: !!(typeof this._getApiHost === 'function' && this._getApiHost()),
-            mesh: typeof this.meshShouldCarry === 'function' && !!this.meshShouldCarry(geohash || this.currentChannel),
-            validChannel: !geohash || typeof this.isValidChannelTag !== 'function' || this.isValidChannelTag(geohash)
-        });
-        const lane = sender && sender.lane;
-        const done = () => { if (lane) lane.release(); };
-        if (blocked) {
-            done();
-            say(blocked);
-            return Promise.resolve(blocked);
-        }
-        const anon = { nym: sender && sender.nym, pubkey: sender && sender.pubkey, lane, posted: sender && sender.posted, sends: [] };
-        return Promise.resolve(this._handleBotCommand(rawInput, geohash, botQuote, content, threadRoot, anon))
-            .catch(() => 'failed')
-            .then((reason) => Promise.all(anon.sends).catch(() => null).then(() => reason))
-            .then((reason) => {
-                done();
-                say(reason);
-                return reason || null;
-            });
     },
 
     hideMessagesFromBlockedUser(pubkey) {
@@ -4551,7 +4951,7 @@ Object.assign(NYM.prototype, {
         }
         const scroller = target.scroller;
         if (typeof best.scrollIntoView === 'function') {
-            best.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            this._readerJumpTo(best);
         } else if (scroller) {
             scroller.scrollTop = Math.max(0, best.offsetTop - 100);
         }

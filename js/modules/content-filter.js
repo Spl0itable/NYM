@@ -103,7 +103,8 @@
         const carried = carriedKeys(quoted, sfx);
         if (carried.length) {
             return carried.some((p) => !(str(c.self) && p === str(c.self).toLowerCase())
-                && (has(c.blockedUsers, p) || (typeof c.muted === 'function' && c.muted(p) === true)));
+                && (has(c.blockedUsers, p) || (typeof c.muted === 'function' && c.muted(p) === true)
+                    || (typeof c.held === 'function' && c.held(p) === true)));
         }
         for (const pk of list(c.blockedUsers)) {
             const p = str(pk);

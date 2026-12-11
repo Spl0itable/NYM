@@ -63,7 +63,7 @@ String mediaSurface(ChatView v) => switch (v.kind) {
     };
 
 String mediaRouteFor(MeshBridge? bridge, bool online, ChatView v) {
-  if (bridge != null && bridge.shouldSendOverMesh(v)) return 'mesh';
+  if (bridge != null && bridge.meshOnly(v)) return 'mesh';
   return online ? 'online' : 'offline';
 }
 

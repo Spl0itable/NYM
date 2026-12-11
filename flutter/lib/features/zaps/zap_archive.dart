@@ -214,4 +214,5 @@ bool zapLookupSkip(
     anonBotKey(m.pubkey) ||
     anonBotKey(m.conversationPubkey ?? '') ||
     m.optimistic ||
+    (m.isOwn && m.deliveryStatus == DeliveryStatus.failed) ||
     localEchoes.contains(m.id);

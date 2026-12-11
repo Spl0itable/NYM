@@ -10,6 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../state/settings_provider.dart';
+import '../../features/messages/avif_guard.dart';
+import '../../features/messages/inline_network_image.dart'
+    show InlineNetworkImage;
 import '../common/nym_avatar.dart' show proxiedAvatarUrl;
 import 'package:http/http.dart' as http;
 
@@ -50,7 +53,9 @@ class WallpaperPattern {
 
 Future<Uint8List?> _fetchWallpaper(String u) async {
   try {
-    final res = await http.get(Uri.parse(proxiedAvatarUrl(u) ?? u));
+    final src = proxiedAvatarUrl(u) ?? u;
+    final res = await http.get(Uri.parse(src),
+        headers: InlineNetworkImage.imageHeadersFor(src));
     if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
     return res.bodyBytes;
   } catch (_) {
@@ -154,7 +159,9 @@ class _WallpaperLayerState extends ConsumerState<WallpaperLayer> {
     if (pattern.fill == WallpaperFill.custom) {
       final kv = ref.watch(keyValueStoreProvider);
       final url = kv.getString(StorageKeys.wallpaperCustomUrl);
-      if (url == null || url.isEmpty) return const SizedBox.shrink();
+      if (url == null || url.isEmpty || isAvifUrl(url)) {
+        return const SizedBox.shrink();
+      }
       final scrim =
           c.isLight ? const Color(0xD9F5F5F2) : const Color(0xD10A0A0F);
       // A non-http(s) value is a locally picked file path from the Flutter upload flow.
@@ -171,7 +178,9 @@ class _WallpaperLayerState extends ConsumerState<WallpaperLayer> {
         if (local != null) {
           image = FileImage(local);
         } else if (_failed == url) {
-          image = NetworkImage(proxiedAvatarUrl(url) ?? url);
+          final src = proxiedAvatarUrl(url) ?? url;
+          image = noAvifNetworkImage(src,
+              headers: InlineNetworkImage.imageHeadersFor(src));
         } else {
           _load(url);
           return const SizedBox.shrink();

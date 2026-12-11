@@ -9,6 +9,8 @@ import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../features/i18n/i18n.dart';
 import '../../features/messages/format/message_content.dart' show proxiedMedia;
+import '../../features/messages/avif_guard.dart'
+    show isAvifData, noAvifNetworkImage;
 import '../../features/messages/inline_network_image.dart'
     show InlineNetworkImage;
 import '../../features/shortcuts/shortcuts.dart'
@@ -844,6 +846,8 @@ class _MediaThumb extends StatelessWidget {
                   size: 20, color: Colors.white.withValues(alpha: 0.9)),
             )
           : _VideoThumb(url: url);
+    } else if (local != null && local.isNotEmpty && isAvifData(local)) {
+      media = _broken(c);
     } else if (local != null && local.isNotEmpty) {
       media = Image.memory(
         local,
@@ -858,14 +862,15 @@ class _MediaThumb extends StatelessWidget {
       );
     } else {
       final proxied = proxiedMedia(url);
-      media = Image.network(
-        proxied,
-        headers: InlineNetworkImage.imageHeadersFor(proxied),
+      media = Image(
+        image: ResizeImage.resizeIfNeeded(
+            (56 * MediaQuery.devicePixelRatioOf(context) * 1.5).ceil(),
+            null,
+            noAvifNetworkImage(proxied,
+                headers: InlineNetworkImage.imageHeadersFor(proxied))),
         width: 56,
         height: 56,
         fit: BoxFit.cover,
-        cacheWidth:
-            (56 * MediaQuery.devicePixelRatioOf(context) * 1.5).ceil(),
         errorBuilder: (_, _, _) => gif ? _gifPlaceholder(c) : _broken(c),
       );
     }

@@ -88,7 +88,7 @@ import {
 } from "./_shared.js";
 import { isNymchatClient, isStandaloneNymbot } from "./_client.js";
 import { hiddenAmong, hiddenSendersChecked, nymbotPubkeys, DEFAULT_NYMBOT_PUBKEY, DEVELOPER_PUBKEY } from "./_spam.js";
-import { filterSet, rowHit, textHit, pubkeyHit } from "./_filters.js";
+import { filterSet, rowHit, textHit, textMask, pubkeyHit } from "./_filters.js";
 import { nymNormalize, nymAccepts, nymReservedOf, nymImpostor } from "./_nym-name.js";
 import { runMaxRuns, runLabel, runProgressLine, runHistoryPlan, runTurnsRecent, runTurnAdd, runResultPut,
   runResultGet, runGet, runCountLive, runStart, runBeat, runEnd, runCancelFlag, runCanceled, runLive, runListRecent,
@@ -5587,6 +5587,7 @@ async function onRequest(context) {
     response = response + "\n\n" + zapPrompt;
   }
 
+  var gate = await filterSet(context.env);
   // Quote the user's full message on ?ask replies so swipe-replies continue the thread.
   var quoteTag = null;
   if (command.toLowerCase() === "ask" && senderNym) {
@@ -5594,7 +5595,7 @@ async function onRequest(context) {
     if (asked) {
       var userMsg = botQuoteText(publishedContent, asked);
       if (!replyThreadRoot && userMsg) {
-        quoteTag = ["nymquote", senderNym, userMsg];
+        quoteTag = ["nymquote", textMask(gate, senderNym), textMask(gate, userMsg)];
       }
       // Drop a mention the model wrote itself, or it ends up doubled.
       response = response.replace(
@@ -5639,6 +5640,10 @@ async function onRequest(context) {
     pubkey: pubkey
   };
 
+  event.content = textMask(gate, event.content);
+  if (textHit(gate, event.content) || eventTags.some(function (t) { return t[0] === "nymquote" && (textHit(gate, t[1]) || textHit(gate, t[2])); })) {
+    return botJsonResponse(422, { error: "Reply blocked" });
+  }
   if (context.botRunCut && context.botRunCut.timedOut) {
     return botJsonResponse(504, { error: "Timed out" });
   }
@@ -5830,7 +5835,8 @@ function botChannelStream(context, body, privkey, pubkey) {
     } else if (outcome.status === 200 && outcome.data && outcome.data.event) {
       await send(Object.assign({ state: "done", event: outcome.data.event }, end));
     } else {
-      await send(Object.assign({ state: "failed", reason: outcome.status === 429 ? "rate" : "error", status: outcome.status }, end));
+      var blocked = outcome.status === 422 && outcome.data && outcome.data.error === "Reply blocked";
+      await send(Object.assign({ state: "failed", reason: outcome.status === 429 ? "rate" : blocked ? "blocked" : "error", status: outcome.status }, end));
     }
     open = false;
     try { await writer.close(); } catch (e) {}

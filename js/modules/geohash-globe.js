@@ -14,6 +14,7 @@
     const CITY_ZOOM_THRESHOLD = 2.5;
     const ACTIVE_WINDOW_REFRESH_MS = 30000;
     const DAYNIGHT_REFRESH_MS = 60000;
+    const PEEK_READ_LIMIT_MS = 10000;
 
     function solarPosition(date) {
         const rad = Math.PI / 180;
@@ -2229,7 +2230,7 @@ Object.assign(NYM.prototype, {
         this._gxToggleLayers(false);
         this._gxSyncSave();
         this._gxRenderPrecision(gh);
-        this._gxStartPeek(gh);
+        this._gxStartPeek(gh, Number(channel.messages) || 0);
         this._gxSyncListsVisibility();
         if (this.geohashMap && this.geohashMap.redraw) this.geohashMap.redraw();
     },
@@ -2366,12 +2367,15 @@ Object.assign(NYM.prototype, {
         return !!(F && typeof this._cfCtx === 'function' && F.channelBlocked(this._cfCtx(), gh));
     },
 
-    _gxPeekHidden(ev) {
+    _gxPeekHidden(ev, twice) {
         const F = window.NymContentFilter;
         if (!ev || !F || typeof this._cfCtx !== 'function') return false;
         const tag = Array.isArray(ev.tags) ? ev.tags.find((t) => Array.isArray(t) && t[0] === 'n') : null;
         const nym = tag && typeof tag[1] === 'string' ? (typeof this.receivedNym === 'function' ? this.receivedNym(tag[1], ev.pubkey) : tag[1]) : '';
         const content = typeof ev.content === 'string' ? ev.content : '';
+        if (ev.pubkey !== this.pubkey && !(twice && twice.has(ev.pubkey)) && typeof this._fmHeld === 'function'
+            && !(typeof this._fmNymchatEvent === 'function' && this._fmNymchatEvent(ev, true))
+            && this._fmHeld({ pubkey: ev.pubkey, geohash: 'peek' })) return true;
         const ref = { id: ev.id, pubkey: ev.pubkey, content };
         const view = {
             pubkey: ev.pubkey || '', content: this._channelDisplayContent(ev), nym: this._cfNym(nym),
@@ -2394,7 +2398,7 @@ Object.assign(NYM.prototype, {
         return F.stripBlockedQuotes(cf, content, quoted);
     },
 
-    async _gxStartPeek(gh) {
+    async _gxStartPeek(gh, known) {
         this._gxCancelPeek();
         const el = document.getElementById('gxPeek');
         if (!el) return;
@@ -2408,20 +2412,48 @@ Object.assign(NYM.prototype, {
                 : "You're offline. Peek shows recent messages once you're back online.");
             return;
         }
-        const run = { gh, cancelled: false, reader: null };
+        const run = { gh, cancelled: false, reader: null, partial: false };
         this._gxPeekRun = run;
         el.innerHTML = note('gx-peek-loading', 'Loading recent messages...');
         let summary = null;
+        let events = [];
+        let limit = null;
         try {
-            const events = await this._gxPeekFetch(gh, run);
-            if (run.cancelled) return;
+            events = await Promise.race([
+                this._gxPeekFetch(gh, run),
+                new Promise((resolve) => {
+                    limit = setTimeout(() => {
+                        run.partial = true;
+                        run.timedOut = true;
+                        if (run.reader) { try { run.reader.cancel(); } catch (_) { } }
+                        resolve([]);
+                    }, PEEK_READ_LIMIT_MS);
+                }),
+            ]);
+        } catch (_) {
+            run.partial = true;
+            events = [];
+        } finally {
+            if (limit) clearTimeout(limit);
+        }
+        if (run.cancelled) return;
+        try {
             const ok = [];
             const roomBlocked = this._gxRoomBlocked(gh);
             const F = window.NymContentFilter;
             const cf = F && typeof this._cfCtx === 'function' ? this._cfCtx() : null;
+            const posts = new Map();
+            for (const ev of events) {
+                if (ev && typeof ev.pubkey === 'string' && typeof ev.id === 'string') {
+                    if (!posts.has(ev.pubkey)) posts.set(ev.pubkey, new Set());
+                    posts.get(ev.pubkey).add(ev.id);
+                }
+            }
+            const twice = new Set();
+            for (const [pk, ids] of posts) if (ids.size >= 2) twice.add(pk);
             for (const ev of events) {
                 if (run.cancelled) return;
-                if (roomBlocked || this._gxPeekHidden(ev)) continue;
+                if (roomBlocked || this._gxPeekHidden(ev, twice)) continue;
                 if (typeof this._quietHit === 'function' && this._quietHit(ev)) continue;
                 if (typeof this._bridgeBlocked === 'function' && this._bridgeBlocked(ev)) continue;
                 if (typeof this._encryptedBlobDrop === 'function' && this._encryptedBlobDrop(ev)) continue;
@@ -2437,9 +2469,10 @@ Object.assign(NYM.prototype, {
                 const u = this.users && this.users.get(pk);
                 if (u && this._onlineIn(u, gh, now) && !(typeof this.isPersonHidden === 'function' && this.isPersonHidden(pk, u.nym))) local.push(pk);
             }
-            summary = window.NymGeoExplore.summarizePeek(ok, {
+            const held = roomBlocked ? [] : this._gxPeekLocal(gh, cf);
+            summary = window.NymGeoExplore.summarizePeek(ok.concat(held), {
                 geohash: gh, nowSec: Math.floor(now / 1000), blocked: [...(this.blockedUsers || [])], localOnline: local,
-                capped: window.NymGeoExplore.peekCapped(events),
+                capped: window.NymGeoExplore.peekCapped(events), partial: run.partial === true,
                 verifyLabel: this._gxL('bitchat verification link'),
             });
         } catch (_) {
@@ -2447,9 +2480,10 @@ Object.assign(NYM.prototype, {
         }
         if (run.cancelled || this._gxPeekRun !== run) return;
         this._gxPeekRun = null;
-        if (!summary) { el.innerHTML = note('gx-peek-error', "Couldn't load recent messages."); return; }
+        const label = summary ? window.NymGeoExplore.peekCountLabel(summary, known) : '';
         const countEl = document.getElementById('geohashInfoMessages');
-        if (countEl && this.selectedGeohash === gh) countEl.textContent = window.NymGeoExplore.peekCountLabel(summary);
+        if (label && countEl && this.selectedGeohash === gh) countEl.textContent = label;
+        if (window.NymGeoExplore.peekOutcome(summary) === 'failed') { el.innerHTML = note('gx-peek-error', "Couldn't load recent messages."); return; }
         if (!summary.messages.length) {
             el.innerHTML = `${head(summary.online)}<div class="gx-peek-note">${e(this._gxL('No recent messages in this channel.'))}</div>`;
             return;
@@ -2465,9 +2499,31 @@ Object.assign(NYM.prototype, {
         el.innerHTML = `${head(summary.online)}<div class="gx-peek-list" aria-label="${e(this._gxL('Recent messages, read only'))}">${rows}</div>`;
     },
 
+    _gxPeekLocal(gh, cf) {
+        const list = this.messages instanceof Map ? this.messages.get('#' + gh) : null;
+        if (!Array.isArray(list) || !list.length) return [];
+        const F = window.NymContentFilter;
+        const gates = typeof this._clientGatesActive === 'function' && this._clientGatesActive();
+        const floor = typeof this._channelWindowFloorSec === 'function' ? this._channelWindowFloorSec() : 0;
+        const out = [];
+        for (const m of list) {
+            if (!m || m.isPM || m.isGroup || m.isNotice || m.deliveryStatus === 'failed' || typeof m.id !== 'string' || !/^[0-9a-f]{64}$/.test(m.id)) continue;
+            if (typeof m.pubkey !== 'string' || typeof m.content !== 'string' || !Number.isFinite(Number(m.created_at))) continue;
+            if (Number(m.created_at) < floor) continue;
+            if (String(m.geohash || m.channel || '').toLowerCase() !== gh) continue;
+            if (typeof this._channelMsgVisible === 'function' && !this._channelMsgVisible(m, list, false, gates)) continue;
+            if (typeof this._quietHit === 'function' && this._quietHit(m)) continue;
+            const content = F && cf ? F.stripBlockedQuotes(cf, m.content, Array.isArray(m.quoted) ? m.quoted : []) : m.content;
+            out.push({ id: m.id, pubkey: m.pubkey, created_at: Math.floor(Number(m.created_at)), kind: 20000, tags: [['g', gh], ['n', String(m.author || '')]], content });
+        }
+        return out;
+    },
+
     async _gxPeekFetch(gh, run) {
         const resp = await this._storageApiStream('channel-get', { channel: gh }, false);
-        if (run.cancelled) return [];
+        if (run.cancelled || run.timedOut) return [];
+        if (resp && resp.headers && typeof resp.headers.get === 'function'
+            && String(resp.headers.get('X-Nymchat-Archive') || '').toLowerCase() === 'partial') run.partial = true;
         if (resp && resp._wsItems) return resp._wsItems.slice();
         const out = [];
         if (!resp || !resp.body) return out;
@@ -2477,7 +2533,7 @@ Object.assign(NYM.prototype, {
         let buf = '';
         while (true) {
             const { value, done } = await reader.read();
-            if (done || run.cancelled) break;
+            if (done || run.cancelled || run.timedOut) break;
             buf += dec.decode(value, { stream: true });
             let nl;
             while ((nl = buf.indexOf('\n')) >= 0) {

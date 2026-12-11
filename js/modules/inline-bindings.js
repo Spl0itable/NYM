@@ -304,6 +304,7 @@ window.nymHaptic = function (kind) {
         'openRelayStats':             function () { window.openRelayStats(); },
         'openMeshPanel':              function () { nym().openMeshPanel(); nym().closeSidebar(); },
         'meshToggle':                 function () { nym().toggleMesh(); },
+        'meshTogglePrefer':           function (_e, t) { nym().setMeshPrefer(!!t.checked); },
         'meshAddPeer':                function () { nym().addMeshPeer(); },
         'meshToggleGhost':            function () { var n = nym(); n.setMeshGhostMode(!(n._mesh && n._mesh.ghostEnabled)); },
         'meshBackToList':             function () { nym().meshBackToList(); },
@@ -454,7 +455,6 @@ window.nymHaptic = function (kind) {
         'replacePqRoot':              function () { window.replacePqRoot(); },
         'randomizeNick':              function () { window.randomizeNick(); },
         'changeNick':                 function () { window.changeNick(); },
-        'saveProfileKeys':            function () { window.saveProfileKeys(); },
 
         'handleSetupAvatarSelect':    function (e) { window.handleSetupAvatarSelect(e); },
         'triggerSetupAvatarUpload':   function () { window.triggerSetupAvatarUpload(); },
@@ -801,13 +801,27 @@ window.nymHaptic = function (kind) {
     if (!vv) return;
     var root = document.documentElement;
     var raf = 0;
+    var base = 0;
+    function typing() {
+        var a = document.activeElement;
+        if (!a || a === document.body) return false;
+        if (a.isContentEditable) return true;
+        var tag = a.tagName;
+        if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (tag !== 'INPUT') return false;
+        return !/^(button|checkbox|radio|range|color|file|image|reset|submit|hidden)$/i.test(a.type || '');
+    }
     function update() {
         raf = 0;
-        var inset = Math.max(0, Math.round(window.innerHeight - vv.height));
+        var gap = Math.max(0, Math.round(window.innerHeight - vv.height));
+        if (!typing()) base = gap;
+        var inset = Math.max(0, gap - base);
         root.style.setProperty('--keyboard-inset', inset + 'px');
     }
     function schedule() { if (!raf) raf = requestAnimationFrame(update); }
     vv.addEventListener('resize', schedule);
     vv.addEventListener('scroll', schedule);
+    document.addEventListener('focusin', schedule, true);
+    document.addEventListener('focusout', schedule, true);
     update();
 })();

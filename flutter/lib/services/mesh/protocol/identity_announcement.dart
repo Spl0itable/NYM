@@ -9,6 +9,8 @@ class IdentityAnnouncement {
     required this.signingPublicKey,
     this.capabilities,
     this.nostrLink,
+    this.directNeighbors,
+    this.bridgeGeohash,
     this.unknownTlvs = const [],
   });
 
@@ -20,12 +22,16 @@ class IdentityAnnouncement {
   /// Nymchat [NostrLink] `pubkey(32) ‖ sig(64)`; null for bitchat and remote-signer peers.
   final Uint8List? nostrLink;
 
+  final List<Uint8List>? directNeighbors;
+  final String? bridgeGeohash;
   final List<AnnouncementTlv> unknownTlvs;
 
   static const int _tlvNickname = 0x01;
   static const int _tlvNoisePublicKey = 0x02;
   static const int _tlvSigningPublicKey = 0x03;
+  static const int _tlvDirectNeighbors = 0x04;
   static const int _tlvCapabilities = 0x05;
+  static const int _tlvBridgeGeohash = 0x06;
 
   /// Nymchat extension TLV, above bitchat's 0x01–0x05 range.
   static const int _tlvNostrLink = 0x50;
@@ -49,9 +55,17 @@ class IdentityAnnouncement {
     tlv(_tlvNickname, nickBytes);
     tlv(_tlvNoisePublicKey, noisePublicKey);
     tlv(_tlvSigningPublicKey, signingPublicKey);
+    final neighbors = directNeighbors?.take(10).toList() ?? const <Uint8List>[];
+    if (neighbors.isNotEmpty && neighbors.every((n) => n.length == 8)) {
+      tlv(_tlvDirectNeighbors, [for (final n in neighbors) ...n]);
+    }
     final caps = capabilities;
     if (caps != null && caps.length <= 255) {
       tlv(_tlvCapabilities, caps);
+    }
+    final bridge = bridgeGeohash == null ? null : utf8.encode(bridgeGeohash!);
+    if (bridge != null && bridge.isNotEmpty && bridge.length <= 12) {
+      tlv(_tlvBridgeGeohash, bridge);
     }
     final link = nostrLink;
     if (link != null && link.length <= 255) {
@@ -70,6 +84,8 @@ class IdentityAnnouncement {
     Uint8List? signingPublicKey;
     Uint8List? capabilities;
     Uint8List? nostrLink;
+    List<Uint8List>? neighbors;
+    String? bridge;
     final unknown = <AnnouncementTlv>[];
 
     while (offset + 2 <= data.length) {
@@ -93,6 +109,19 @@ class IdentityAnnouncement {
         case _tlvCapabilities:
           capabilities = value;
           break;
+        case _tlvDirectNeighbors:
+          if (value.isNotEmpty && value.length % 8 == 0) {
+            neighbors = [
+              for (var i = 0; i < value.length; i += 8)
+                Uint8List.fromList(value.sublist(i, i + 8)),
+            ];
+          }
+          break;
+        case _tlvBridgeGeohash:
+          if (value.length <= 12) {
+            bridge = utf8.decode(value, allowMalformed: true);
+          }
+          break;
         case _tlvNostrLink:
           nostrLink = value;
           break;
@@ -112,6 +141,8 @@ class IdentityAnnouncement {
       signingPublicKey: signingPublicKey,
       capabilities: capabilities,
       nostrLink: nostrLink,
+      directNeighbors: neighbors,
+      bridgeGeohash: bridge,
       unknownTlvs: unknown,
     );
   }

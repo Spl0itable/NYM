@@ -101,10 +101,11 @@ bool stepViewHistory(ProviderContainer c, int delta) {
 
 bool jumpViewHistory(ProviderContainer c, int index) {
   final history = c.read(viewHistoryProvider);
-  return _goToEntry(c, history, history.jump(index));
+  return _goToEntry(c, history, history.jump(index), jump: true);
 }
 
-bool _goToEntry(ProviderContainer c, ViewHistory history, ViewHistoryEntry? entry) {
+bool _goToEntry(ProviderContainer c, ViewHistory history, ViewHistoryEntry? entry,
+    {bool jump = false}) {
   if (entry == null) return false;
   history.navigating = true;
   final view = entry.view;
@@ -130,7 +131,7 @@ bool _goToEntry(ProviderContainer c, ViewHistory history, ViewHistoryEntry? entr
     if (view != null) {
       final root = entry.threadRoot;
       final target = root == null ? null : ActiveThread(view: view, rootId: root);
-      if (!(across && target == null) && c.read(activeThreadProvider) != target) {
+      if (!(across && target == null && !jump) && c.read(activeThreadProvider) != target) {
         c.read(activeThreadProvider.notifier).state = target;
       }
     }

@@ -4,6 +4,10 @@ Object.assign(NYM.prototype, {
 
     async publishPoll(question, options) {
         if (this.inPMMode && typeof this.publishDmPoll === 'function') return this.publishDmPoll(question, options);
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(this.currentGeohash || this.currentChannel)) {
+            this.displaySystemMessage(this.uiText("Polls need the internet. They can't be created over the Bluetooth mesh."));
+            return;
+        }
         if (!this.connected || !this.currentGeohash) {
             this.displaySystemMessage('Not connected or no channel selected.');
             return;
@@ -56,6 +60,7 @@ Object.assign(NYM.prototype, {
 
         const poll = this.polls.get(pollId);
         if (!poll) return;
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(poll.geohash)) return;
 
         if (poll.votes.has(this.pubkey)) {
             this.displaySystemMessage('You have already voted on this poll.');

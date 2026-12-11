@@ -38,7 +38,7 @@
         round: 'Video note',
     });
 
-    const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'heic', 'bmp', 'svg'];
+    const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'bmp', 'svg'];
     const VIDEO_EXT = ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv'];
     const AUDIO_EXT = ['mp3', 'm4a', 'ogg', 'oga', 'wav', 'flac', 'aac', 'opus', 'weba'];
     const FILE_EXT = ['pdf', 'zip', 'txt', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'json', 'md',
@@ -140,8 +140,12 @@
         return !!(p && typeof p.o === 'string' && RX_ONCE_ID.test(p.o));
     }
 
+    function isSealedParams(p) {
+        return !!(p && typeof p.b === 'string' && p.b);
+    }
+
     function hasOnce(content) {
-        return tokens(content).some((t) => isOnceParams(t.params));
+        return tokens(content).some((t) => isOnceParams(t.params) || isSealedParams(t.params));
     }
 
     function classify(tok) {
@@ -208,7 +212,7 @@
             let pos = 0;
             for (const tok of tokens(m.content)) {
                 if (inQuote(quote, tok.index)) continue;
-                if (isOnceParams(tok.params)) continue;
+                if (isOnceParams(tok.params) || isSealedParams(tok.params)) continue;
                 if (seen.has(tok.base)) continue;
                 seen.add(tok.base);
                 const c = classify(tok);
@@ -305,7 +309,7 @@
         msgs.sort((a, b) => (a.at - b.at) || (a.order - b.order));
         for (const m of msgs) {
             for (const tok of tokens(m.content)) {
-                if (isOnceParams(tok.params)) continue;
+                if (isOnceParams(tok.params) || isSealedParams(tok.params)) continue;
                 if (seen.has(tok.base)) continue;
                 const c = classify(tok);
                 if (c.tab === 'links') continue;

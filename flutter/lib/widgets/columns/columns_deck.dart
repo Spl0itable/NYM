@@ -59,6 +59,7 @@ import '../common/nym_field.dart';
 import '../common/nym_label.dart';
 import '../common/nym_sheet.dart';
 import '../common/nym_tooltip.dart';
+import '../../features/mesh/mesh_channel.dart';
 
 final ValueNotifier<double> cvColumnWidth =
     ValueNotifier<double>(kColumnDefault.toDouble());
@@ -239,9 +240,9 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
   void initState() {
     super.initState();
     _stripScroll.addListener(_shown.recheck);
-    cvColumnWidth.value = clampColumnWidth(ref
-            .read(keyValueStoreProvider)
-            .getString(StorageKeys.columnWidth))
+    cvColumnWidth.value = clampColumnWidth(
+            ref.read(keyValueStoreProvider).getString(StorageKeys.columnWidth),
+            textSize: ref.read(settingsProvider).textSize)
         .toDouble();
     cvColumnWidth.addListener(_onColumnWidth);
     // While set, unread bumps and read marks defer to focused + at-bottom + visible columns.
@@ -1078,7 +1079,9 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
         if (open.contains(d) || _descHidden(d, includeHidden: true)) continue;
         out.add((
           desc: d,
-          label: '#${ch.geohashKey.isNotEmpty ? ch.geohashKey : ch.channel}',
+          label: isBluetoothMeshChannel(ch.key)
+              ? kMeshNearbyLabel
+              : '#${ch.geohashKey.isNotEmpty ? ch.geohashKey : ch.channel}',
           icon: _pickerRowIcon(context, d),
         ));
       }
@@ -1238,6 +1241,7 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
   static String _titleFromState(AppState app, _ColumnDesc d) {
     switch (d.kind) {
       case _ColumnKind.channel:
+        if (isBluetoothMeshChannel(d.channel)) return kMeshNearbyLabel;
         return '#${d.geohash.isNotEmpty ? d.geohash : d.channel}';
       case _ColumnKind.pm:
         final live = app.pmNymFor(d.pubkey);
@@ -1368,6 +1372,12 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
       for (final d in List.of(_columns)) {
         if (_descHidden(d)) _doRemoveColumn(d);
       }
+    });
+    ref.listen<int>(settingsProvider.select((s) => s.textSize), (_, text) {
+      cvColumnWidth.value = clampColumnWidth(
+              ref.read(keyValueStoreProvider).getString(StorageKeys.columnWidth),
+              textSize: text)
+          .toDouble();
     });
     ref.listen<bool>(settingsProvider.select((s) => s.groupChatPMOnlyMode),
         (_, on) {
@@ -1815,6 +1825,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     ..anchor = (() => _anchors.anchor ?? 0);
   bool _followArmed = false;
   final ReaderAway _reader = ReaderAway();
+  late final HoldCatchUp _catchUp;
   final OwnSend _own = OwnSend();
   final VisibleMessagesMemo _visible = VisibleMessagesMemo();
   bool _ownPin = false;
@@ -1844,6 +1855,8 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
   @override
   void initState() {
     super.initState();
+    _catchUp = HoldCatchUp(
+        reader: _reader, atBottom: () => _atBottom, toBottom: _scrollToBottom);
     _positions.itemPositions.addListener(_onPositionsChanged);
     _navService = ref.read(chatNavProvider);
     _nav.onScreen = _isShown;
@@ -1883,6 +1896,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
 
   @override
   void dispose() {
+    _catchUp.dispose();
     _positions.itemPositions.removeListener(_onPositionsChanged);
     widget.shown?.removeListener(_onShown);
     _navService.release(widget.desc.storageKey);
@@ -2454,8 +2468,10 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
               slider: true,
               child: KeyResizer(
                 onStep: (dx) {
-                  cvColumnWidth.value =
-                      clampColumnWidth(cvColumnWidth.value + dx).toDouble();
+                  cvColumnWidth.value = clampColumnWidth(
+                          cvColumnWidth.value + dx,
+                          textSize: settings.textSize)
+                      .toDouble();
                   kv.setString(StorageKeys.columnWidth,
                       '${cvColumnWidth.value.round()}');
                 },
@@ -2466,7 +2482,8 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                     behavior: HitTestBehavior.opaque,
                     dragStartBehavior: DragStartBehavior.down,
                     onHorizontalDragUpdate: (d) => cvColumnWidth.value =
-                        clampColumnWidth(cvColumnWidth.value + d.delta.dx)
+                        clampColumnWidth(cvColumnWidth.value + d.delta.dx,
+                                textSize: settings.textSize)
                             .toDouble(),
                     onHorizontalDragEnd: (_) => kv.setString(
                         StorageKeys.columnWidth,

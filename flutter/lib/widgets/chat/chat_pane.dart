@@ -24,6 +24,8 @@ import '../../features/channels/channel_share.dart';
 import '../../features/emoji/emoji_prefetch.dart';
 import '../../features/globe/geohash_explorer.dart';
 import '../../features/i18n/i18n.dart';
+import '../../features/mesh/mesh_bridge.dart' show MeshReach;
+import '../../features/mesh/mesh_channel.dart';
 import '../../features/mesh/mesh_controller.dart';
 import '../../features/notifications/notifications_panel.dart';
 import '../../features/nymbot/bot_chat_screen.dart' show BotChatScreen;
@@ -134,22 +136,23 @@ class ChatPane extends ConsumerWidget {
       color: Colors.transparent,
       child: Column(
         children: [
-          ReportExtent(
-            onExtent: (h) =>
-                ref.read(chatHeaderExtentProvider.notifier).state = h,
-            child: _ChatHeader(
-              onOpenSidebar: onOpenSidebar,
-              compact: compact,
-              onStartCall: onStartCall,
-              onStartGroupCall: onStartGroupCall,
-              columnsMode: useColumns,
+          InfoDockClear(
+            child: ReportExtent(
+              onExtent: (h) =>
+                  ref.read(chatHeaderExtentProvider.notifier).state = h,
+              child: _ChatHeader(
+                onOpenSidebar: onOpenSidebar,
+                compact: compact,
+                onStartCall: onStartCall,
+                onStartGroupCall: onStartGroupCall,
+                columnsMode: useColumns,
+              ),
             ),
           ),
           // The deck or an open thread replaces only the messages list, not the header or composer.
           Expanded(
             // Tap-outside dismisses the soft keyboard; interactive children still win the gesture arena.
-            child: EventToastAreaReporter(
-              target: eventToastRegion,
+            child: _ToastRegion(
               child: ComposerOverhangInset(child: bot
                   ? BotChatScreen(onOpenSidebar: onOpenSidebar)
                   : GestureDetector(
@@ -177,12 +180,14 @@ class ChatPane extends ConsumerWidget {
           ),
           // The composer stays mounted in columns mode and sends to the focused column's conversation.
           if (!pmOnlyEmpty) ...[
-            const _AwaitingMeshRangeNotice(),
-            EventToastAreaReporter(
-              target: eventToastComposer,
-              child: KeyedSubtree(
-                key: TutorialTargets.keyFor(TutorialTarget.composer),
-                child: Composer(compact: compact),
+            const InfoDockClear(child: _AwaitingMeshRangeNotice()),
+            InfoDockClear(
+              child: EventToastAreaReporter(
+                target: eventToastComposer,
+                child: KeyedSubtree(
+                  key: TutorialTargets.keyFor(TutorialTarget.composer),
+                  child: Composer(compact: compact),
+                ),
               ),
             ),
           ],
@@ -193,6 +198,19 @@ class ChatPane extends ConsumerWidget {
 }
 
 bool _anyColumn(String storageKey) => true;
+
+class _ToastRegion extends StatelessWidget {
+  const _ToastRegion({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => EventToastAreaReporter(
+        target: eventToastRegion,
+        end: InfoDockInset.endOf(context),
+        child: child,
+      );
+}
 
 void _swapColumnThread(WidgetRef ref, ActiveThread? at, ChatView next,
     bool Function(String storageKey) holds) {
@@ -766,6 +784,8 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
     if (view.kind != ViewKind.pm) return const [];
     final controller = ref.read(nostrControllerProvider);
     final cosmetics = ref.watch(userCosmeticsProvider(view.id));
+    final reach = ref.watch(meshControllerProvider
+        .select((s) => s.meshReach[view.id.toLowerCase()]));
     return [
       for (final id in cosmetics.flairIds)
         if (id.isNotEmpty && ShopCatalog.byId(id) != null)
@@ -780,6 +800,13 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
         const VerifiedBadge(size: _kBadge),
       if (cosmetics.supporter) const SupporterMark(size: _kBadge),
       if (app.friends.contains(view.id)) const _FriendBadge(size: _kBadge),
+      if (reach != null)
+        NymSvgIcon(NymIcons.bluetooth,
+            key: const ValueKey('pmHeaderMeshReach'),
+            size: _kBadge - 4,
+            color: reach == MeshReach.relayed
+                ? context.nym.textDim
+                : context.nym.primary),
     ];
   }
 
@@ -826,15 +853,22 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
     var dot = false;
     switch (view.kind) {
       case ViewKind.channel:
+        final bluetooth = isBluetoothMeshChannel(view.id);
         avatar = _AvatarTile(
-            child: NymSvgIcon(channelGlyphSvg(geohash: geohash != null),
-                size: 18, color: c.primary));
+            child: NymSvgIcon(
+                bluetooth
+                    ? NymIcons.bluetooth
+                    : channelGlyphSvg(geohash: geohash != null),
+                size: 18,
+                color: c.primary));
         titleText = Text(title,
             maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle);
         sub = '';
-        place = geohash != null && loc.text.isNotEmpty
-            ? '${loc.text}${loc.dist}'
-            : '';
+        place = bluetooth
+            ? tr('Bluetooth mesh')
+            : (geohash != null && loc.text.isNotEmpty
+                ? '${loc.text}${loc.dist}'
+                : '');
         onlineIn = view.id.toLowerCase();
       case ViewKind.pm:
         final user = app.users[view.id];
@@ -1146,6 +1180,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
   String _titleFor(AppState app, ChatView view) {
     switch (view.kind) {
       case ViewKind.channel:
+        if (isBluetoothMeshChannel(view.id)) return kMeshNearbyLabel;
         final ch = app.channels.firstWhere(
           (c) => c.key == view.id,
           orElse: () => ChannelEntry(channel: view.id),

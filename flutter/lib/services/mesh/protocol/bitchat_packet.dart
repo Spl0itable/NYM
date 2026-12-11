@@ -2,6 +2,7 @@ import 'dart:io' show ZLibCodec;
 import 'dart:typed_data';
 
 import 'message_padding.dart';
+import 'packet_payload_limits.dart';
 
 /// Broadcast recipient id: all `0xFF`, as bitchat's `SpecialRecipients`.
 final Uint8List kBroadcastRecipient = Uint8List(8)..fillRange(0, 8, 0xFF);
@@ -18,6 +19,8 @@ class BitchatPacket {
     this.signature,
     required this.ttl,
     this.route,
+    this.isRSR = false,
+    this.wireCompressed,
   });
 
   final int version;
@@ -29,6 +32,8 @@ class BitchatPacket {
   Uint8List? signature;
   int ttl;
   final List<Uint8List>? route; // v2 source route, 8 bytes per hop.
+  final bool isRSR;
+  final Uint8List? wireCompressed;
 
   bool get isBroadcast =>
       recipientID == null || _bytesEqual(recipientID!, kBroadcastRecipient);
@@ -36,8 +41,7 @@ class BitchatPacket {
   Uint8List? toBytes({bool padding = true}) =>
       BinaryProtocol.encode(this, padding: padding);
 
-  /// Signing bytes: no signature, TTL 0, and padded like bitchat's `toBinaryDataForSigning`, or interop breaks.
-  Uint8List? toBytesForSigning() => BinaryProtocol.encode(
+  Uint8List? _unsignedEncoding() => BinaryProtocol.encode(
         BitchatPacket(
           version: version,
           type: type,
@@ -48,11 +52,31 @@ class BitchatPacket {
           signature: null,
           ttl: 0,
           route: route,
+          wireCompressed: wireCompressed,
         ),
-        padding: true,
+        padding: false,
       );
 
-  BitchatPacket copyWith({int? ttl, Uint8List? signature}) => BitchatPacket(
+  /// Signing bytes: no signature, TTL 0, and padded like bitchat's `toBinaryDataForSigning`, or interop breaks.
+  Uint8List? toBytesForSigning() {
+    final unsigned = _unsignedEncoding();
+    if (unsigned == null) return null;
+    return MessagePadding.pad(
+        unsigned, MessagePadding.signingBlockSize(unsigned.length));
+  }
+
+  List<Uint8List> signingPreimagesForVerification() {
+    final unsigned = _unsignedEncoding();
+    if (unsigned == null) return const [];
+    final old = MessagePadding.pad(
+        unsigned, MessagePadding.signingBlockSize(unsigned.length));
+    final stride = MessagePadding.pad(
+        unsigned, MessagePadding.optimalBlockSize(unsigned.length));
+    return stride.length == old.length ? [old] : [old, stride];
+  }
+
+  BitchatPacket copyWith({int? ttl, Uint8List? signature, bool? isRSR}) =>
+      BitchatPacket(
         version: version,
         type: type,
         senderID: senderID,
@@ -62,6 +86,8 @@ class BitchatPacket {
         signature: signature ?? this.signature,
         ttl: ttl ?? this.ttl,
         route: route,
+        isRSR: isRSR ?? this.isRSR,
+        wireCompressed: wireCompressed,
       );
 
   static bool _bytesEqual(Uint8List a, Uint8List b) {
@@ -90,6 +116,7 @@ class BinaryProtocol {
   static const int flagHasSignature = 0x02;
   static const int flagIsCompressed = 0x04;
   static const int flagHasRoute = 0x08;
+  static const int flagIsRSR = 0x10;
 
   static final ZLibCodec _rawDeflate = ZLibCodec(raw: true);
 
@@ -107,6 +134,16 @@ class BinaryProtocol {
     final hasSignature = packet.signature != null;
     final hasRoute =
         version >= 2 && packet.route != null && packet.route!.isNotEmpty;
+    final compressed = packet.wireCompressed != null &&
+            packet.wireCompressed!.isNotEmpty
+        ? packet.wireCompressed!
+        : null;
+    if (compressed != null && version < 2 && payload.length > 0xFFFF) {
+      return null;
+    }
+    final body = compressed ?? payload;
+    final bodyLength =
+        body.length + (compressed != null ? (version >= 2 ? 4 : 2) : 0);
 
     final routeBytes =
         hasRoute ? 1 + (packet.route!.length.clamp(0, 255) * senderIdSize) : 0;
@@ -114,7 +151,7 @@ class BinaryProtocol {
         senderIdSize +
         (hasRecipient ? recipientIdSize : 0) +
         routeBytes +
-        payload.length +
+        bodyLength +
         (hasSignature ? signatureSize : 0) +
         16;
 
@@ -129,13 +166,15 @@ class BinaryProtocol {
     if (hasRecipient) flags |= flagHasRecipient;
     if (hasSignature) flags |= flagHasSignature;
     if (hasRoute) flags |= flagHasRoute;
+    if (compressed != null) flags |= flagIsCompressed;
+    if (packet.isRSR) flags |= flagIsRSR;
     buf.u8(flags);
 
     if (version >= 2) {
-      buf.u32(payload.length);
+      buf.u32(bodyLength);
     } else {
-      if (payload.length > 0xFFFF) return null;
-      buf.u16(payload.length);
+      if (bodyLength > 0xFFFF) return null;
+      buf.u16(bodyLength);
     }
 
     buf.bytesFixed(packet.senderID, senderIdSize);
@@ -152,7 +191,14 @@ class BinaryProtocol {
       }
     }
 
-    buf.bytes(payload);
+    if (compressed != null) {
+      if (version >= 2) {
+        buf.u32(payload.length);
+      } else {
+        buf.u16(payload.length);
+      }
+    }
+    buf.bytes(body);
 
     if (hasSignature) {
       buf.bytesFixed(packet.signature!, signatureSize);
@@ -167,17 +213,15 @@ class BinaryProtocol {
   }
 
   /// Tries the raw bytes, then again after stripping padding, as bitchat does.
-  static BitchatPacket? decode(Uint8List data) {
-    final direct = _decodeCore(data);
+  static BitchatPacket? decode(Uint8List data, {bool strict = false}) {
+    final direct = _decodeCore(data, strict);
     if (direct != null) return direct;
-    final unpadded = MessagePadding.unpad(data);
-    if (identical(unpadded, data) || unpadded.length == data.length) {
-      return null;
-    }
-    return _decodeCore(unpadded);
+    final count = MessagePadding.unpaddedCount(data);
+    if (count == null) return null;
+    return _decodeCore(Uint8List.sublistView(data, 0, count), strict);
   }
 
-  static BitchatPacket? _decodeCore(Uint8List raw) {
+  static BitchatPacket? _decodeCore(Uint8List raw, bool strict) {
     try {
       if (raw.length < headerSizeV1 + senderIdSize) return null;
       final r = _ByteReader(raw);
@@ -193,9 +237,11 @@ class BinaryProtocol {
       final hasSignature = (flags & flagHasSignature) != 0;
       final isCompressed = (flags & flagIsCompressed) != 0;
       final hasRoute = version >= 2 && (flags & flagHasRoute) != 0;
+      final isRSR = (flags & flagIsRSR) != 0;
 
       final payloadLength = version >= 2 ? r.u32() : r.u16();
-      if (payloadLength > maxPayloadLength) return null;
+      if (payloadLength > PacketPayloadLimits.maxFramedFileBytes) return null;
+      final typeCap = PacketPayloadLimits.maxPayloadBytes(type);
 
       // Bounds pre-check, as bitchat does, before consuming any section.
       var expected = _headerSize(version) + senderIdSize + payloadLength;
@@ -222,24 +268,30 @@ class BinaryProtocol {
       }
 
       Uint8List payload;
+      Uint8List? wireCompressed;
       if (isCompressed) {
         final lenFieldBytes = version >= 2 ? 4 : 2;
         if (payloadLength < lenFieldBytes) return null;
         final originalSize = version >= 2 ? r.u32() : r.u16();
-        if (originalSize <= 0 || originalSize > maxPayloadLength) return null;
+        if (originalSize <= 0 || originalSize > typeCap) return null;
         final compressedSize = payloadLength - lenFieldBytes;
-        if (compressedSize <= 0) return null;
-        // Decompression-bomb guard, identical ratio to bitchat.
-        if (originalSize / compressedSize > 50000.0) return null;
+        if (compressedSize <= 0 || compressedSize > typeCap) return null;
+        if (originalSize >
+            compressedSize * PacketPayloadLimits.maxDeflateRatio(type)) {
+          return null;
+        }
         final compressed = r.take(compressedSize);
         final expanded = Uint8List.fromList(_rawDeflate.decode(compressed));
         if (expanded.length != originalSize) return null;
         payload = expanded;
+        wireCompressed = compressed;
       } else {
+        if (payloadLength > typeCap) return null;
         payload = r.take(payloadLength);
       }
 
       final signature = hasSignature ? r.take(signatureSize) : null;
+      if (strict && r.offset != raw.length) return null;
 
       return BitchatPacket(
         version: version,
@@ -251,6 +303,8 @@ class BinaryProtocol {
         signature: signature,
         ttl: ttl,
         route: route,
+        isRSR: isRSR,
+        wireCompressed: wireCompressed,
       );
     } catch (_) {
       return null;

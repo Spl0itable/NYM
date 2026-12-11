@@ -392,6 +392,12 @@
         return Math.round(base - r * 7200);
     }
 
+    function bitchatNow(atSec) {
+        const r = crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+        const base = Number(atSec) > 0 ? Number(atSec) : Date.now() / 1000;
+        return Math.round(base + (r * 2 - 1) * 900);
+    }
+
     // Bitchat: HKDF(33-byte compressed shared point, empty salt, "nip44-v2") + XChaCha20-Poly1305
     function encryptBitchat(plaintext, sk, recipientPub) {
         const T = NT();
@@ -411,9 +417,9 @@
         const T = NT();
         const rumor = { created_at: Math.floor(Date.now() / 1000), content: '', tags: [], ...event, pubkey: T.getPublicKey(sk) };
         rumor.id = T.getEventHash(rumor);
-        const seal = T.finalizeEvent({ kind: 13, content: encryptBitchat(JSON.stringify(rumor), sk, recipientPub), created_at: randomNow(atSec), tags: [] }, sk);
+        const seal = T.finalizeEvent({ kind: 13, content: encryptBitchat(JSON.stringify(rumor), sk, recipientPub), created_at: bitchatNow(atSec), tags: [] }, sk);
         const ephSk = T.generateSecretKey();
-        const wrap = { kind: 1059, content: encryptBitchat(JSON.stringify(seal), ephSk, recipientPub), created_at: randomNow(atSec), tags: [['p', recipientPub]], pubkey: T.getPublicKey(ephSk) };
+        const wrap = { kind: 1059, content: encryptBitchat(JSON.stringify(seal), ephSk, recipientPub), created_at: bitchatNow(atSec), tags: [['p', recipientPub]], pubkey: T.getPublicKey(ephSk) };
         return T.finalizeEvent(wrap, ephSk);
     }
 
@@ -596,7 +602,7 @@
     }
 
     root.NymCrypto = {
-        randomNow, encryptBitchat, bitchatWrap, nip59Wrap, minePow, minePowRange, unwrapGiftWrap,
+        randomNow, bitchatNow, encryptBitchat, bitchatWrap, nip59Wrap, minePow, minePowRange, unwrapGiftWrap,
         pqNip59Wrap, pqEncrypt, pqDecrypt, pqConversationKey, isPqPayload,
         isPq2Payload, pq2Seal, pq2Open, pq2Encrypt, pq2Decrypt, pq2LayerKeys,
         pq2Nip59Wrap,

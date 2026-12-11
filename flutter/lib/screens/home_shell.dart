@@ -719,9 +719,9 @@ class HomeShellState extends ConsumerState<HomeShell>
     final meshOpen = _meshShown;
     final kv = ref.read(keyValueStoreProvider);
     final sidebarW = _sidebarW ??= _restoreSidebarWidth();
-    return Row(
+    return Stack(
       children: [
-        Expanded(
+        Positioned.fill(
           child: Listener(
             key: const ValueKey('outsideInfoDock'),
             behavior: HitTestBehavior.translucent,
@@ -779,13 +779,21 @@ class HomeShellState extends ConsumerState<HomeShell>
           ),
         ),
         Expanded(
-          child: meshOpen ? const MeshScreen() : _content(context, useColumns),
+          child: InfoDockSpace(
+            over: !useColumns && !meshOpen,
+            child: meshOpen ? const MeshScreen() : _content(context, useColumns),
+          ),
         ),
               ],
             ),
           ),
         ),
-        const InfoDockHost(),
+        const PositionedDirectional(
+          top: 0,
+          bottom: 0,
+          end: 0,
+          child: InfoDockHost(),
+        ),
       ],
     );
   }

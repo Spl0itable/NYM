@@ -8,6 +8,7 @@ import '../../widgets/nym_icons.dart';
 import '../messages/format/message_content.dart';
 import '../shortcuts/escape_layers.dart';
 import '../../widgets/anchored_popup.dart';
+import '../../widgets/chat/list_anchor.dart';
 import '../../widgets/common/nym_tooltip.dart';
 
 /// Default quick-react emojis, used to pad recents to six.
@@ -318,6 +319,7 @@ void showQuickReactPopup(
   void close() {
     EscapeLayers.remove(layer);
     if (entry.mounted) entry.remove();
+    ListHold.instance.release(entry);
   }
 
   entry = OverlayEntry(
@@ -330,8 +332,8 @@ void showQuickReactPopup(
         onReact(e);
       },
       onMore: () {
-        close();
         onMore();
+        close();
       },
       onMenu: onMenu == null
           ? null
@@ -356,6 +358,7 @@ void showQuickReactPopup(
     ),
   );
   overlay.insert(entry);
+  ListHold.instance.hold(entry);
   layer = EscapeLayers.add(EscapeRank.quickReact, () => entry.mounted, close);
 }
 

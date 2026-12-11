@@ -48,6 +48,16 @@ class BackgroundConnectivityService {
     } catch (_) {}
   }
 
+  Future<bool?> networkUp() async {
+    try {
+      return await _channel.invokeMethod<bool>('networkState');
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Starts the keep-alive; [mesh] adds Android's `connectedDevice` service type. Returns whether it runs.
   Future<bool> start({bool mesh = false}) async {
     if (!isSupported) return false;

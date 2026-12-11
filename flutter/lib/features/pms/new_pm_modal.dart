@@ -15,6 +15,7 @@ import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common/dialog_button.dart';
 import '../../widgets/common/nym_avatar.dart';
+import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import '../../widgets/common/nym_label.dart';
 import '../../widgets/nym_icons.dart';
 import '../groups/group_invite_confirm.dart';
@@ -27,6 +28,7 @@ import '../media_notes/profile_image.dart';
 import '../share/qr_decoder_channel.dart';
 import '../share/share_scanner.dart';
 import '../duo/duo_rail.dart';
+import '../messages/avif_guard.dart' show noAvifNetworkImage;
 
 /// A picked recipient: 64-hex pubkey plus display nym.
 class PmRecipient {
@@ -839,6 +841,8 @@ class _NewPmModalState extends ConsumerState<NewPmModal> {
   Widget _groupMediaSection(NymColors c) {
     final hasBanner = _groupBannerUrl != null;
     final hasAvatar = _groupAvatarUrl != null;
+    final banner = hasBanner ? proxiedAvatarUrl(_groupBannerUrl)! : '';
+    final avatar = hasAvatar ? proxiedAvatarUrl(_groupAvatarUrl)! : '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -868,8 +872,9 @@ class _NewPmModalState extends ConsumerState<NewPmModal> {
                     image: hasBanner
                         ? DecorationImage(
                             // Proxied to hide the user's IP from the image host.
-                            image: NetworkImage(
-                                proxiedAvatarUrl(_groupBannerUrl)!),
+                            image: noAvifNetworkImage(banner,
+                                headers:
+                                    InlineNetworkImage.imageHeadersFor(banner)),
                             fit: BoxFit.cover,
                           )
                         : null,
@@ -905,8 +910,9 @@ class _NewPmModalState extends ConsumerState<NewPmModal> {
                       image: hasAvatar
                           ? DecorationImage(
                               // Proxied to hide the user's IP from the image host.
-                              image: NetworkImage(
-                                  proxiedAvatarUrl(_groupAvatarUrl)!),
+                              image: noAvifNetworkImage(avatar,
+                                  headers: InlineNetworkImage.imageHeadersFor(
+                                      avatar)),
                               fit: BoxFit.cover,
                             )
                           : null,

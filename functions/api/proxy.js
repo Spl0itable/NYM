@@ -7,10 +7,67 @@ import { translateText, translateUiText, MAX_CHARS, PUBLIC_CACHE_TTL } from './_
 const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 
 const ALLOWED_MEDIA_TYPES = new Set([
-  'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/svg+xml',
+  'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml',
   'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime',
   'audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/webm',
 ]);
+
+const AVIF_TYPES = new Set(['image/avif', 'image/avif-sequence']);
+const AVIF_BRANDS = new Set(['avif', 'avis']);
+
+function isAvifPath(url) {
+  try {
+    return /\.avifs?$/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isAvifHead(b) {
+  if (!b || b.length < 12) return false;
+  const at = (i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+  if (at(4) !== 'ftyp') return false;
+  if (AVIF_BRANDS.has(at(8))) return true;
+  const size = ((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3];
+  const end = Math.min(b.length, size >= 16 ? size : b.length);
+  for (let i = 16; i + 4 <= end; i += 4) if (AVIF_BRANDS.has(at(i))) return true;
+  return false;
+}
+
+async function peekHead(body, n) {
+  if (!body) return { head: new Uint8Array(0), body };
+  const reader = body.getReader();
+  const chunks = [];
+  let got = 0;
+  while (got < n) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+  }
+  const head = new Uint8Array(Math.min(got, n));
+  let off = 0;
+  for (const c of chunks) {
+    if (off >= head.length) break;
+    const part = c.subarray(0, head.length - off);
+    head.set(part, off);
+    off += part.length;
+  }
+  const rest = new ReadableStream({
+    start(ctrl) { for (const c of chunks) ctrl.enqueue(c); },
+    async pull(ctrl) {
+      const { done, value } = await reader.read();
+      if (done) ctrl.close();
+      else ctrl.enqueue(value);
+    },
+    cancel(reason) { return reader.cancel(reason); },
+  });
+  return { head, body: rest };
+}
+
+function avifRefused() {
+  return jsonResponse({ error: 'Content type not allowed: image/avif' }, 415);
+}
 
 // No hard size limit; rely on Cloudflare streaming and Range support.
 
@@ -345,6 +402,7 @@ async function handleBlossomUpload(request, serverParam) {
   }
 
   const contentType = (request.headers.get('Content-Type') || UPLOAD_OCTET_STREAM).split(';')[0].trim().toLowerCase();
+  if (AVIF_TYPES.has(contentType)) return avifRefused();
   const allowed = contentType === UPLOAD_OCTET_STREAM ||
     ALLOWED_UPLOAD_PREFIXES.some(p => contentType.startsWith(p));
   if (!allowed) {
@@ -396,6 +454,7 @@ async function handleBlossomMirror(request, serverParam) {
   if (isPrivateUrl(body.url)) {
     return jsonResponse({ error: 'Blocked: private/local addresses not allowed' }, 403);
   }
+  if (isAvifPath(body.url)) return avifRefused();
 
   const resp = await fetch(`${base}/mirror`, {
     method: 'PUT',
@@ -426,6 +485,8 @@ async function handleMediaProxy(targetUrl, request, isEmoji = false) {
   if (isPrivateUrl(targetUrl)) {
     return jsonResponse({ error: 'Blocked: private/local addresses not allowed' }, 403);
   }
+
+  if (isAvifPath(targetUrl)) return avifRefused();
 
   if (isOwnMediaHost(targetUrl, request)) {
     const headers = new Headers(CORS_HEADERS);
@@ -489,6 +550,22 @@ async function handleMediaProxy(targetUrl, request, isEmoji = false) {
     return jsonResponse({ error: 'Content type not allowed: ' + contentType }, 403);
   }
 
+  if (AVIF_TYPES.has(contentType)) {
+    try { await resp.body?.cancel(); } catch { }
+    return avifRefused();
+  }
+
+  let body = resp.body;
+  const fromStart = resp.status === 200 || /^bytes 0-/i.test(contentRange || '');
+  if (fromStart && (!contentType || contentType.startsWith('image/') || contentType === 'application/octet-stream')) {
+    const peeked = await peekHead(body, 64);
+    if (isAvifHead(peeked.head)) {
+      try { await peeked.body.cancel(); } catch { }
+      return avifRefused();
+    }
+    body = peeked.body;
+  }
+
   const headers = new Headers(CORS_HEADERS);
   headers.set('Content-Type', contentType || 'application/octet-stream');
   // Served from our own origin, so neutralize proxied bodies that could execute (SVG/HTML, MIME sniffing).
@@ -513,10 +590,10 @@ async function handleMediaProxy(targetUrl, request, isEmoji = false) {
     if (contentRange) {
       headers.set('Content-Range', contentRange);
     }
-    return new Response(resp.body, { status: 206, headers });
+    return new Response(body, { status: 206, headers });
   }
 
-  return new Response(resp.body, { status: 200, headers });
+  return new Response(body, { status: 200, headers });
 }
 
 // Google endpoint with a retry and a day of edge cache (it rate-limits per colo IP); every failure logs why.

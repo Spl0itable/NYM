@@ -279,16 +279,30 @@ const int kColumnMin = 280;
 const int kColumnMax = 560;
 const int kColumnDefault = 360;
 const int kAddRail = 56;
+const int kColumnMinText = 17;
+const double kColumnMinPerTextPx = 6.5;
 
-int clampColumnWidth(Object? w) {
+int columnMinWidth(num? textSize) {
+  final t = textSize?.toDouble();
+  if (t == null || t.isNaN || t.isInfinite || t <= kColumnMinText) {
+    return kColumnMin;
+  }
+  final px = (kColumnMin + (t - kColumnMinText) * kColumnMinPerTextPx).ceil();
+  return px > kColumnMax ? kColumnMax : px;
+}
+
+int clampColumnWidth(Object? w, {num? textSize}) {
+  final min = columnMinWidth(textSize);
   double? n;
   if (w is num) {
     n = w.toDouble();
   } else if (w is String && w.trim().isNotEmpty) {
     n = double.tryParse(w.trim());
   }
-  if (n == null || n.isNaN || n.isInfinite) return kColumnDefault;
-  return n.clamp(kColumnMin.toDouble(), kColumnMax.toDouble()).round();
+  if (n == null || n.isNaN || n.isInfinite) {
+    return min > kColumnDefault ? min : kColumnDefault;
+  }
+  return n.clamp(min.toDouble(), kColumnMax.toDouble()).round();
 }
 
 const double kHeaderMinTitle = 96;

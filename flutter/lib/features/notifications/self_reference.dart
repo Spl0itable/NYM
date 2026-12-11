@@ -1,5 +1,6 @@
 library;
 
+import '../../core/utils/bitchat_actions.dart';
 import '../../core/utils/nick_parse.dart';
 
 bool mentionsSelf({
@@ -32,7 +33,9 @@ bool contentMentionsSelf({
     }
   }
   final r = selfMentionOf(content, base, pk, known: known);
-  return r.mentioned || r.quoted;
+  if (r.mentioned || r.quoted) return true;
+  return content.trimLeft().startsWith('* ') &&
+      bitchatActionTargets(content, me: base, suffix: nickTail(pk));
 }
 
 final RegExp _ownTag = RegExp(r'#([0-9a-f]{4})$', caseSensitive: false);

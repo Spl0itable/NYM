@@ -103,16 +103,21 @@ List<GeohashChannelPoint> buildGeohashChannels(
   for (final gh in candidates) {
     // Hourly buckets aligned with D1 (index 0 = latest); spam-gated messages don't count.
     final localBuckets = List<int>.filled(24, 0);
+    final heldBuckets = List<int>.filled(24, 0);
     final list = state.messages['#$gh'];
     var newest = state.channelLastActivity['#$gh'] ?? 0;
     if (list != null) {
       for (final m in list) {
-        if (m.spamGated || state.isMessageFiltered(m)) continue;
+        if (m.spamGated) continue;
         final ts = m.timestamp;
-        if (ts <= 0) continue;
-        if (ts > newest) newest = ts;
         var ageH = (nowMs - ts) ~/ (3600 * 1000);
         if (ageH < 0) ageH = 0;
+        if (state.isMessageFiltered(m)) {
+          if (ts > 0 && ageH < 24 && state.firstMsgHeld(m)) heldBuckets[ageH]++;
+          continue;
+        }
+        if (ts <= 0) continue;
+        if (ts > newest) newest = ts;
         if (ageH < 24) localBuckets[ageH]++;
       }
     }
@@ -122,7 +127,7 @@ List<GeohashChannelPoint> buildGeohashChannels(
       final local = localBuckets[i];
       final d1c =
           (d1Buckets != null && i < d1Buckets.length) ? d1Buckets[i] : 0;
-      total += math.max(local, d1c);
+      total += math.max(local, d1c - heldBuckets[i]);
     }
     // D1-active in window but no hourly buckets: plot at the presence floor; real buckets win.
     if (total < 1 && (d1Buckets == null || d1Buckets.isEmpty)) {

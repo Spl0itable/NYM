@@ -7,6 +7,7 @@ Object.assign(NYM.prototype, {
 
     _botContextKeeps(m) {
         if (!m || (m._optimistic && !m.isOwn)) return false;
+        if (m.isOwn && m.deliveryStatus === 'failed') return false;
         if (typeof this.isContentHidden === 'function') return !this.isContentHidden(m);
         return !m._spamGated && !(this.blockedUsers && this.blockedUsers.has(m.pubkey));
     },
@@ -28,14 +29,12 @@ Object.assign(NYM.prototype, {
         this.shareChannel();
     },
 
-    async _handleBotCommand(content, geohash, quoteContext, publishedContent, threadRoot, anon, as, claim) {
+    async _handleBotCommand(content, geohash, quoteContext, publishedContent, threadRoot, as, claim) {
         const typedPubkey = claim ? claim.pubkey : this.pubkey;
         const typedNym = claim ? claim.nym : this.nym;
-        if (!as && typeof this.aiConsentAllowed === 'function' && !this.aiConsentAllowed('nymbot')) return anon ? 'failed' : undefined;
-        const anonModel = anon ? window.NymAnonNymbot : null;
-        if (anon && !anonModel) return 'unavailable';
-        if (!this._getApiHost()) return anon ? 'unavailable' : undefined;
-        if (typeof geohash === 'string' && geohash && !this.isValidChannelTag(geohash)) return anon ? 'unavailable' : undefined;
+        if (!as && typeof this.aiConsentAllowed === 'function' && !this.aiConsentAllowed('nymbot')) return;
+        if (!this._getApiHost()) return;
+        if (typeof geohash === 'string' && geohash && !this.isValidChannelTag(geohash)) return;
         const mentionRegex = /@nymbot(?:#[a-f0-9]{4})?/i;
         if (mentionRegex.test(content) && !content.startsWith('?')) {
             const question = content.replace(mentionRegex, '').trim();
@@ -74,7 +73,7 @@ Object.assign(NYM.prototype, {
             }
             if (!conversation.length && quoteContext) {
                 conversation = this._extractQuoteChain(quoteContext);
-                if (!anon && typeof this._botOwnEntries === 'function') conversation = this._botOwnEntries(conversation, as ? as.pubkey : typedPubkey, storageKey);
+                if (typeof this._botOwnEntries === 'function') conversation = this._botOwnEntries(conversation, as ? as.pubkey : typedPubkey, storageKey);
             }
         }
         let channelMessages = [];
@@ -125,7 +124,7 @@ Object.assign(NYM.prototype, {
                             referencedChannels.add(`#${name}`);
                         }
                     }
-                    if (channelsToFetch.length > 0 && !as && !anon) {
+                    if (channelsToFetch.length > 0 && !as) {
                         for (const ch of channelsToFetch) {
                             this.channelLoadedFromRelays.delete(ch.name);
                             this.subscribeToChannelTargeted(ch.name, ch.type);
@@ -148,7 +147,7 @@ Object.assign(NYM.prototype, {
                     timestamp: m.created_at || 0,
                     isBot: !!m.isBot,
                     channel: chanKey,
-                    ...((anon && m._optimistic) || (as && this._sendAsUnsent(m)) ? { pending: true } : {})
+                    ...(as && this._sendAsUnsent(m) ? { pending: true } : {})
                 }));
                 channelMessages.push(...mapped);
             }
@@ -201,7 +200,7 @@ Object.assign(NYM.prototype, {
                     timestamp: m.created_at || 0,
                     isBot: !!m.isBot,
                     channel: chanKey,
-                    ...((anon && m._optimistic) || (as && this._sendAsUnsent(m)) ? { pending: true } : {})
+                    ...(as && this._sendAsUnsent(m) ? { pending: true } : {})
                 }));
                 channelMessages.push(...mapped);
             }
@@ -219,26 +218,18 @@ Object.assign(NYM.prototype, {
                 }
             });
         }
-        if (anon) {
-            const scrubbed = anonModel.scrubContext({ messages: channelMessages, users: activeUsers, self: [this.pubkey] });
-            channelMessages = scrubbed.messages;
-            activeUsers = scrubbed.users;
-            conversation = conversation.map((e) => ({ author: e.author, text: e.text }));
-        } else if (as) {
+        if (as) {
             channelMessages = channelMessages.filter((m) => !m.pending);
             if (!channelMessages.some((m) => m.pubkey === this.pubkey)) activeUsers = activeUsers.filter((u) => u.pubkey !== this.pubkey);
         }
-        const senderNym = anon
-            ? anonModel.senderNym(anon.nym, anon.pubkey)
-            : (as ? as.nym + '#' + as.pubkey.slice(-4) : String(typedNym || 'nym').replace(/#[0-9a-f]{4}$/i, '') + '#' + this.getPubkeySuffix(typedPubkey));
-        const askerPubkey = anon ? undefined : (as ? as.pubkey : typedPubkey);
-        const relay = as && typeof as.publish === 'function' ? as : (anon ? this._anonBotRelay(anon) : null);
-        if (anon && !relay) return 'failed';
-        const run = this._botChannelRunBegin(geohash, !!anon);
+        const senderNym = as ? as.nym + '#' + as.pubkey.slice(-4) : String(typedNym || 'nym').replace(/#[0-9a-f]{4}$/i, '') + '#' + this.getPubkeySuffix(typedPubkey);
+        const askerPubkey = as ? as.pubkey : typedPubkey;
+        const relay = as && typeof as.publish === 'function' ? as : null;
+        const run = this._botChannelRunBegin(geohash);
         let outcome;
         try {
             const apiHost = this._getApiHost();
-            if (!apiHost) { this._botChannelRunEnd(run); return anon ? 'unavailable' : undefined; }
+            if (!apiHost) { this._botChannelRunEnd(run); return; }
             const resp = await this._edgeFetch(`https://${apiHost}/api/bot`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -260,19 +251,16 @@ Object.assign(NYM.prototype, {
         this._botChannelRunEnd(run);
         if (run && run.landed) return null;
         const failure = ev ? { status: 200, reason: 'error' } : (outcome || { status: 0, reason: 'lost' });
-        if (anon) {
-            return failure.reason === 'timeout' || failure.reason === 'lost' ? 'failed' : anonModel.outcome(failure.status || 0, false) || (failure.status === 200 ? 'failed' : null);
-        }
         this._botChannelFailureNotice(failure);
         return undefined;
     },
 
-    _botChannelRunBegin(geohash, anon) {
+    _botChannelRunBegin(geohash) {
         if (!geohash) return null;
         if (!this._botChannelRuns) this._botChannelRuns = new Map();
         const now = Date.now();
         const run = {
-            channel: geohash, anon: !!anon, startedAt: now, deadline: now + BOT_CHANNEL_RUN_MAX_MS,
+            channel: geohash, startedAt: now, deadline: now + BOT_CHANNEL_RUN_MAX_MS,
             ctrl: typeof AbortController === 'function' ? new AbortController() : null, timer: null, ended: false, timedOut: false
         };
         let set = this._botChannelRuns.get(geohash);
@@ -325,7 +313,7 @@ Object.assign(NYM.prototype, {
         const out = [];
         if (this._botChannelRuns) {
             for (const set of this._botChannelRuns.values()) {
-                for (const r of set) if (!r.anon) out.push(Object.assign({ channel: r.channel, startedAt: r.startedAt, deadline: r.deadline, seenAt: Number.isFinite(r.goneAt) ? r.goneAt : now }, r.remoteId ? { runId: r.remoteId } : {}));
+                for (const r of set) out.push(Object.assign({ channel: r.channel, startedAt: r.startedAt, deadline: r.deadline, seenAt: Number.isFinite(r.goneAt) ? r.goneAt : now }, r.remoteId ? { runId: r.remoteId } : {}));
             }
         }
         try {
@@ -364,7 +352,7 @@ Object.assign(NYM.prototype, {
     _botChannelRunRestore(channel, startedAt, deadline, runId, goneAt) {
         if (!this._botChannelRuns) this._botChannelRuns = new Map();
         const run = {
-            channel, anon: false, startedAt, deadline, ctrl: null, timer: null,
+            channel, startedAt, deadline, ctrl: null, timer: null,
             ended: false, timedOut: false, remoteId: runId, recovered: true, goneAt
         };
         let set = this._botChannelRuns.get(channel);
@@ -378,7 +366,7 @@ Object.assign(NYM.prototype, {
         const f = failure || {};
         let text = null;
         if (f.reason === 'rate' || f.status === 429) text = 'Too many requests to Nymbot right now. Try again in a minute.';
-        else if (f.reason === 'timeout' || f.reason === 'lost' || !f.status || f.status >= 500 || f.status === 200) text = "Nymbot couldn't answer that one. Try again.";
+        else if (f.reason === 'timeout' || f.reason === 'lost' || f.reason === 'blocked' || !f.status || f.status >= 500 || f.status === 200) text = "Nymbot couldn't answer that one. Try again.";
         if (!text) return;
         const shown = typeof this.uiText === 'function' ? this.uiText(text) : text;
         if (typeof this.showToast === 'function') this.showToast(shown);
@@ -389,7 +377,7 @@ Object.assign(NYM.prototype, {
         const type = (resp.headers && typeof resp.headers.get === 'function' && resp.headers.get('content-type')) || '';
         if (!/ndjson/i.test(type)) {
             const data = await resp.json();
-            return data && data.event ? { status: resp.status, event: data.event } : { status: resp.status, reason: 'error' };
+            return data && data.event ? { status: resp.status, event: data.event } : { status: resp.status, reason: resp.status === 422 && data && data.error === 'Reply blocked' ? 'blocked' : 'error' };
         }
         const handle = (line) => {
             if (!line || typeof line !== 'object') return null;
@@ -406,11 +394,11 @@ Object.assign(NYM.prototype, {
                     run.deadline = Math.min(run.deadline, Date.now() + limit);
                     this._botChannelRunArm(run);
                 }
-                if (run && !run.ended && !run.anon) this._botChannelRunsSave();
+                if (run && !run.ended) this._botChannelRunsSave();
                 this._botThinkingPaint(geohash);
                 return null;
             }
-            if (line.state === 'failed') return { status: Number(line.status) || 0, reason: line.reason === 'rate' || line.reason === 'timeout' ? line.reason : 'error' };
+            if (line.state === 'failed') return { status: Number(line.status) || 0, reason: line.reason === 'rate' || line.reason === 'timeout' || line.reason === 'blocked' ? line.reason : 'error' };
             return null;
         };
         const parse = (raw) => { try { return JSON.parse(raw); } catch (_) { return null; } };
@@ -458,19 +446,6 @@ Object.assign(NYM.prototype, {
         if (typeof this.channelWire === 'function' && this.channelWire(chan).isGeohash && typeof this.ensureGeoRelayDelivery === 'function') {
             this.ensureGeoRelayDelivery(ev, chan);
         }
-    },
-
-    _anonBotRelay(anon) {
-        const lane = anon && anon.lane;
-        if (!lane) return null;
-        if (!Array.isArray(anon.sends)) anon.sends = [];
-        return {
-            publish: (ev) => {
-                const sent = Promise.resolve(anon.posted).catch(() => false).then(() => lane.publish(ev)).catch(() => null);
-                anon.sends.push(sent);
-                return sent;
-            },
-        };
     },
 
     async _botChannelPublishReply(ev, as, landed) {
@@ -898,7 +873,8 @@ Object.assign(NYM.prototype, {
     async cmdLeave() {
         if (this.inPMMode) {
             if (this.currentGroup) {
-                this.leaveGroup(this.currentGroup);
+                if (this._groupLeaveNeedsNewOwner(this.currentGroup)) this.groupCtxPickOwnerToLeave(this.currentGroup);
+                else this.leaveGroup(this.currentGroup);
             } else if (this.currentPM) {
                 this.deletePMDirect(this.currentPM);
             }
@@ -913,7 +889,7 @@ Object.assign(NYM.prototype, {
         this.removeChannel(this.currentChannel, this.currentGeohash);
     },
 
-    async cmdNick(args) {
+    async cmdNick(args, opts) {
         if (!args) {
             this.displaySystemMessage('Usage: /nick newnym');
             return;
@@ -969,6 +945,8 @@ Object.assign(NYM.prototype, {
 
         this.updateStoredNymsForPubkey(this.pubkey, newNym);
         this.updatePMNicknameFromProfile(this.pubkey, newNym);
+
+        if (opts && opts.defer) return;
 
         await this.saveToNostrProfile({ chosenName: true });
 
@@ -1443,32 +1421,47 @@ Object.assign(NYM.prototype, {
     async _sendActionEmote(kind, targetPubkey, targetNym, fallback) {
         const A = window.NymBitchatActions;
         const key = !this.inPMMode ? (this.currentGeohash || this.currentChannel) : null;
-        const wire = key && typeof this.channelWire === 'function' ? this.channelWire(key) : null;
-        if (!A || !wire || wire.kind !== 20000) return this._sendToCurrentTarget(fallback);
         const target = targetPubkey
             ? window.NymNickParse.mentionText(targetNym, targetPubkey).slice(1)
             : String(targetNym || '').replace(/^@/, '');
-        const viaMesh = typeof this.meshShouldCarry === 'function' && this.meshShouldCarry(key);
-        const actor = viaMesh && this._mesh && typeof this._mesh._displayNickname === 'function'
-            ? this._mesh._displayNickname()
-            : this._wireNym(this.pubkey, this.nym);
-        const content = A.build(kind, actor, target);
-        if (viaMesh && typeof this._sendChannelOverMesh === 'function') return this._sendChannelOverMesh(content, key, null);
-        return this.publishMessage(content, key, key);
+        const pm = this.inPMMode && !this.currentGroup ? String(this.currentPM || '') : '';
+        if (pm && typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(pm)) return this._sendToCurrentTarget(fallback);
+        const viaMesh = /^mesh:[0-9a-f]{16}$/.test(pm) || !!this._meshPmPeerForSend() || (!!key && typeof this.meshShouldCarry === 'function' && this.meshShouldCarry(key));
+        const actor = viaMesh
+            ? (this._mesh && typeof this._mesh._displayNickname === 'function' ? this._mesh._displayNickname() : '')
+            : (typeof this._wireNym === 'function' ? this._wireNym(this.pubkey, this.nym) : A && A.stripSuffix(this.nym));
+        const content = A && actor ? A.build(kind, actor, target) : null;
+        if (!content) return this._sendToCurrentTarget(fallback);
+        if (viaMesh && key && typeof this._sendChannelOverMesh === 'function') return this._sendChannelOverMesh(content, key, null);
+        return this._sendToCurrentTarget(content);
+    },
+
+    _meshPmPeerForSend() {
+        return (!this.connected && this.inPMMode && !this.currentGroup && this.currentPM
+            && typeof this.meshPmPeerId === 'function') ? this.meshPmPeerId(this.currentPM) : null;
     },
 
     async _sendToCurrentTarget(content) {
+        const threadRoot = typeof this._threadRootForSend === 'function' ? (this._threadRootForSend() || null) : null;
+        const opts = threadRoot ? { threadRoot } : undefined;
         if (this.inPMMode && this.currentGroup) {
-            return this.sendGroupMessage(content, this.currentGroup);
+            return this.sendGroupMessage(content, this.currentGroup, opts);
+        }
+        const meshPm = this._meshPmPeerForSend();
+        if (meshPm && typeof this.sendPMOverMesh === 'function') {
+            return this.sendPMOverMesh(content, this.currentPM, meshPm);
         }
         if (this.inPMMode && this.currentPM) {
-            return this.sendPM(content, this.currentPM);
+            return this.sendPM(content, this.currentPM, opts);
+        }
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(this.currentGeohash || this.currentChannel)) {
+            return this._sendChannelOverMesh(content, window.NymMeshChannel.KEY);
         }
         if (this.currentGeohash) {
-            return this.publishMessage(content, this.currentGeohash, this.currentGeohash);
+            return this.publishMessage(content, this.currentGeohash, this.currentGeohash, null, threadRoot);
         }
         if (this.currentChannel) {
-            return this.publishMessage(content, this.currentChannel, this.currentChannel);
+            return this.publishMessage(content, this.currentChannel, this.currentChannel, null, threadRoot);
         }
         throw new Error('No active conversation to send to');
     },

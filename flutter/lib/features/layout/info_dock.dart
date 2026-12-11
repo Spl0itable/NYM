@@ -34,6 +34,36 @@ class DockedInfo {
 
 final infoDockProvider = StateProvider<DockedInfo?>((ref) => null);
 
+final ValueNotifier<double> infoDockCover = ValueNotifier<double>(0);
+
+class InfoDockInset extends InheritedWidget {
+  const InfoDockInset({super.key, required this.end, required super.child});
+
+  final double end;
+
+  static double endOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<InfoDockInset>()?.end ?? 0;
+
+  static EdgeInsets of(BuildContext context) =>
+      EdgeInsetsDirectional.only(end: endOf(context))
+          .resolve(Directionality.of(context));
+
+  @override
+  bool updateShouldNotify(InfoDockInset oldWidget) => oldWidget.end != end;
+}
+
+class InfoDockClear extends StatelessWidget {
+  const InfoDockClear({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsetsDirectional.only(end: InfoDockInset.endOf(context)),
+        child: child,
+      );
+}
+
 class InfoDock {
   InfoDock._();
 

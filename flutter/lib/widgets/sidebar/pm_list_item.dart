@@ -36,6 +36,7 @@ class PMListItem extends ConsumerWidget {
     required this.textSize,
     required this.onTap,
     this.mesh = false,
+    this.meshRelayed = false,
     this.reorder = true,
   });
 
@@ -47,6 +48,8 @@ class PMListItem extends ConsumerWidget {
   final VoidCallback onTap;
 
   final bool mesh;
+
+  final bool meshRelayed;
 
   final bool reorder;
 
@@ -179,7 +182,8 @@ class PMListItem extends ConsumerWidget {
                           Padding(
                             padding: const EdgeInsets.only(left: 4),
                             child: NymSvgIcon(NymIcons.bluetooth,
-                                size: 12, color: c.primary),
+                                size: 12,
+                                color: meshRelayed ? c.textDim : c.primary),
                           ),
                       ],
                     ),

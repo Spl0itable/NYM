@@ -15,6 +15,7 @@ import '../../widgets/common/app_dialog.dart';
 import '../../state/nostr_controller.dart';
 import '../duo/duo_rail.dart';
 import '../i18n/i18n.dart';
+import '../messages/avif.dart' show isAvifData;
 import '../mesh/mesh_controller.dart';
 import 'media_note_files.dart';
 import 'media_note_host.dart';
@@ -294,7 +295,10 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> {
   @override
   Widget build(BuildContext context) {
     Widget media;
-    if (widget.kind == 'photo') {
+    if (widget.kind == 'photo' && isAvifData(widget.bytes)) {
+      media = const Icon(Icons.broken_image_outlined,
+          color: Colors.white, size: 64);
+    } else if (widget.kind == 'photo') {
       media = Image.memory(widget.bytes, fit: BoxFit.contain, gaplessPlayback: true);
     } else if (widget.kind == 'video') {
       final v = _video;

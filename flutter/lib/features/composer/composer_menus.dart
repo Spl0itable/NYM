@@ -62,13 +62,6 @@ class ComposerIcons {
       '<circle cx="12" cy="12" r="9"/>'
       '<polyline points="12 7 12 12 15 14"/></svg>';
 
-  static const String anon =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-      'stroke-linecap="round" stroke-linejoin="round">'
-      '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>'
-      '<circle cx="12" cy="12" r="3"/>'
-      '<line x1="3" y1="21" x2="21" y2="3"/></svg>';
-
   static const Map<String, String> attach = {
     'photo': NymIcons.composerImage,
     'file': NymIcons.composerFile,
@@ -78,7 +71,7 @@ class ComposerIcons {
     'event': event,
   };
 
-  static const Map<String, String> send = {'later': clock, 'anon': anon};
+  static const Map<String, String> send = {'later': clock};
 }
 
 const Map<String, String> kAttachLabels = {

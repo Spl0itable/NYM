@@ -486,8 +486,9 @@
             const esc = (s) => this.escapeHtml(String(s));
             return new Promise((resolve) => {
                 const { modal, body } = this._ctModal('gtInvitePreviewModal', this._gx('Join group'));
-                const banner = p.banner ? `<div class="gt-inv-banner"><img src="${esc(this.getProxiedMediaUrl(p.banner))}" alt="" data-error-action="groupImgError"></div>` : '<div class="gt-inv-banner gt-inv-banner-empty"></div>';
-                const avatar = p.avatar ? `<img class="gt-inv-avatar" src="${esc(this.getProxiedMediaUrl(p.avatar))}" alt="" data-error-action="groupImgError">` : `<span class="gt-inv-avatar gt-inv-avatar-empty">${ICONS.requests}</span>`;
+                const noAvif = (u) => (u && !(typeof this._mediaIsAvif === 'function' && this._mediaIsAvif(u)) ? u : '');
+                const banner = noAvif(p.banner) ? `<div class="gt-inv-banner"><img src="${esc(this.getProxiedMediaUrl(p.banner))}" alt="" data-error-action="groupImgError"></div>` : '<div class="gt-inv-banner gt-inv-banner-empty"></div>';
+                const avatar = noAvif(p.avatar) ? `<img class="gt-inv-avatar" src="${esc(this.getProxiedMediaUrl(p.avatar))}" alt="" data-error-action="groupImgError">` : `<span class="gt-inv-avatar gt-inv-avatar-empty">${ICONS.requests}</span>`;
                 const capMax = this.MAX_GROUP_MEMBERS || 100;
                 const full = p.memberCount != null && p.memberCount >= capMax;
                 const members = p.memberCount == null ? '' : `<div class="gt-inv-members">${esc(this._gx('{n}/{max} members', { n: p.memberCount, max: capMax }) + (full ? ' · ' + this._gx('Full') : ''))}</div>`;

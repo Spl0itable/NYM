@@ -21,6 +21,7 @@ class ContentFilterCtx {
     this.quiet,
     this.spam,
     this.gated,
+    this.held,
     this.nymOf,
   });
 
@@ -39,6 +40,7 @@ class ContentFilterCtx {
   final bool Function(Object? ref)? quiet;
   final bool Function(Object? ref)? spam;
   final bool Function(Object? ref)? gated;
+  final bool Function(String pubkey)? held;
   final String Function(String pubkey)? nymOf;
 }
 
@@ -160,7 +162,9 @@ abstract final class ContentFilter {
       final self = c.self.toLowerCase();
       return carried.any((p) =>
           !(self.isNotEmpty && p == self) &&
-          (c.blockedUsers.contains(p) || c.muted?.call(p) == true));
+          (c.blockedUsers.contains(p) ||
+              c.muted?.call(p) == true ||
+              c.held?.call(p) == true));
     }
     for (final p in c.blockedUsers) {
       if (p.length >= 4 && p.substring(p.length - 4).toLowerCase() == sfx) {

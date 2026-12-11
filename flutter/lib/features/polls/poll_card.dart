@@ -16,6 +16,7 @@ import '../../state/settings_provider.dart';
 import '../../widgets/chat/bitchat_user_color.dart';
 import '../../widgets/chat/message_row.dart'
     show formatTime, formatFullTimestamp;
+import '../../widgets/common/irc_tag_row.dart';
 import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/context_menu/context_menu_actions.dart';
 import '../../widgets/context_menu/context_menu_panel.dart';
@@ -136,45 +137,53 @@ class _PollCardState extends ConsumerState<PollCard> {
         controller.isVerifiedBot(poll.pubkey);
     final brackets = !settings.useBubbles;
 
+    final authorName = NymLabel(baseNym,
+        suffix: suffix,
+        style: authorStyle,
+        genesis: hasGenesisFlair(cosmetics));
     // Order: avatar, `<`, nym#suffix, flair, verified, supporter, `>`.
+    final authorParts = <Widget>[
+      NymAvatar(
+          seed: poll.pubkey,
+          size: 18,
+          imageUrl: authorPic,
+          ring: c.avatarRing,
+          ringId: cosmetics.ringId),
+      const SizedBox(width: 4),
+      if (brackets)
+        Text('<', style: TextStyle(color: authorColor, fontSize: fontSize)),
+      if (brackets)
+        IrcTagPart(fit: IrcTagFit.name, child: authorName)
+      else
+        Flexible(child: authorName),
+      if (cosmetics.flairId != null && cosmetics.flairId!.isNotEmpty)
+        FlairBadge(
+          flairId: cosmetics.flairId!,
+          edition: cosmetics.flairId == 'flair-genesis'
+              ? cosmetics.genesisEdition
+              : null,
+          size: 20,
+        ),
+      if (isVerified) ...[
+        const SizedBox(width: 4),
+        const VerifiedBadge(size: 20),
+      ],
+      if (cosmetics.supporter)
+        if (brackets)
+          const IrcTagPart(
+              fit: IrcTagFit.badges,
+              child: SupporterBadge(height: 20, fit: true))
+        else
+          const SupporterBadge(height: 20),
+      if (brackets)
+        Text('>', style: TextStyle(color: authorColor, fontSize: fontSize)),
+    ];
     final authorLine = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _openAuthorMenu(context, selfPubkey),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          NymAvatar(
-              seed: poll.pubkey,
-              size: 18,
-              imageUrl: authorPic,
-              ring: c.avatarRing,
-              ringId: cosmetics.ringId),
-          const SizedBox(width: 4),
-          if (brackets)
-            Text('<', style: TextStyle(color: authorColor, fontSize: fontSize)),
-          Flexible(
-            child: NymLabel(baseNym,
-                suffix: suffix,
-                style: authorStyle,
-                genesis: hasGenesisFlair(cosmetics)),
-          ),
-          if (cosmetics.flairId != null && cosmetics.flairId!.isNotEmpty)
-            FlairBadge(
-              flairId: cosmetics.flairId!,
-              edition: cosmetics.flairId == 'flair-genesis'
-                  ? cosmetics.genesisEdition
-                  : null,
-              size: 20,
-            ),
-          if (isVerified) ...[
-            const SizedBox(width: 4),
-            const VerifiedBadge(size: 20),
-          ],
-          if (cosmetics.supporter) const SupporterBadge(height: 20),
-          if (brackets)
-            Text('>', style: TextStyle(color: authorColor, fontSize: fontSize)),
-        ],
-      ),
+      child: brackets
+          ? IrcTagRow(children: authorParts)
+          : Row(mainAxisSize: MainAxisSize.min, children: authorParts),
     );
 
     final pollContainer = Container(

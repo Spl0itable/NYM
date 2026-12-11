@@ -8,12 +8,11 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart'
-    show DefaultCacheManager;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 
 import '../../services/api/api_config.dart';
+import 'avif.dart';
 import 'blurred_image.dart';
 import 'cover_resize_image.dart';
 
@@ -171,14 +170,12 @@ class InlineNetworkImage extends StatefulWidget {
   static const Map<String, String> imageFetchHeaders = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
         'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-    'Accept':
-        'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+    'Accept': 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
   };
 
   static final Map<String, String> apiImageFetchHeaders = {
     'User-Agent': ApiConfig.userAgent,
-    'Accept':
-        'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+    'Accept': 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
   };
 
   static Map<String, String> imageHeadersFor(String url) {
@@ -250,6 +247,7 @@ class InlineNetworkImage extends StatefulWidget {
 
   static Future<_Decoded?> _fetchAndDecode(String url) async {
     Uint8List bytes;
+    if (isAvifUrl(url)) return null;
     if (isInlineDataUrl(url)) {
       final inline = _inlineBytes(url);
       if (inline == null) return null;
@@ -268,6 +266,7 @@ class InlineNetworkImage extends StatefulWidget {
         }());
         return resp.statusCode == 200 ? null : _notDownloaded;
       }
+      if (isAvifContentType(resp.headers['content-type'])) return null;
       bytes = resp.bodyBytes;
     } catch (e) {
       assert(() {
@@ -284,7 +283,8 @@ class InlineNetworkImage extends StatefulWidget {
     if (known != null) return known;
     Uint8List bytes;
     try {
-      final info = await DefaultCacheManager().getFileFromMemory(url);
+      final info = await CachedNetworkImageProvider.defaultCacheManager
+          .getFileFromMemory(url);
       if (info == null) return null;
       final head = BytesBuilder(copy: false);
       await info.file.openRead(0, 515).forEach(head.add);
@@ -302,6 +302,9 @@ class InlineNetworkImage extends StatefulWidget {
   }
 
   static Future<_Decoded?> _decodeBytes(Uint8List bytes) async {
+    if (isAvifBytes(bytes.length > 64 ? bytes.sublist(0, 64) : bytes)) {
+      return null;
+    }
     if (_looksLikeSvg(bytes)) {
       final body = _hasBom(bytes) ? Uint8List.sublistView(bytes, 3) : bytes;
       try {
@@ -437,14 +440,14 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
     });
   }
 
-  Widget _fallback(BuildContext context) {
+  Widget _fallback(BuildContext context, {bool retry = true}) {
     // Remaining mirrors take priority over the broken-image state.
     if (_srcIndex < widget.fallbackUrls.length) {
       _advanceFallback();
       return widget.placeholder ??
           SizedBox(width: widget.width, height: widget.height);
     }
-    _scheduleRetry();
+    if (retry) _scheduleRetry();
     if (widget.errorChild != null) return widget.errorChild!;
     return SizedBox(
       width: widget.width,
@@ -566,6 +569,7 @@ class _InlineNetworkImageState extends State<InlineNetworkImage> {
         errorBuilder: (ctx, _, _) => _fallback(ctx),
       );
     }
+    if (isAvifUrl(_baseUrl)) return _fallback(context, retry: false);
     final url = _effectiveUrl;
     final downloadedSvg =
         widget.profileImage ? InlineNetworkImage._downloadedSvg[url] : null;

@@ -9,17 +9,6 @@ Object.assign(NYM.prototype, {
         return !!(m.pubkey && this.isBotAnonPubkey(m.pubkey)) || !!(m.conversationPubkey && this.isBotAnonPubkey(m.conversationPubkey));
     },
 
-    _noteLocalEcho(id) {
-        if (!id) return;
-        if (!this._localEchoIds) this._localEchoIds = new Set();
-        this._localEchoIds.add(id);
-        if (this._localEchoIds.size > 500) this._localEchoIds.delete(this._localEchoIds.values().next().value);
-    },
-
-    _localEchoReturned(id) {
-        if (this._localEchoIds && this._localEchoIds.size) this._localEchoIds.delete(id);
-    },
-
     _zapAnonLane(messageId) {
         return !!(messageId && typeof this._anonLaneMsg === 'function' && this._anonLaneMsg(messageId));
     },
@@ -33,7 +22,7 @@ Object.assign(NYM.prototype, {
     _zapLookupSkip(m) {
         if (!m || this._anonNymbotMessage(m)) return true;
         if (m._optimistic) return true;
-        if (this._localEchoIds && this._localEchoIds.has(m.id)) return true;
+        if (m.isOwn && m.deliveryStatus === 'failed') return true;
         return !!(this._sendAsEchoes instanceof Map && this._sendAsEchoes.has(m.id));
     },
 

@@ -24,8 +24,8 @@
         if (tools) out.push(x.saved ? 'unsave' : 'save');
         if (tools && x.keepOffered) out.push(x.kept ? 'unkeep' : 'keep');
         if (!x.self && x.id && x.author && !x.anonLane) out.push('zap');
-        if (x.self && x.id && x.content && !x.anonLane) out.push('edit');
-        if (x.id && !x.anonLane && (x.self || x.modDelete)) out.push('delete');
+        if (x.self && x.id && x.content && !x.anonLane && !x.bluetooth) out.push('edit');
+        if (x.id && !x.anonLane && !x.bluetooth && (x.self || x.modDelete)) out.push('delete');
         if (x.edited && x.id) out.push('editHistory');
         if (x.hexId) out.push('eventDetails');
         if (!x.self && x.author && !x.noReport) out.push('report');
@@ -97,7 +97,7 @@
         }
     }
 
-    const IMAGE_URL = /(https?:\/\/[^\s#]+\.(?:png|jpe?g|gif|webp|avif)(?:\?[^\s#]*)?)(?:#\S*)?(?=\s|$)/i;
+    const IMAGE_URL = /(https?:\/\/[^\s#]+\.(?:png|jpe?g|gif|webp)(?:\?[^\s#]*)?)(?:#\S*)?(?=\s|$)/i;
     const IMAGE_URL_G = new RegExp(IMAGE_URL.source, 'gi');
     const VIDEO_URL_G = /(https?:\/\/[^\s#]+\.(?:mp4|webm|mov|m4v)(?:\?[^\s#]*)?)(?:#\S*)?(?=\s|$)/gi;
 

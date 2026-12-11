@@ -48,8 +48,10 @@ import '../features/emoji/emoji_prefetch.dart' show scheduleCustomEmojiPrefetch;
 import '../features/groups/group_invited.dart';
 import '../features/groups/group_logic.dart';
 import '../features/i18n/i18n.dart';
+import '../features/messages/avif.dart' show isAvifUrl;
 import '../features/messages/bridge_block.dart';
 import '../features/messages/encrypted_blob.dart';
+import '../features/messages/first_msg_gate.dart';
 import '../features/messages/server_quiet.dart';
 import '../services/filter/content_filter.dart';
 import '../features/messages/spam_filter.dart';
@@ -58,6 +60,7 @@ import '../features/notifications/notify_view.dart';
 import '../features/nymbot/bot_runs.dart' show anchorBotReply;
 import '../features/shop/shop_purchase_policy.dart' show iosBotBuyRewrite;
 import '../features/messages/trust_graph.dart';
+import '../features/mesh/mesh_channel.dart' show isBluetoothMeshChannel;
 import '../features/pms/last_seen.dart';
 import '../features/presence/geo_presence.dart';
 import '../features/presence/nyms_online.dart' show channelOnlineNymsCount;
@@ -171,6 +174,10 @@ String appVerifiedFilter = 'off';
 
 AttestRegistry appAttestRegistry = AttestRegistry();
 String appAttestAuthority = '';
+
+bool appFirstMsgFilter = false;
+FirstMsgGate appFirstMsgGate = FirstMsgGate();
+bool Function(String pubkey)? appOwnOtherKey;
 
 /// Whether [pubkey] clears [appVerifiedFilter]; self, friends and Nymbot always pass.
 bool passesVerifiedFilter(
@@ -525,12 +532,53 @@ class AppState {
                 aggressive: appSpamFilterAggressive),
         gated: (r) =>
             r is Message &&
-            clientGatesActive &&
-            nymVouchSpamGateEnabled &&
-            isSpamGated(r,
-                verifiedDeveloper: kVerifiedDeveloperPubkey,
-                verifiedBots: kVerifiedBotPubkeys),
+            ((clientGatesActive &&
+                    nymVouchSpamGateEnabled &&
+                    isSpamGated(r,
+                        verifiedDeveloper: kVerifiedDeveloperPubkey,
+                        verifiedBots: kVerifiedBotPubkeys)) ||
+                firstMsgHeld(r)),
+        held: firstMsgHeldKey,
       );
+
+  bool _firstMsgExempt(String pk) {
+    if (pk.isEmpty || pk == selfPubkey) return true;
+    if (kVerifiedBotPubkeys.contains(pk) || pk == kVerifiedDeveloperPubkey) {
+      return true;
+    }
+    if (friends.contains(pk)) return true;
+    if (appAttestRegistry.tierOf(pk) != null) return true;
+    for (final c in pmConversations) {
+      if (c.pubkey == pk) return true;
+    }
+    return appOwnOtherKey?.call(pk) ?? false;
+  }
+
+  bool firstMsgHeldKey(String pk) {
+    if (!appFirstMsgFilter || pk.isEmpty) return false;
+    if (appFirstMsgGate.isKnown(pk)) return false;
+    return !_firstMsgExempt(pk);
+  }
+
+  bool firstMsgHeld(Message m) {
+    if (!appFirstMsgFilter) return false;
+    if (m.isOwn || m.isPM || m.isGroup || m.viaMesh || m.isSystemRow) {
+      return false;
+    }
+    if (m.nymClient) return false;
+    if ((m.geohash ?? '').isEmpty && (m.channel ?? '').isEmpty) return false;
+    return firstMsgHeldKey(m.pubkey);
+  }
+
+  bool firstMsgHeldEvent(NostrEvent ev, {int posts = 1}) {
+    if (posts >= 2) return false;
+    if (FirstMsgGate.nymchatSender(ev.tags,
+        verified: appAttestRegistry.tierOf(ev.pubkey) != null,
+        powBits: validatedPowBits(ev.tags, ev.id))) {
+      return false;
+    }
+    return firstMsgHeldKey(ev.pubkey);
+  }
 
   CfItem _liveItem(Message m) {
     if (m.isOwn || m.isSystemRow) return cfItem(m);
@@ -1608,6 +1656,155 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   Set<String> Function()? ownKeysGate;
 
+  void Function()? onFirstMsgChanged;
+
+  final Map<String, Set<String>> _firstMsgRooms = <String, Set<String>>{};
+
+  void _noteFirstMsgRoom(String pk, String key) {
+    if (pk.isEmpty || key.isEmpty) return;
+    var rooms = _firstMsgRooms[pk];
+    if (rooms == null) {
+      rooms = <String>{};
+      _firstMsgRooms[pk] = rooms;
+      final max = appFirstMsgGate.limits.pendingMax;
+      if (_firstMsgRooms.length > max) {
+        for (final k in _firstMsgRooms.keys.toList()) {
+          if (_firstMsgRooms.length <= max) break;
+          if (k != pk && !appFirstMsgGate.isPending(k)) _firstMsgRooms.remove(k);
+        }
+        while (_firstMsgRooms.length > max) {
+          _firstMsgRooms.remove(_firstMsgRooms.keys.first);
+        }
+      }
+    }
+    rooms.add(key);
+  }
+
+  int _firstMsgHeldAt(String key) {
+    if (!appFirstMsgFilter) return 0;
+    final list = state.messages[key];
+    if (list == null) return 0;
+    var at = 0;
+    for (final m in list) {
+      if (m.createdAt > at && state.firstMsgHeld(m)) at = m.createdAt;
+    }
+    return at;
+  }
+
+  bool _firstMsgCovers(String key, int ms) {
+    if (ms <= 0) return false;
+    final at = _firstMsgHeldAt(key);
+    return at > 0 && at * 1000 >= ms;
+  }
+
+  void _noteFirstMsg(String pk, String id, int at, String key,
+      {bool nymchat = false}) {
+    final nym = nymchat || appAttestRegistry.tierOf(pk) != null;
+    final r = appFirstMsgGate.admit(pk, id, at, nymchat: nym);
+    if (r == 'first' || r == 'promoted' || r == 'nymchat') {
+      onFirstMsgChanged?.call();
+    }
+    if (r == 'first') _noteFirstMsgRoom(pk, key);
+    if (r == 'promoted' ||
+        (r == 'nymchat' && _firstMsgRooms.containsKey(pk))) {
+      _revealFirstMsg(pk);
+    }
+  }
+
+  void _revealFirstMsg(String pk) {
+    _visibilityChanged();
+    final rooms = _firstMsgRooms.remove(pk) ??
+        {
+          for (final e in state.messages.entries)
+            if (e.key.startsWith('#') && e.value.any((m) => m.pubkey == pk))
+              e.key,
+        };
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final key in rooms) {
+      final list = state.messages[key];
+      if (list == null || !key.startsWith('#')) continue;
+      final k = key.substring(1);
+      Message? first;
+      var newest = 0;
+      for (final m in list) {
+        if (m.pubkey != pk || m.isOwn || state.isMessageFiltered(m)) continue;
+        first ??= m;
+        if (m.timestamp > newest) newest = m.timestamp;
+      }
+      if (first == null) continue;
+      if (newest > (state.channelLastActivity[key] ?? 0)) {
+        state.channelLastActivity[key] = newest;
+      }
+      final u = state.users[pk];
+      if (u != null) {
+        u.lastSeen = mergeLastSeen(u.lastSeen, newest, nowMs);
+        u.channels.add(k.toLowerCase());
+        u.postedIn.add(k.toLowerCase());
+        _notePerson(k.toLowerCase(), pk);
+      }
+      _recountChannelSoon(key);
+      if (_hasChannel(k) ||
+          state.blockedChannels.contains(k) ||
+          state.hiddenChannels.contains(k)) {
+        continue;
+      }
+      final isGeo = (first.geohash ?? '').isNotEmpty;
+      _addChannelEntry(ChannelEntry(
+        channel: first.channel ?? (isGeo ? first.geohash! : k),
+        geohash: isGeo ? first.geohash! : '',
+      ));
+    }
+    _scheduleEmit();
+  }
+
+  void setFirstMsgFilter(bool on) {
+    if (appFirstMsgFilter == on) return;
+    appFirstMsgFilter = on;
+    recountForFilters();
+    _scheduleEmit();
+  }
+
+  void hydrateFirstMsg(
+    Map<String, dynamic>? saved,
+    Map<String, List<Message>> restored, {
+    Set<String> trusted = const <String>{},
+  }) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final seen = <Message>[
+      for (final e in restored.entries)
+        if (!e.key.startsWith('pm-') && !e.key.startsWith('group-'))
+          for (final m in e.value)
+            if (!m.isOwn &&
+                !m.isPM &&
+                !m.isGroup &&
+                m.id.isNotEmpty &&
+                m.pubkey.isNotEmpty &&
+                m.pubkey != state.selfPubkey)
+              m,
+    ];
+    if (saved != null) {
+      appFirstMsgGate.load(saved);
+      for (final m in seen) {
+        appFirstMsgGate.admit(m.pubkey, m.id, m.createdAt,
+            nymchat: m.nymClient);
+      }
+      for (final e in restored.entries) {
+        if (e.key.startsWith('pm-') || e.key.startsWith('group-')) continue;
+        for (final m in e.value) {
+          if (appFirstMsgGate.isPending(m.pubkey)) {
+            _noteFirstMsgRoom(m.pubkey, e.key);
+          }
+        }
+      }
+    } else {
+      appFirstMsgGate.seed([for (final m in seen) m.pubkey], now);
+      appFirstMsgGate.seed(trusted, now);
+    }
+    appFirstMsgGate.prune(now);
+    recountForFilters();
+    _scheduleEmit();
+  }
+
   final Set<String> _unreadRecountPending = <String>{};
 
   int channelReadMark(String key) {
@@ -1653,7 +1850,8 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (m.createdAt <= lastRead || own.contains(m.pubkey)) continue;
       if (!s.countsTowardUnread(m)) continue;
       if (appThreadsEnabled && m.threadRoot != null) {
-        roots ??= channelThreadRootIds(list);
+        roots ??= channelThreadRootIds(s, list,
+            canFilter: canFilter, nowSec: nowSec);
       }
       if (!channelMessageShown(s, m, list,
           canFilter: canFilter, nowSec: nowSec, rootIds: roots)) {
@@ -1980,12 +2178,14 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _closedPolls.clear();
     _readIdsByReader.clear();
     _pendingPmReceipts.clear();
+    _pendingBitchatReceipts.clear();
     _processedPollVoteIds.clear();
     _pendingPollVotes.clear();
     _pendingDeletions.clear();
     _msgByAnyId.clear();
     _convKeyByAnyId.clear();
     _channelPeople.clear();
+    _clearFirstMsg();
     SpamFilter.clearVerdicts();
     state = AppState.live(pubkey, nym);
     state.nymchatPubkeys.addAll(kTrustRootPubkeys);
@@ -2030,6 +2230,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _closedPolls.clear();
     _readIdsByReader.clear();
     _pendingPmReceipts.clear();
+    _pendingBitchatReceipts.clear();
     _processedPollVoteIds.clear();
     _pendingPollVotes.clear();
     _pendingDeletions.clear();
@@ -2038,8 +2239,15 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _msgByAnyId.clear();
     _convKeyByAnyId.clear();
     _channelPeople.clear();
+    _clearFirstMsg();
     SpamFilter.clearVerdicts();
     state = AppState.empty();
+  }
+
+  void _clearFirstMsg() {
+    appFirstMsgGate = FirstMsgGate(limits: appFirstMsgGate.limits);
+    _firstMsgRooms.clear();
+    onFirstMsgChanged = null;
   }
 
   void setIdentity(String pubkey, String nym) {
@@ -2200,6 +2408,8 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   /// Live-only PM/group receipts that beat their own message's restore, keyed by nymMessageId, replayed on index.
   final Map<String, DeliveryStatus> _pendingPmReceipts = {};
+
+  final Map<String, Map<String, DeliveryStatus>> _pendingBitchatReceipts = {};
 
   /// Dedup set for poll-vote events (capped at 3000).
   final Set<String> _processedPollVoteIds = {};
@@ -2478,6 +2688,19 @@ class AppStateNotifier extends StateNotifier<AppState> {
                 PmLogic.statusOrder(m.deliveryStatus)) {
           m.deliveryStatus = pending;
         }
+      }
+    }
+    final bid = m.bitchatMessageId;
+    if (m.isOwn && bid != null && bid.isNotEmpty) {
+      _msgByAnyId[bid] = m;
+      _convKeyByAnyId[bid] = convKey;
+      _pendingPmReceipts.remove(bid.toLowerCase());
+      final byReader = _pendingBitchatReceipts.remove(bid.toLowerCase());
+      final peer = convKey.startsWith('pm-') ? convKey.substring(3) : null;
+      final pending = peer == null ? null : byReader?[peer];
+      if (pending != null &&
+          PmLogic.statusOrder(pending) > PmLogic.statusOrder(m.deliveryStatus)) {
+        m.deliveryStatus = pending;
       }
     }
   }
@@ -2816,6 +3039,14 @@ class AppStateNotifier extends StateNotifier<AppState> {
         !_hasChannel(key)) {
       return;
     }
+    final nymClient = e.pubkey != state.selfPubkey &&
+        FirstMsgGate.nymchatSender(e.tags,
+            verified: appAttestRegistry.tierOf(e.pubkey) != null,
+            powBits: validatedPowBits(e.tags, e.id));
+    m.nymClient = nymClient;
+    if (e.pubkey != state.selfPubkey && !senderBlocked) {
+      _noteFirstMsg(e.pubkey, e.id, e.createdAt, key, nymchat: nymClient);
+    }
     m.seq = _ingestSeq++;
 
     final list = state.messages.putIfAbsent(key, () => <Message>[]);
@@ -2905,13 +3136,16 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (shown != m.author) _syncPmConversationNym(e.pubkey);
     }
     if (placeholder) _seedAuthorFromStore(m);
-    u.lastSeen = mergeLastSeen(
+    final held = state.firstMsgHeld(m);
+    if (!held) {
+      u.lastSeen = mergeLastSeen(
           u.lastSeen, m.timestamp, DateTime.now().millisecondsSinceEpoch);
+    }
     // Membership uses the bare lowercase key: geohash when present, else the channel name.
     final memberKey =
         ((m.geohash?.isNotEmpty ?? false) ? m.geohash! : m.channel)
             ?.toLowerCase();
-    if (memberKey != null && memberKey.isNotEmpty) {
+    if (!held && memberKey != null && memberKey.isNotEmpty) {
       u.channels.add(memberKey);
       u.postedIn.add(memberKey);
       _notePerson(memberKey, e.pubkey);
@@ -3451,7 +3685,9 @@ class AppStateNotifier extends StateNotifier<AppState> {
   bool isBitchatChannelControl(NostrEvent e) {
     if (e.kind != EventKind.geoChannel) return false;
     final key = EventMapper.channelKeyOf(e);
-    return key != null && key != '#mesh' && BitchatReact.parse(e.content) != null;
+    return key != null &&
+        !isBluetoothMeshChannel(key) &&
+        BitchatReact.parse(e.content) != null;
   }
 
   bool _bitchatRxBlocked(String pubkey) =>
@@ -3497,7 +3733,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   bool _bitchatRxRowKey(String key) =>
       key.length > 1 &&
       key.startsWith('#') &&
-      key != '#mesh' &&
+      !isBluetoothMeshChannel(key) &&
       isValidGeohash(key.substring(1));
 
   void _bitchatRxTake(_BitchatRxPending rx) {
@@ -3575,7 +3811,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   }
 
   bool _bitchatRxHit(Message m, String key, String shortId) {
-    final ids = key == '#mesh'
+    final ids = isBluetoothMeshChannel(key)
         ? <String?>[m.id, m.meshAlias]
         : key.startsWith('pm-')
             ? <String?>[m.bitchatMessageId, m.nymMessageId, m.rumorId, m.bitchatMid, m.id]
@@ -4977,14 +5213,36 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (cur == null || PmLogic.statusOrder(next) > PmLogic.statusOrder(cur)) {
         _pendingPmReceipts[target] = next;
       }
+      if (readerPk != null && readerPk.isNotEmpty) {
+        final byReader = _pendingBitchatReceipts.putIfAbsent(
+            target, () => <String, DeliveryStatus>{});
+        final had = byReader[readerPk];
+        if (byReader.length < 8 &&
+            (had == null ||
+                PmLogic.statusOrder(next) > PmLogic.statusOrder(had))) {
+          byReader[readerPk] = next;
+        }
+        while (_pendingBitchatReceipts.length > 2000) {
+          _pendingBitchatReceipts.remove(_pendingBitchatReceipts.keys.first);
+        }
+      }
       return;
     }
     if (!m.isOwn) return;
     final nid = m.nymMessageId;
-    if (nid == null || nid.toLowerCase() != target) return;
+    final bid = m.bitchatMessageId;
+    final byNym = nid != null && nid.toLowerCase() == target;
+    final byBitchat = bid != null && bid.toLowerCase() == target;
+    if (!byNym && !byBitchat) return;
+    final key = _convKeyByAnyId[m.id] ?? _convKeyByAnyId[byNym ? nid : bid];
+    if (!byNym &&
+        (readerPk == null ||
+            readerPk.isEmpty ||
+            key != PmLogic.pmStorageKey(readerPk))) {
+      return;
+    }
     if (PmLogic.statusOrder(next) > PmLogic.statusOrder(m.deliveryStatus)) {
       m.deliveryStatus = next;
-      final key = _convKeyByAnyId[m.id] ?? _convKeyByAnyId[nid];
       _usersKept(() => key == null ? _scheduleEmit() : _scheduleEmitFor(key));
     }
   }
@@ -6275,6 +6533,48 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   void touch() => _scheduleEmit();
 
+  List<String> purgePmBlocked(bool Function(Message m) hit) {
+    final changed = <String>[];
+    for (final e in state.messages.entries.toList()) {
+      final key = e.key;
+      final group = key.startsWith('group-');
+      if (!group && !key.startsWith('pm-')) continue;
+      final list = e.value;
+      if (list.isEmpty) continue;
+      String? peer;
+      if (!group) {
+        for (final m in list) {
+          peer ??= m.conversationPubkey;
+        }
+        peer ??= key.substring(3);
+      }
+      final unreadKey = group ? key : peer!;
+      final lastRead = _channelLastRead[unreadKey] ?? 0;
+      var unreadGone = 0;
+      final before = list.length;
+      list.removeWhere((m) {
+        if (!hit(m)) return false;
+        _unindexMessage(m);
+        final counted = _pmUnreadCounted.remove(m.id);
+        if (counted || (!m.isOwn && m.createdAt > lastRead)) unreadGone++;
+        return true;
+      });
+      if (list.length == before) continue;
+      changed.add(key);
+      chatNavNoteEdit(list);
+      _visibilityChanged();
+      if (!group && list.isEmpty && !state.isFriend(unreadKey)) {
+        forgetPMThread(unreadKey);
+        continue;
+      }
+      if (unreadGone == 0) continue;
+      _putChannelUnread(
+          unreadKey, (state.unreadCounts[unreadKey] ?? 0) - unreadGone);
+    }
+    if (changed.isNotEmpty) _scheduleEmit();
+    return changed;
+  }
+
   bool removeMessage(String messageId, {String? author, String? storageKey}) {
     var changed = false;
     bool matches(Message m) =>
@@ -6424,6 +6724,69 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (removeChannel(key)) dropped.add(key);
     }
     return dropped;
+  }
+
+  List<String> splitLegacyMeshChannel({
+    required String legacyKey,
+    required String bluetoothKey,
+    required bool bluetooth,
+  }) {
+    final oldStore = '#$legacyKey';
+    final newStore = '#$bluetoothKey';
+    final touched = <String>[];
+    final legacy = state.messages[oldStore];
+    if (legacy != null && legacy.isNotEmpty) {
+      final radio = [for (final m in legacy) if (m.viaMesh) m];
+      if (radio.isNotEmpty) {
+        final into = [...(state.messages[newStore] ?? const <Message>[])];
+        final seen = {for (final m in into) m.id};
+        for (final m in radio) {
+          if (!seen.add(m.id)) continue;
+          m.channel = bluetoothKey;
+          into.add(m);
+        }
+        into.sort(compareMessages);
+        state.messages[newStore] = into;
+        touched.add(newStore);
+      }
+      if (bluetooth) {
+        state.messages[oldStore] = <Message>[];
+        touched.add(oldStore);
+      } else if (radio.isNotEmpty) {
+        state.messages[oldStore] = [for (final m in legacy) if (!m.viaMesh) m];
+        touched.add(oldStore);
+      }
+    }
+    if (bluetooth) {
+      final at = state.channels.indexWhere((c) => c.key == legacyKey);
+      if (at >= 0) {
+        final hasBt = state.channels.any((c) => c.key == bluetoothKey);
+        if (hasBt) {
+          state.channels.removeAt(at);
+        } else {
+          state.channels[at] = ChannelEntry(channel: bluetoothKey);
+        }
+        _indexedChannels = null;
+      } else if (touched.contains(newStore) &&
+          !state.channels.any((c) => c.key == bluetoothKey)) {
+        _addChannelEntry(ChannelEntry(channel: bluetoothKey));
+      }
+      if (state.pinnedChannels.remove(legacyKey)) {
+        state.pinnedChannels.add(bluetoothKey);
+      }
+      for (final map in [
+        state.unreadCounts,
+        state.channelLastActivity,
+        _channelLastRead,
+      ]) {
+        final v = map.remove(oldStore);
+        if (v != null) map.putIfAbsent(newStore, () => v);
+        final bare = map.remove(legacyKey);
+        if (bare != null) map.putIfAbsent(bluetoothKey, () => bare);
+      }
+    }
+    _scheduleEmit();
+    return touched;
   }
 
   /// Switches to a channel, adding it first if unknown.
@@ -6951,7 +7314,8 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (state.blockedChannels.contains(key)) return;
       final storageKey = '#$key';
       final tsMs = tsSec * 1000;
-      if (tsMs > (state.channelLastActivity[storageKey] ?? 0)) {
+      if (tsMs > (state.channelLastActivity[storageKey] ?? 0) &&
+          !_firstMsgCovers(storageKey, tsMs)) {
         state.channelLastActivity[storageKey] = tsMs;
         changed = true;
       }
@@ -6971,7 +7335,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (_hasChannel(key)) return;
       final tsMs = state.channelLastActivity['#$key'] ??
           _approxLastFromBuckets(buckets, nowMs);
-      if (tsMs <= 0) return;
+      if (tsMs <= 0 || _firstMsgCovers('#$key', tsMs)) return;
       candidates.add((key: key, ts: tsMs, at: candidates.length));
     });
     if (candidates.isNotEmpty) {
@@ -7039,7 +7403,6 @@ class AppStateNotifier extends StateNotifier<AppState> {
     final list = state.messages.putIfAbsent(view.storageKey, () => <Message>[]);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final nowSec = nowMs ~/ 1000;
-    // Pseudonymous sends echo under the per-message ephemeral pubkey and anon nym.
     final pubkey = pubkeyOverride ?? state.selfPubkey;
     final author = authorOverride ?? state.selfNym;
 
@@ -7308,6 +7671,17 @@ class AppStateNotifier extends StateNotifier<AppState> {
     return false;
   }
 
+  void markOwnSendTaken(String id) {
+    for (final list in state.messages.values) {
+      final idx = list.indexWhere((m) => m.id == id);
+      if (idx < 0) continue;
+      if (list[idx].deliveryStatus != DeliveryStatus.failed) return;
+      list[idx].deliveryStatus = DeliveryStatus.sent;
+      _scheduleEmit();
+      return;
+    }
+  }
+
   /// Flips an optimistic channel echo to failed after the publish threw; no-op if gone.
   void markOptimisticFailed(String optimisticId) {
     for (final list in state.messages.values) {
@@ -7370,6 +7744,31 @@ class AppStateNotifier extends StateNotifier<AppState> {
       list[idx].pqRoot = true;
       onPmMessageIngested?.call(e.key);
       _scheduleEmit();
+      return;
+    }
+  }
+
+  void markOwnMessageRoute(String nymMessageId, {required bool viaMesh}) {
+    for (final list in state.messages.values) {
+      final idx = list.indexWhere((m) =>
+          m.isOwn && (m.nymMessageId == nymMessageId || m.id == nymMessageId));
+      if (idx < 0) continue;
+      if (list[idx].viaMesh == viaMesh) return;
+      list[idx].viaMesh = viaMesh;
+      _scheduleEmit();
+      return;
+    }
+  }
+
+  void setOwnBitchatMessageId(String nymMessageId, String bitchatMessageId) {
+    if (nymMessageId.isEmpty || bitchatMessageId.isEmpty) return;
+    for (final entry in state.messages.entries) {
+      final idx = entry.value
+          .indexWhere((m) => m.isOwn && m.nymMessageId == nymMessageId);
+      if (idx < 0) continue;
+      final m = entry.value[idx];
+      m.bitchatMessageId = bitchatMessageId;
+      _indexMessage(entry.key, m);
       return;
     }
   }
@@ -7576,7 +7975,7 @@ List<Message> visibleMessagesFor(AppState s, String storageKey) {
   final canFilter = _canFilter(s);
   final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   final roots = appThreadsEnabled && list.any((m) => m.threadRoot != null)
-      ? channelThreadRootIds(list)
+      ? channelThreadRootIds(s, list, canFilter: canFilter, nowSec: nowSec)
       : null;
   final visible = [
     for (final m in list)
@@ -7616,10 +8015,20 @@ class VisibleMessagesMemo {
   }
 }
 
-Set<String> channelThreadRootIds(List<Message> list) => <String>{
+Set<String> channelThreadRootIds(AppState s, List<Message> list,
+        {required bool canFilter, required int nowSec}) =>
+    <String>{
       for (final m in list)
-        if (m.threadRoot == null) threadKeyForMessage(m),
+        if (m.threadRoot == null &&
+            threadRootShown(s, m, canFilter: canFilter, nowSec: nowSec))
+          threadKeyForMessage(m),
     }..remove('');
+
+bool threadRootShown(AppState s, Message root,
+    {required bool canFilter, required int nowSec}) {
+  if (canFilter && s.isMessageFiltered(root)) return false;
+  return root.expiresAt == null || !chatToolsHidden(root, nowSec);
+}
 
 bool threadRootLoaded(List<Message>? list, String root) {
   if (list == null || root.isEmpty) return false;
@@ -7632,10 +8041,16 @@ bool threadRootLoaded(List<Message>? list, String root) {
 bool typingShownIn(
     AppState s, String typingKey, String storageKey, String? viewRoot) {
   final root = s.typingThread[typingKey];
+  final rootMsg = root == null || root.isEmpty
+      ? null
+      : threadRootMessage(s, storageKey, root);
   final placed = root == null ||
       root.isEmpty ||
       !appThreadsEnabled ||
-      threadRootLoaded(s.messages[storageKey], root);
+      (rootMsg != null &&
+          threadRootShown(s, rootMsg,
+              canFilter: _canFilter(s),
+              nowSec: DateTime.now().millisecondsSinceEpoch ~/ 1000));
   return TypingThread.shownIn(root, viewRoot,
       threadsOn: appThreadsEnabled, rootLocal: placed);
 }
@@ -7736,6 +8151,14 @@ class ActiveThread {
 
 final activeThreadProvider = StateProvider<ActiveThread?>((ref) => null);
 
+class ThreadLand {
+  const ThreadLand(this.thread, this.id);
+  final ActiveThread thread;
+  final String id;
+}
+
+final threadLandProvider = StateProvider<ThreadLand?>((ref) => null);
+
 final columnThreadsProvider = StateProvider<Map<String, ActiveThread>>((ref) {
   ref.watch(settingsProvider.select((s) => (s.useColumns, s.threadsEnabled)));
   return const {};
@@ -7802,7 +8225,13 @@ bool threadReplyHidden({
   if (threadRoot == null || threadRoot.isEmpty || storageKey.isEmpty) {
     return false;
   }
-  if (threadRootMessage(state, storageKey, threadRoot) == null) return false;
+  final root = threadRootMessage(state, storageKey, threadRoot);
+  if (root == null ||
+      !threadRootShown(state, root,
+          canFilter: _canFilter(state),
+          nowSec: DateTime.now().millisecondsSinceEpoch ~/ 1000)) {
+    return false;
+  }
   return !NotifyView.threadOpen(
     NotifyViewState(
       thread: openThread == null
@@ -7838,7 +8267,11 @@ String notifyRootFor(AppState state, String storageKey, String? threadRoot) {
   if (threadRoot == null || threadRoot.isEmpty || storageKey.isEmpty) {
     return '';
   }
-  return threadRootMessage(state, storageKey, threadRoot) == null
+  final root = threadRootMessage(state, storageKey, threadRoot);
+  return root == null ||
+          !threadRootShown(state, root,
+              canFilter: _canFilter(state),
+              nowSec: DateTime.now().millisecondsSinceEpoch ~/ 1000)
       ? ''
       : threadRoot;
 }
@@ -9452,6 +9885,20 @@ class NotificationHistoryNotifier
     _persist();
   }
 
+  void removeWhere(bool Function(NotificationEntry e) test) {
+    if (_hydrating) {
+      _pendingRecords.add(() => removeWhere(test));
+      return;
+    }
+    final kept = state.entries.where((e) => !test(e)).toList();
+    if (kept.length == state.entries.length) return;
+    state = NotificationHistoryState(
+      entries: kept,
+      unread: _countUnread(kept),
+    );
+    _persist();
+  }
+
   /// Clears the history and the seen map so panic/clear-data leaves no read state.
   void clear() {
     _pendingRecords.clear();
@@ -9738,7 +10185,8 @@ class LiveCustomEmojiNotifier extends StateNotifier<CustomEmojiState> {
   bool registerEmoji(String? shortcode, String? url) {
     if (shortcode == null || url == null) return false;
     if (!_kEmojiShortcodeRx.hasMatch(shortcode) ||
-        !_kEmojiUrlRx.hasMatch(url)) {
+        !_kEmojiUrlRx.hasMatch(url) ||
+        isAvifUrl(url)) {
       return false;
     }
     if (kEmojiShortcodeMap.containsKey(shortcode.toLowerCase())) return false;
@@ -9786,7 +10234,8 @@ class LiveCustomEmojiNotifier extends StateNotifier<CustomEmojiState> {
   bool registerEmojiQuiet(String? shortcode, String? url) {
     if (shortcode == null || url == null) return false;
     if (!_kEmojiShortcodeRx.hasMatch(shortcode) ||
-        !_kEmojiUrlRx.hasMatch(url)) {
+        !_kEmojiUrlRx.hasMatch(url) ||
+        isAvifUrl(url)) {
       return false;
     }
     if (kEmojiShortcodeMap.containsKey(shortcode.toLowerCase())) return false;

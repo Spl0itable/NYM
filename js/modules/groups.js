@@ -617,6 +617,12 @@ Object.assign(NYM.prototype, {
         return !!group && !group.createdBy
             && (!Array.isArray(group.members) || group.members.filter(pk => pk !== this.pubkey).length === 0);
     },
+    _isGroupPlaceholder(group) {
+        if (!this._isGroupBareShell(group)) return false;
+        if ((Array.isArray(group.admins) && group.admins.length) || (Array.isArray(group.mods) && group.mods.length)) return false;
+        const rm = (group.memberRemovedAt && typeof group.memberRemovedAt === 'object') ? group.memberRemovedAt : {};
+        return !Object.keys(rm).some(pk => pk !== this.pubkey);
+    },
     _isGroupRosterMember(groupId, pubkey) {
         const g = this.groupConversations.get(groupId);
         if (!g || !pubkey) return false;
@@ -910,8 +916,7 @@ Object.assign(NYM.prototype, {
         const group = this.groupConversations.get(groupId);
         if (!group) return;
         if (this._rosterHash(groupId, group.members) === advertisedHash) return;
-        const bareShell = !group.createdBy
-            && group.members.filter(pk => pk !== this.pubkey).length === 0;
+        const bareShell = this._isGroupPlaceholder(group);
         if (!bareShell && !group.members.includes(senderPubkey)) return;
         if (bareShell && typeof this._gtPendingJoins === 'function' && this._gtPendingJoins()[groupId]
             && !(typeof this._gtPendingJoinFrom === 'function' && this._gtPendingJoinFrom(groupId, senderPubkey))) return;
@@ -961,6 +966,7 @@ Object.assign(NYM.prototype, {
         if (!group) return;
         const wasBare = this._isGroupBareShell(group);
         const nowSec = Math.floor(Date.now() / 1000);
+        const rosterAt = Math.min(Math.floor(rumor.created_at || 0), nowSec);
         const res = window.NymGroupTools.rosterApply({
             group: {
                 owner: group.createdBy || null,
@@ -974,7 +980,7 @@ Object.assign(NYM.prototype, {
             self: this.pubkey,
             sender: senderPubkey,
             tags: rumor.tags || [],
-            claimAt: Math.min(Math.floor(rumor.created_at || 0), nowSec),
+            claimAt: rosterAt,
             now: nowSec,
             max: this._gcMax()
         });
@@ -982,6 +988,7 @@ Object.assign(NYM.prototype, {
         group.members = res.members;
         group.memberAt = res.memberAt;
         this._gcKeepClaims(group, res.memberClaimAt);
+        for (const pk of res.removed || []) this._gcNoteRemoved(group, pk, rosterAt);
         group.banned = res.banned;
         group.admins = res.admins;
         group.mods = res.mods;
@@ -1303,6 +1310,7 @@ Object.assign(NYM.prototype, {
         const pendingFromSender = !isOwn && typeof this._gtPendingJoinFrom === 'function' && this._gtPendingJoinFrom(groupId, senderPubkey);
         if (!isOwn && this.blockedUsers.has(senderPubkey) && !this.groupConversations.has(groupId)
             && !pendingFromSender && !unbansSelf) return;
+        if (typeof this._pmBlockedRumor === 'function' && this._pmBlockedRumor(rumor, undefined, senderVerified)) return;
         const giCtx = { unbansSelf, fromD1, isPqWrap, gap, senderVerified };
         if (typeof this._giGate === 'function'
             && !(await this._giGate(rumor, event, senderPubkey, isOwn, giCtx))) return;
@@ -1442,7 +1450,7 @@ Object.assign(NYM.prototype, {
 
         if (typeTag && typeTag[1] === 'group-leave' && !isOwn) {
             const group = this.groupConversations.get(groupId);
-            if (group) {
+            if (group && (group.members.includes(senderPubkey) || !this._isGroupBareShell(group))) {
                 group.members = group.members.filter(pk => pk !== senderPubkey);
                 this._gcNoteRemoved(group, senderPubkey, rumor.created_at);
                 if (Array.isArray(group.mods)) group.mods = group.mods.filter(pk => pk !== senderPubkey);
@@ -1503,7 +1511,7 @@ Object.assign(NYM.prototype, {
                 const pendingJoin = typeof this._gtPendingJoins === 'function' && !!this._gtPendingJoins()[groupId];
                 const inviteFromOwner = existingInviteGroup.createdBy
                     ? existingInviteGroup.createdBy === senderPubkey
-                    : (inviteGenesis === true || (inviteGenesis === null && this._isGroupBareShell(existingInviteGroup)
+                    : (inviteGenesis === true || (inviteGenesis === null && this._isGroupPlaceholder(existingInviteGroup)
                         && (isOwn || !pendingJoin || pendingFromSender)));
                 if (!inviteFromOwner) return;
             }
@@ -1642,10 +1650,10 @@ Object.assign(NYM.prototype, {
             // Refuse to bootstrap a new group entry from a non-owner, unless joining via an accepted invite link.
             const joiningViaInvite = !!pendingFromSender;
             if (!existingGroup && !senderIsClaimedOwner && !joiningViaInvite) return;
-            const pendingShell = !!existingGroup && this._isGroupBareShell(existingGroup)
+            const pendingShell = !!existingGroup && this._isGroupPlaceholder(existingGroup)
                 && typeof this._gtPendingJoins === 'function' && !!this._gtPendingJoins()[groupId];
             if (pendingShell && !isOwn && !joiningViaInvite && addGenesis !== true) return;
-            const placeholder = !!existingGroup && this._isGroupBareShell(existingGroup);
+            const placeholder = !!existingGroup && this._isGroupPlaceholder(existingGroup);
             if (existingGroup && !placeholder) {
                 const isOwnerSender = !!existingGroup.createdBy && existingGroup.createdBy === senderPubkey;
                 const isModSender = this._canModerate(groupId, senderPubkey);
@@ -2422,6 +2430,8 @@ Object.assign(NYM.prototype, {
             if (!/^[0-9a-f]{64}$/i.test(e.p || '')) continue;
             if (typeof e.c !== 'string' || !e.c) continue;
             if (!/^[0-9a-f]{64}$/i.test(e.x || '')) continue;
+            if (typeof this._pmBlockState === 'function' && window.NymPmBlock && window.NymPmBlock.textHit(this._pmBlockState(), e.c)) continue;
+            if (typeof this._pmBlockedHistoryAuthor === 'function' && this._pmBlockedHistoryAuthor(e.p)) continue;
             if (existingIds.has(e.x)) continue;
             if (this.deletedEventIds && (this.deletedEventIds.has(e.x)
                 || this.deletedEventIds.has(`${e.p.toLowerCase()}:${e.x}`))) continue;
@@ -3122,13 +3132,35 @@ Object.assign(NYM.prototype, {
         return hit && hit.pubkey ? hit.pubkey : null;
     },
 
+    _groupLeaveNeedsNewOwner(groupId) {
+        const g = this.groupConversations.get(groupId);
+        return !!g && this._isGroupOwner(groupId, this.pubkey)
+            && Array.isArray(g.members) && g.members.some(pk => pk !== this.pubkey);
+    },
+
     async leaveGroup(groupId, opts = {}) {
         const group = this.groupConversations.get(groupId);
+        let leaveAt = Math.floor(Date.now() / 1000);
+        if (group && !opts.quiet && this._groupLeaveNeedsNewOwner(groupId)) {
+            const next = opts.newOwner;
+            if (!next) return false;
+            if (next === this.pubkey || !group.members.includes(next)) {
+                this.displaySystemMessage(this.uiText("Couldn't transfer ownership, so you're still in the group."));
+                return false;
+            }
+            let handedAt = 0;
+            try { handedAt = await this.transferOwner(next, { groupId }); } catch (_) { handedAt = 0; }
+            if (!handedAt) {
+                this.displaySystemMessage(this.uiText("Couldn't transfer ownership, so you're still in the group."));
+                return false;
+            }
+            leaveAt = Math.max(leaveAt, handedAt + 1);
+        }
 
         if (group && !opts.quiet && this._canSendGiftWraps()) {
             const otherMembers = group.members.filter(pk => pk !== this.pubkey);
             if (otherMembers.length > 0) {
-                const now = Math.floor(Date.now() / 1000);
+                const now = leaveAt;
                 const leaveContent = `${String(this.nym || 'nym').replace(/#[0-9a-f]{4}$/i, '')}#${this.getPubkeySuffix(this.pubkey)} left the group.`;
                 const tags = group.members.map(pk => ['p', pk]);
                 tags.push(['g', groupId]);
@@ -3174,9 +3206,14 @@ Object.assign(NYM.prototype, {
         }
         this.updateViewMoreButton('pmList');
         if (typeof nostrSettingsSave === 'function') nostrSettingsSave();
+        return true;
     },
 
     async deleteGroup(groupId) {
+        if (this._groupLeaveNeedsNewOwner(groupId)) {
+            this.groupCtxPickOwnerToLeave(groupId);
+            return;
+        }
         if (!(await window.showAppConfirm('Leave and delete this group conversation?', { danger: true, okLabel: 'Leave' }))) return;
         this.leaveGroup(groupId);
     },
@@ -3408,21 +3445,21 @@ Object.assign(NYM.prototype, {
     },
 
 
-    async transferOwner(pubkey) {
+    async transferOwner(pubkey, opts = {}) {
         this.closeContextMenu();
-        const groupId = this.currentGroup;
-        if (!groupId || !this._canSendGiftWraps()) return;
+        const groupId = opts.groupId || this.currentGroup;
+        if (!groupId || !this._canSendGiftWraps()) return 0;
         const group = this.groupConversations.get(groupId);
-        if (!group) return;
+        if (!group) return 0;
         if (!this._isGroupOwner(groupId, this.pubkey)) {
             this.displaySystemMessage('Only the current owner can transfer ownership.');
-            return;
+            return 0;
         }
         if (!group.members.includes(pubkey)) {
             this.displaySystemMessage('That user is not a member of this group.');
-            return;
+            return 0;
         }
-        if (pubkey === this.pubkey) return;
+        if (pubkey === this.pubkey) return 0;
 
         await this._fetchShownProfile(pubkey);
         const targetName = this.getNymFromPubkey(pubkey);
@@ -3452,7 +3489,10 @@ Object.assign(NYM.prototype, {
         this.groupConversations.set(groupId, group);
         this._saveGroupConversations();
         if (typeof nostrSettingsSave === 'function') nostrSettingsSave();
-        this.displaySystemMessage(this.uiText('{actor} transferred group ownership to {target}.', { actor: actorName, target: targetName }), 'system', { feed: true, people: [pubkey] });
+        if (this.inPMMode && this.currentGroup === groupId) {
+            this.displaySystemMessage(this.uiText('{actor} transferred group ownership to {target}.', { actor: actorName, target: targetName }), 'system', { feed: true, people: [pubkey] });
+        }
+        return now;
     },
 
     async _broadcastGroupMetadata(groupId) {
@@ -4157,6 +4197,7 @@ Object.assign(NYM.prototype, {
     getGroupAvatarUrl(groupId) {
         const g = this.groupConversations.get(groupId);
         if (!g || !g.avatar || this._groupMetaHidden(g, 'avatar')) return null;
+        if (typeof this._mediaIsAvif === 'function' && this._mediaIsAvif(g.avatar)) return null;
         return this.getProxiedMediaUrl(g.avatar);
     },
 
@@ -4758,7 +4799,7 @@ Object.assign(NYM.prototype, {
         const bannerImg = document.getElementById('grpCtxBannerImg');
         const defaultBanner = document.getElementById('grpCtxDefaultBanner');
         menu.classList.add('has-banner');
-        if (group.banner && !this._groupMetaHidden(group, 'banner')) {
+        if (group.banner && !this._groupMetaHidden(group, 'banner') && !(typeof this._mediaIsAvif === 'function' && this._mediaIsAvif(group.banner))) {
             bannerImg.src = this.getProxiedMediaUrl(group.banner);
             bannerImg.classList.remove('nm-hidden');
             if (defaultBanner) defaultBanner.classList.add('nm-hidden');
@@ -4986,13 +5027,41 @@ Object.assign(NYM.prototype, {
         document.getElementById('grpCtxMembers').innerHTML = others.map(pk => this._groupCtxMemberRowHtml(groupId, pk)).join('');
     },
 
+    groupCtxPickOwnerToLeave(groupId) {
+        const group = this.groupConversations.get(groupId);
+        if (!group) return;
+        const menu = document.getElementById('groupContextMenu');
+        if (!menu || !menu.classList.contains('active') || this._groupCtxGroupId !== groupId) this.showGroupContextMenu(groupId);
+        this._groupCtxGroupId = groupId;
+        this._groupCtxTransferMode = 'leave';
+        const title = document.getElementById('grpCtxMembersTitle');
+        title.textContent = this.uiText('Choose the new owner before you leave');
+        title.classList.remove('nm-hidden');
+        const others = group.members.filter(pk => pk !== this.pubkey)
+            .sort((a, b) => this._roleRank(groupId, a) - this._roleRank(groupId, b));
+        document.getElementById('grpCtxMembers').innerHTML = others.map(pk => this._groupCtxMemberRowHtml(groupId, pk)).join('');
+        if (typeof title.scrollIntoView === 'function') title.scrollIntoView({ block: 'start' });
+    },
+
     // profileOnly=false keeps the group kick/ban/mod actions visible.
     _openMemberFromGroupCtx(pubkey, nym) {
+        if (this._groupCtxTransferMode === 'leave') {
+            const groupId = this._groupCtxGroupId;
+            const group = this.groupConversations.get(groupId);
+            this._groupCtxTransferMode = false;
+            this.closeGroupContextMenu();
+            if (!group) return;
+            const label = typeof this._groupLabel === 'function' ? this._groupLabel(group) : (group.name || 'Group');
+            window.showAppConfirm(this.uiText('Make {name} the new owner and leave {group}?', { name: nym, group: `"${label}"` }), { danger: true, okLabel: 'Leave' })
+                .then(ok => { if (ok) this.leaveGroup(groupId, { newOwner: pubkey }); });
+            return;
+        }
         if (this._groupCtxTransferMode) {
+            const groupId = this._groupCtxGroupId;
             this._groupCtxTransferMode = false;
             this.closeGroupContextMenu();
             window.showAppConfirm(`Transfer group ownership to ${nym}? You will lose owner privileges.`, { danger: true, okLabel: 'Transfer' })
-                .then(ok => { if (ok) this.transferOwner(pubkey); });
+                .then(ok => { if (ok) this.transferOwner(pubkey, { groupId }); });
             return;
         }
         const backGroupId = this._groupCtxGroupId;
@@ -5105,6 +5174,10 @@ Object.assign(NYM.prototype, {
         const groupId = this._groupCtxGroupId;
         const group = this.groupConversations.get(groupId);
         if (!group) return;
+        if (this._groupLeaveNeedsNewOwner(groupId)) {
+            this.groupCtxPickOwnerToLeave(groupId);
+            return;
+        }
         this.closeGroupContextMenu();
         const ok = await window.showAppConfirm(`Leave "${(typeof this._groupLabel === 'function' ? this._groupLabel(group) : (group.name || 'Group'))}"? You'll stop receiving messages from this group.`, { danger: true, okLabel: 'Leave' });
         if (ok) this.leaveGroup(groupId);

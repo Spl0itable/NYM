@@ -46,7 +46,31 @@ const Map<String, String> kUnifiedSearchStrings = {
   'close': 'Close search',
   'dm': 'PM with {name}',
   'resultCount': '{n} results',
+  'gone': 'This message is no longer available.',
 };
+
+class SearchJumpPlan {
+  const SearchJumpPlan(
+      {required this.open, required this.highlight, required this.notice});
+
+  final String open;
+  final bool highlight;
+  final bool notice;
+}
+
+SearchJumpPlan searchJumpPlan(
+    {required bool reply,
+    required bool threadsOn,
+    required bool rootHere,
+    required bool shown}) {
+  if (!shown) {
+    return const SearchJumpPlan(open: 'chat', highlight: false, notice: true);
+  }
+  return SearchJumpPlan(
+      open: reply && threadsOn && rootHere ? 'thread' : 'chat',
+      highlight: true,
+      notice: false);
+}
 
 class SearchLimits {
   const SearchLimits({

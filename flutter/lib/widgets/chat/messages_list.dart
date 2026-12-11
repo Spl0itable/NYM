@@ -14,6 +14,7 @@ import '../../core/theme/nym_colors.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../features/chat_nav/chat_nav.dart';
+import '../../features/layout/info_dock.dart';
 import '../../features/chat_nav/chat_nav_ui.dart';
 import '../../features/day_separators/day_labels.dart';
 import '../../features/day_separators/day_separator.dart';
@@ -88,6 +89,9 @@ class MessageListScroller {
   int _scrollCount = 0;
   int _inFlight = 0;
   int _readerJumps = 0;
+  int _userMoves = 0;
+
+  void userMoved() => _userMoves++;
 
   int get scrollCount => _scrollCount;
 
@@ -106,19 +110,46 @@ class MessageListScroller {
     if (controller == null || !controller.isAttached) return Future.value();
     if (reader) _readerJumps++;
     alignment *= _shown?.call() ?? 1;
+    String? target;
     if (index < _newest) {
       index = _newest;
       alignment += _newestAlignment?.call() ?? 0;
+    } else if (index > _newest) {
+      target = _idAt(index);
     }
     _scrollCount++;
     _inFlight++;
+    final moves = _userMoves;
+    final at = index;
+    final align = alignment;
     return controller
         .scrollTo(
             index: index,
             alignment: alignment,
             duration: duration,
             curve: curve)
-        .whenComplete(() => _inFlight--);
+        .whenComplete(() {
+      _inFlight--;
+      final now = target == null ? null : _indexById[target];
+      final c = _controller;
+      if (now == null ||
+          now == at ||
+          _inFlight > 0 ||
+          moves != _userMoves ||
+          c == null ||
+          !c.isAttached) {
+        return;
+      }
+      _scrollCount++;
+      c.jumpTo(index: now, alignment: align);
+    });
+  }
+
+  String? _idAt(int index) {
+    for (final e in _indexById.entries) {
+      if (e.value == index) return e.key;
+    }
+    return null;
   }
 
   /// Scrolls [messageId] near center; returns false when it isn't loaded or the list isn't attached.
@@ -205,6 +236,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
   late final ListAnchorKeeper _keeper =
       ListAnchorKeeper(controller: _itemScrollController, units: _anchors);
   final ReaderAway _reader = ReaderAway();
+  late final HoldCatchUp _catchUp;
   final OwnSend _own = OwnSend();
   Map<int, String> _unitByIndex = const {};
   _UnitsBuild? _units;
@@ -265,6 +297,8 @@ class _MessagesListState extends ConsumerState<MessagesList> {
   @override
   void initState() {
     super.initState();
+    _catchUp = HoldCatchUp(
+        reader: _reader, atBottom: () => !_far, toBottom: _scrollToBottom);
     _shown.itemPositions.addListener(_onPositionsChanged);
     _band.onMove = _bandMoved;
     FocusManager.instance.addEarlyKeyEventHandler(_onEarlyKey);
@@ -324,6 +358,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
 
   @override
   void dispose() {
+    _catchUp.dispose();
     _shown.itemPositions.removeListener(_onPositionsChanged);
     _band.onMove = null;
     _shown.dispose();
@@ -753,6 +788,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
         .toDouble();
     if ((target - m.pixels).abs() < 0.5) return;
     _reader.keyed();
+    ref.read(messageListScrollerProvider(_viewKey)).userMoved();
     unawaited(_offsetController.animateScroll(
         offset: target - m.pixels,
         duration: const Duration(milliseconds: 160),
@@ -766,6 +802,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
       final gap = (top ? m.maxScrollExtent : m.minScrollExtent) - m.pixels;
       if (gap.abs() < 0.5) return;
       _reader.keyed();
+      ref.read(messageListScrollerProvider(_viewKey)).userMoved();
       await _offsetController.animateScroll(
           offset: gap,
           duration: Duration(milliseconds: i == 0 ? 200 : 60),
@@ -861,7 +898,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
                 emptyNote: _emptyNoteText(ref.read(appStateProvider)),
               ),
             ),
-            const TypingIndicatorRow(),
+            const InfoDockClear(child: TypingIndicatorRow()),
           ],
         ),
       );
@@ -1069,9 +1106,12 @@ class _MessagesListState extends ConsumerState<MessagesList> {
                       ),
                       ),
                     ),
-                    Positioned(
-                      left: ChatFabs.rightPhone,
-                      right: fabRight(MediaQuery.sizeOf(context).width, false),
+                    Builder(builder: (context) {
+                      final dock = InfoDockInset.of(context);
+                      return Positioned(
+                      left: ChatFabs.rightPhone + dock.left,
+                      right: fabRight(MediaQuery.sizeOf(context).width, false) +
+                          dock.right,
                       bottom: 0,
                       child: ChatFloatInset(
                         child: Align(
@@ -1090,7 +1130,8 @@ class _MessagesListState extends ConsumerState<MessagesList> {
                           ),
                         ),
                       ),
-                    ),
+                    );
+                    }),
                   ],
                 );
               }),
@@ -1108,7 +1149,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
               ),
               ),
             ),
-            const TypingIndicatorRow(),
+            const InfoDockClear(child: TypingIndicatorRow()),
           ],
           ),
         ),
@@ -1125,6 +1166,12 @@ class _MessagesListState extends ConsumerState<MessagesList> {
   }
 
   bool _onScroll(ScrollNotification n) {
+    if (n.depth == 0 &&
+        ((n is UserScrollNotification &&
+                n.direction != ScrollDirection.idle) ||
+            (n is ScrollUpdateNotification && n.dragDetails != null))) {
+      ref.read(messageListScrollerProvider(_viewKey)).userMoved();
+    }
     if (!_keeper.retargeting) {
       _reader
         ..sync(ref.read(messageListScrollerProvider(_viewKey)).readerJumps)

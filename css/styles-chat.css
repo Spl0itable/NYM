@@ -2175,6 +2175,10 @@ body.chat-bubbles .read-more-btn {
     white-space: pre;
 }
 
+.nm-mention.nm-actor {
+    color: inherit;
+}
+
 .quote-author {
     white-space: pre-wrap;
 }
@@ -2841,6 +2845,31 @@ div.message-input .rich-md-quote {
 .message-input-row .message-input {
     flex: 1;
     min-width: 0;
+}
+.message-input-row.conn-mesh:has(> .message-input:empty)::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: 17px;
+    bottom: calc(var(--composer-pad-y, 10px) + 1px + (var(--composer-line, 20px) - 12px) / 2);
+    width: 12px;
+    height: 12px;
+    background: var(--field-placeholder);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 7 10 10-5 5V2l5 5L7 17'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 7 10 10-5 5V2l5 5L7 17'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.message-input-row.conn-mesh div.message-input:empty::before {
+    padding-inline-start: 16px;
+}
+
+.input-container.composer-popout .message-input-row.conn-mesh::before {
+    display: none;
+}
+
+.input-container.composer-popout .message-input-row.conn-mesh div.message-input:empty::before {
+    padding-inline-start: 0;
 }
 
 .input-container {
@@ -4406,6 +4435,11 @@ body.chat-bubbles .msg-skeleton .message-group-stack .message:last-child { margi
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
+}
+
+.once-viewer-unsupported {
+    display: flex;
+    color: #ddd;
 }
 
 .once-viewer-note {
@@ -6513,4 +6547,16 @@ body:has(#gtCallLinksModal.active):has(.call-overlay.active) #appDialogModal.act
 #gtGroupInvitesModal .modal-close {
     width: 44px;
     height: 44px;
+}
+
+.message .not-sent {
+    display: block;
+    flex-basis: 100%;
+    text-align: end;
+    margin-top: 3px;
+    padding-right: 4px;
+    color: var(--danger);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
 }

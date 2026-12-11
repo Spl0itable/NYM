@@ -130,10 +130,10 @@ class _GeoPeekViewState extends ConsumerState<GeoPeekView> {
     } else if (_loading) {
       body = _note(Icons.hourglass_empty, tr('Loading recent messages...'), nym,
           key: const ValueKey('geo-peek-loading'));
-    } else if (_failed) {
+    } else if (_failed || geoPeekOutcome(_summary) == 'failed') {
       body = _note(Icons.error_outline,
           tr("Couldn't load recent messages."), nym);
-    } else if (_summary == null || _summary!.messages.isEmpty) {
+    } else if (_summary!.messages.isEmpty) {
       body = _note(Icons.chat_bubble_outline,
           tr('No recent messages in this channel.'), nym);
     } else {
@@ -207,7 +207,7 @@ class _GeoPeekViewState extends ConsumerState<GeoPeekView> {
 
   TableRow _message(
       GeoPeekMessage m, NymColors nym, int nowMs, bool contrast) {
-    final base = stripPubkeySuffix(m.nym.isEmpty ? tr('anon') : m.nym);
+    final base = receivedNymBase(m.nym, m.pubkey);
     final whoStyle = TextStyle(
         fontSize: 11, color: nym.secondary, fontWeight: FontWeight.w600);
     final textStyle = TextStyle(fontSize: 11, color: nym.text);

@@ -247,6 +247,7 @@ Object.assign(NYM.prototype, {
             const id = rawId.toUpperCase();
             const entry = this._earlyReceipts.get(id);
             if (!entry) continue;
+            if (rawId !== msg.nymMessageId && convKey && entry.senderPubkey && this.getPMConversationKey(entry.senderPubkey) !== convKey) continue;
             this._earlyReceipts.delete(id);
             if ((order[entry.receiptType] || 0) < (order[msg.deliveryStatus] || 0)) continue;
             msg.deliveryStatus = entry.receiptType;
@@ -317,6 +318,7 @@ Object.assign(NYM.prototype, {
     },
 
     manualRetryDM(eventId) {
+        if (typeof this._channelRetryFailed === 'function' && this._channelRetryFailed(eventId)) return;
         if (this.currentGroup && typeof this._groupRetryFailed === 'function' && this._groupRetryFailed(eventId)) return;
         if (!this.currentPM) return;
         const conversationKey = this.getPMConversationKey(this.currentPM);
@@ -378,7 +380,7 @@ Object.assign(NYM.prototype, {
         const pmD1 = typeof this._pmD1Restores === 'function' ? this._pmD1Restores() : d1Available;
         if (this.pubkey && this.lastPMSyncTime && !pmD1) {
             const since = Math.max(
-                this.lastPMSyncTime - 300,
+                Math.max(0, this.lastPMSyncTime - 174600),
                 Math.floor(Date.now() / 1000) - 604800
             );
             const mkSubId = () => Math.random().toString(36).substring(2);
@@ -572,18 +574,36 @@ Object.assign(NYM.prototype, {
         return { go: false };
     },
 
-    _signerBitchatSendNotice(recipientPubkey) {
+    _signerBitchatSendNotice(recipientPubkey, bitchatCopySent) {
         if (!recipientPubkey || (typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(recipientPubkey))) return;
         if (!this._signerBitchatSendNoted) this._signerBitchatSendNoted = new Set();
-        if (this._signerBitchatSendNoted.has(recipientPubkey)) return;
-        this._signerBitchatSendNoted.add(recipientPubkey);
-        this.displaySystemMessage(this.uiText("Sent as a standard PM only. If this person uses Bitchat, they can't read it: Bitchat needs your private key on this device, which a remote signer or browser extension can't use."));
+        const key = (bitchatCopySent ? 'copy:' : 'plain:') + recipientPubkey;
+        if (this._signerBitchatSendNoted.has(key)) return;
+        this._signerBitchatSendNoted.add(key);
+        this.displaySystemMessage(bitchatCopySent
+            ? this.uiText("Sent. Bitchat versions before 2.1 can't read messages from a remote signer.")
+            : this.uiText("Sent as a standard PM only. If this person uses Bitchat, they can't read it: Bitchat needs your private key on this device, which a remote signer or browser extension can't use."));
     },
 
     _signerBitchatReceiveNotice() {
         if (this._signerBitchatReceiveNoted) return;
         this._signerBitchatReceiveNoted = true;
-        this.displaySystemMessage(this.uiText("A Bitchat PM arrived that this login can't open. Bitchat encrypts with your private key directly, which a remote signer or browser extension can't do. To read Bitchat PMs, log in with your nsec on this device."));
+        this.displaySystemMessage(this.uiText("A Bitchat-format message arrived that this login can't open. Bitchat replies in location channels need your private key on this device; log in with your nsec here to read them."));
+    },
+
+    _peerHasBitchatEvidence(pubkey) {
+        if (!pubkey) return false;
+        if ((typeof this.bitchatFormatSeenAt === 'function' && this.bitchatFormatSeenAt(pubkey) > 0)
+            || (this.bitchatUsers && this.bitchatUsers.has(pubkey))) return true;
+        if ((typeof this.isKnownNymchatClient === 'function' && this.isKnownNymchatClient(pubkey))
+            || (this.nymUsers && this.nymUsers.has(pubkey))
+            || (this.nymchatPubkeys && this.nymchatPubkeys.has(pubkey))) return false;
+        const user = this.users && this.users.get(pubkey);
+        if (!user || !user.postedIn || typeof this.isValidGeohash !== 'function') return false;
+        for (const channel of user.postedIn) {
+            if (this.isValidGeohash(channel)) return true;
+        }
+        return false;
     },
 
     async sendNIP17PM(content, recipientPubkey, options = {}) {
@@ -649,6 +669,7 @@ Object.assign(NYM.prototype, {
             let bitchatMessageId = null;
             let pqEncrypted = false;
             let pqRoot = false;
+            let signerBitchatCopy = false;
             const sentWrappedEvents = [];
             const retryWraps = [];
 
@@ -657,7 +678,7 @@ Object.assign(NYM.prototype, {
                 // Bitchat caps a TLV value at 255 bytes, so send one wrap per chunk.
                 const chunks = this.chunkBitchatContent(content);
                 for (const chunk of chunks) {
-                    const encoded = this.encodeBitchatMessage(chunk, recipientPubkey);
+                    const encoded = this.encodeBitchatMessage(chunk, recipientPubkey, (chunks.length === 1 && options.bitchatMessageId) || undefined);
                     // The first chunk's id is what a bitchat receipt refers to, matching the mesh path.
                     if (bitchatMessageId === null) bitchatMessageId = encoded.messageId;
 
@@ -679,9 +700,27 @@ Object.assign(NYM.prototype, {
                         setTimeout(() => { this.publishDeletionEvent(bitchatWrapped.id, 1059, claim); }, 600000);
                 }
                 }
+            } else if (plan.bitchat && viaSigner && this._peerHasBitchatEvidence(recipientPubkey)) {
+                try {
+                    for (const chunk of this.chunkBitchatContent(content)) {
+                        const encoded = this.encodeBitchatMessage(chunk, recipientPubkey);
+                        const signerRumor = { kind: 14, created_at: now, tags: [], content: encoded.content, pubkey: me.pubkey };
+                        const signerWrapped = await this.signerWrapAsync(signerRumor, recipientPubkey, null, false, null, null, () => window.NymCrypto.bitchatNow());
+                        if (bitchatMessageId === null) bitchatMessageId = encoded.messageId;
+                        this.sendDMToRelays(['EVENT', signerWrapped]);
+                        sentWrappedEvents.push(['EVENT', signerWrapped]);
+                        retryWraps.push(['EVENT', signerWrapped]);
+                        wrapped = signerWrapped;
+                        this._recordGiftWrapId(nymMessageId, signerWrapped.id);
+                        if (this.activeCosmetics && this.activeCosmetics.has('cosmetic-redacted')) setTimeout(() => { this.publishDeletionEvent(signerWrapped.id, 1059, claim); }, 600000);
+                        signerBitchatCopy = true;
+                    }
+                } catch (_) { }
             }
 
-            if (plan.nym) {
+            const nymCopy = plan.nym || !!fileOffer || !(me.sk || signerBitchatCopy);
+            if (plan.bitchat && viaSigner && !nymCopy) this._signerBitchatSendNotice(recipientPubkey, signerBitchatCopy);
+            if (nymCopy) {
                 const lead = longPieces ? await this._botLongLead(rumor, longPieces, async (part) => {
                     const w = await this.wrapAsSenderAsync(me, part, recipientPubkey, recipientKemPk, plan.pq2, expirationTs, supportWrapTags);
                     this.sendDMToRelays(['EVENT', w]);
@@ -699,7 +738,7 @@ Object.assign(NYM.prototype, {
                 }) : null;
                 const nymWrapped = await this.wrapAsSenderAsync(me, rumor, recipientPubkey, recipientKemPk, plan.pq2, expirationTs, supportWrapTags);
                 this.sendDMToRelays(['EVENT', nymWrapped]);
-                if (plan.bitchat && viaSigner) this._signerBitchatSendNotice(recipientPubkey);
+                if (plan.bitchat && viaSigner) this._signerBitchatSendNotice(recipientPubkey, signerBitchatCopy);
                 sentWrappedEvents.push(['EVENT', nymWrapped]);
                 retryWraps.push(['EVENT', nymWrapped]);
                 wrapped = nymWrapped;
@@ -747,7 +786,7 @@ Object.assign(NYM.prototype, {
                 eventKind: 1059,
                 bitchatMessageId,  // For tracking Bitchat delivery/read receipts
                 nymMessageId,  // Always store for reaction matching (peer may react using nymMessageId from x tag)
-                rumorId: plan.nym ? this._pmRumorId(rumor) : undefined,
+                rumorId: nymCopy ? this._pmRumorId(rumor) : undefined,
                 threadRoot: threadRoot || undefined,
                 expiresAt: expirationTs || undefined,
                 senderVerified: true,
@@ -874,16 +913,13 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _unverifiedWrapAllowed(rumor, parseBitchat) {
+    _unverifiedWrapAllowed(rumor, bitchatFrame) {
         if (!rumor || rumor.kind !== 14 || typeof rumor.content !== 'string') return false;
         if (!rumor.pubkey || rumor.pubkey === this.pubkey) return false;
         if (typeof this.isBotAnonPubkey === 'function' && this.isBotAnonPubkey(rumor.pubkey)) return false;
         const blocked = new Set(['g', 'edit', 'typing', 'receipt', 'offer']);
         if ((rumor.tags || []).some(t => Array.isArray(t) && blocked.has(t[0]))) return false;
-        if (rumor.content.startsWith('bitchat1:') && typeof parseBitchat === 'function') {
-            const parsed = parseBitchat(rumor.content);
-            if (!parsed || parsed.type !== 0x01) return false;
-        }
+        if (rumor.content.startsWith('bitchat1:') && (!bitchatFrame || bitchatFrame.type !== 0x01)) return false;
         return true;
     },
 
@@ -921,98 +957,6 @@ Object.assign(NYM.prototype, {
                 this.lastPMSyncTime = event.created_at;
                 this._persistLastPMSyncTime();
             }
-
-            // bitchat1:<base64url>; returns { type, content } with NoisePayloadType 0x01=MSG, 0x02=READ, 0x03=DELIVERED.
-            const parseBitchatMessage = (content) => {
-                if (!content.startsWith('bitchat1:')) {
-                    return { type: 0x01, content };
-                }
-
-                try {
-                    let b64 = content.slice(9); // Remove 'bitchat1:'
-                    b64 = b64.replace(/-/g, '+').replace(/_/g, '/');
-                    while (b64.length % 4) b64 += '=';
-
-                    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-
-                    // Header: version, type, TTL, timestamp(8), flags, payloadLen(2) = 14 bytes; then senderID(8), recipientID?(8).
-                    const flags = bytes[11];
-                    const hasRecipient = (flags & 0x01) !== 0;
-                    const payloadStart = 14 + 8 + (hasRecipient ? 8 : 0); // header + senderID + recipientID?
-
-                    const noisePayloadType = bytes[payloadStart];
-
-                    // Bitchat sends receipts as [NoisePayloadType][raw messageId string] (no TLV).
-                    if (noisePayloadType !== 0x01) {
-                        let pos = payloadStart + 1;
-                        let end = bytes.length;
-                        while (end > 0 && bytes[end - 1] === 0xBE) end--;
-
-                        let messageId = null;
-                        if (pos < end && bytes[pos] === 0x00 && pos + 2 < end) {
-                            // TLV format: [0x00][len][messageID].
-                            const idLen = bytes[pos + 1];
-                            if (pos + 2 + idLen <= end) {
-                                try {
-                                    messageId = new TextDecoder().decode(bytes.subarray(pos + 2, pos + 2 + idLen));
-                                } catch (e) { }
-                            }
-                        } else {
-                            // Raw UUID string (8-4-4-4-12, 36 chars), as Bitchat sends it.
-                            try {
-                                const rawBytes = bytes.subarray(pos, Math.min(pos + 36, end));
-                                messageId = new TextDecoder().decode(rawBytes);
-                                if (!/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i.test(messageId)) {
-                                    messageId = null;
-                                }
-                            } catch (e) { }
-                        }
-                        return { type: noisePayloadType, content: null, messageId };
-                    }
-
-                    // TLV [type][len][value]; a high-bit type (0x80) marks a 2-byte big-endian length.
-                    let pos = payloadStart + 1; // Skip NoisePayloadType byte
-                    let messageContent = null;
-                    let messageId = null;
-
-                    // Strip trailing 0xBE padding for bounds checking.
-                    let end = bytes.length;
-                    while (end > 0 && bytes[end - 1] === 0xBE) end--;
-
-                    while (pos < end - 1) {
-                        const rawType = bytes[pos];
-                        const fieldType = rawType & 0x7F;
-                        const isExtendedLen = (rawType & 0x80) !== 0;
-                        let fieldLen;
-                        let valueStart;
-                        if (isExtendedLen) {
-                            if (pos + 3 > end) break;
-                            fieldLen = (bytes[pos + 1] << 8) | bytes[pos + 2];
-                            valueStart = pos + 3;
-                        } else {
-                            if (pos + 2 > end) break;
-                            fieldLen = bytes[pos + 1];
-                            valueStart = pos + 2;
-                        }
-                        if (valueStart + fieldLen > end) break;
-
-                        if (fieldType === 0x00) { // MESSAGE_ID field
-                            try {
-                                messageId = new TextDecoder().decode(bytes.subarray(valueStart, valueStart + fieldLen));
-                            } catch (e) { }
-                        } else if (fieldType === 0x01) { // CONTENT field
-                            try {
-                                messageContent = new TextDecoder().decode(bytes.subarray(valueStart, valueStart + fieldLen));
-                            } catch (e) { }
-                        }
-                        pos = valueStart + fieldLen;
-                    }
-
-                    return { type: noisePayloadType, content: messageContent || '', messageId };
-                } catch (e) {
-                    return { type: 0x01, content };
-                }
-            };
 
             // Bitchat format uses the v2: prefix.
             const isBitchatFormat = (content) => content.startsWith('v2:');
@@ -1139,12 +1083,16 @@ Object.assign(NYM.prototype, {
                 return;
             }
 
-            // NIP-59: the seal signer must match the claimed author; Bitchat seals use a throwaway key (unverified).
             if (!rumor.pubkey) return;
+            const bitchatFrame = typeof rumor.content === 'string' && rumor.content.startsWith('bitchat1:')
+                ? (window.NymBitchatFrame ? await window.NymBitchatFrame.decode(rumor.content) : null)
+                : { type: 0x01, content: rumor.content, messageId: null };
+            if (rumor.kind === 14 && bitchatFrame && bitchatFrame.type === 0x01
+                && window.NymBitchatFrame && window.NymBitchatFrame.isFavoriteControl(bitchatFrame.content)) return;
             const isBitchatWrap = isBitchatFormat(event.content);
             let senderVerified = true;
             if (isBitchatWrap) {
-                senderVerified = false;
+                senderVerified = await this._sealBindsSender(seal, rumor);
             } else if (!seal || seal.pubkey !== rumor.pubkey) {
                 return;
             } else if (!(typeof this._verifyRelayEventAsync === 'function'
@@ -1153,13 +1101,14 @@ Object.assign(NYM.prototype, {
                 return;
             }
             if (!senderVerified && typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(rumor.pubkey)) return;
-            if (!senderVerified && !this._unverifiedWrapAllowed(rumor, parseBitchatMessage)) return;
+            if (!senderVerified && !this._unverifiedWrapAllowed(rumor, bitchatFrame)) return;
             if (senderVerified && typeof this.standaloneNymbotWrap === 'function' && this.standaloneNymbotWrap(seal, rumor)) {
                 this._standaloneNymbotDrop(rumor.pubkey);
                 return;
             }
             if (senderVerified && (rumor.kind === 14 || rumor.kind === 15) && typeof this._standaloneNymbotSettle === 'function') this._standaloneNymbotSettle(rumor.pubkey);
             if (probe) { probe(rumor, senderVerified); return; }
+            if (typeof this._pmBlockedSender === 'function' && this._pmBlockedSender(rumor, undefined, senderVerified)) return;
             const gap = typeof this._gapWrapVerdict === 'function' ? this._gapWrapVerdict(event.id, rumor) : null;
             const gapStale = !!(gap && gap.stale);
 
@@ -1250,6 +1199,13 @@ Object.assign(NYM.prototype, {
                 return;
             }
 
+            if (typeof this._pmBlockedRumor === 'function') {
+                const pmbRumor = rumor.content.startsWith('bitchat1:')
+                    ? Object.assign({}, rumor, { content: (bitchatFrame && bitchatFrame.type === 0x01 && typeof bitchatFrame.content === 'string') ? bitchatFrame.content : '' })
+                    : rumor;
+                if (this._pmBlockedRumor(pmbRumor, undefined, senderVerified)) return;
+            }
+
             const rumorFromBlocked = rumor.pubkey !== this.pubkey && !!this.blockedUsers && this.blockedUsers.has(rumor.pubkey);
             const rumorHidden = rumorFromBlocked || (typeof this._emojiSourceHidden === 'function' && this._emojiSourceHidden(rumor.pubkey, '', rumor.content, {
                 pm: true, id: typeof rumor.id === 'string' ? rumor.id : '', quoted: typeof this._quotedFromTags === 'function' ? this._quotedFromTags(rumor.tags) : []
@@ -1264,10 +1220,10 @@ Object.assign(NYM.prototype, {
             const isOwn = !!this.pubkey && senderPubkey === this.pubkey;
 
             const isBitchatUser = isBitchatFormat(event.content) || rumor.content?.startsWith('bitchat1:');
-            if (isBitchatUser && !isOwn) {
+            if (isBitchatUser && !isOwn && senderVerified === true) {
                 // With a timestamp: the PQ send plan must not let older evidence win (see `_pqPmPlan`).
-                this.noteBitchatFormatSeen(senderPubkey,
-                    (rumor && rumor.created_at) || (event && event.created_at) || 0);
+                this.noteBitchatFormatSeen(senderPubkey, Math.min(
+                    (rumor && rumor.created_at) || (event && event.created_at) || 0, Math.floor(Date.now() / 1000)));
             }
 
             const isNymUser = this.isNymMessage(rumor) || this.isNymReceipt(rumor);
@@ -1348,8 +1304,8 @@ Object.assign(NYM.prototype, {
                 return;
             }
 
-            if (rumor.content?.startsWith('bitchat1:')) {
-                const parsedEarly = parseBitchatMessage(rumor.content);
+            if (rumor.content?.startsWith('bitchat1:') && bitchatFrame) {
+                const parsedEarly = bitchatFrame;
                 if (parsedEarly.type === 0x02 || parsedEarly.type === 0x03) {
                     if (!senderVerified) return;
                     if (blockedPeer) return;
@@ -1360,7 +1316,9 @@ Object.assign(NYM.prototype, {
 
                     if (receiptId) {
                         let receiptMatched = false;
-                        for (const [convKey, messages] of this.pmMessages) {
+                        const peerKey = this.getPMConversationKey(senderPubkey);
+                        const peerList = this.pmMessages.get(peerKey);
+                        for (const [convKey, messages] of (peerList ? [[peerKey, peerList]] : [])) {
                             const msg = messages.find(m => m.bitchatMessageId?.toUpperCase() === receiptId);
                             if (msg && msg.isOwn) {
                                 receiptMatched = true;
@@ -1535,11 +1493,21 @@ Object.assign(NYM.prototype, {
             // Guard against clock skew: no future messages.
             if (tsSec > nowSec) tsSec = Math.min(nowSec, Math.floor(this._stableClampMs(event.id, tsSec * 1000) / 1000));
 
-            const parsed = parseBitchatMessage(rumor.content);
+            const parsed = bitchatFrame;
 
-            if (parsed.type !== 0x01) return;
+            if (!parsed || parsed.type !== 0x01) return;
 
             let messageContent = parsed.content;
+            if (window.NymBitchatFrame && window.NymBitchatFrame.isMediaMarker(messageContent)) {
+                const mediaNote = typeof window.NymBitchatFrame.mediaNoteFromMarker === 'function'
+                    ? window.NymBitchatFrame.mediaNoteFromMarker(messageContent) : null;
+                if (mediaNote) {
+                    messageContent = mediaNote;
+                } else {
+                    const placeholder = "[Bitchat photo or voice note. Nymchat can't open it.]";
+                    messageContent = typeof this.uiText === 'function' ? this.uiText(placeholder) : placeholder;
+                }
+            }
 
             // Drop raw ciphertext from other NIP-17 implementations; exempt our own self-wraps.
             if (!isOwn && messageContent && messageContent.length > 80 &&
@@ -1549,10 +1517,11 @@ Object.assign(NYM.prototype, {
             }
 
             const longPart = window.NymLongText ? window.NymLongText.partOf(rumor.tags) : null;
-            if (longPart) {
+            if (longPart && (isOwn || (senderVerified === true && typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(senderPubkey)))) {
                 const joined = this._botLongJoin(senderPubkey, longPart, messageContent);
                 if (joined === null) return;
                 messageContent = joined;
+                if (typeof this._pmBlockedText === 'function' && this._pmBlockedText(senderPubkey, messageContent, senderVerified)) return;
             }
 
             if (!messageContent || !messageContent.trim()) return;
@@ -4151,6 +4120,7 @@ Object.assign(NYM.prototype, {
         const displayNym = `<span class="pm-name-text">${this.escapeHtml(window.NymSuffix.shown(baseNym))}</span><span class="nym-suffix">#${suffix}</span>${flairHtml}${verifiedBadge}${supporterMark}${friendBadge}`;
         channelEl.innerHTML = `<span class="pm-header-row">${this._pmHeaderAvatarHtml(pubkey, pmAvatarSrc, safePk, ringCls)}${displayNym}</span>${lastSeenHtml}`;
         channelEl.dataset.pmHeaderSig = pmHeaderSig;
+        if (typeof this._meshRefreshHeaderGlyph === 'function') this._meshRefreshHeaderGlyph();
         // Preserve the header's click-to-open-profile behavior across rebuilds.
         const row = channelEl.querySelector('.pm-header-row');
         if (row) {
@@ -4400,6 +4370,9 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
 </div>
 `;
             this._paintPmNickColor(item);
+            if (typeof this._meshSetReachGlyph === 'function' && this._mesh && this._mesh.running) {
+                this._meshSetReachGlyph(item.querySelector('.channel-badges'), pubkey);
+            }
             item.dataset.action = 'openPMItem';
             item.dataset.nym = cleanBaseNym;
             if (typeof this._pmPeerHidden === 'function' && this._pmPeerHidden(pubkey)) item.classList.add('cf-hidden-row');

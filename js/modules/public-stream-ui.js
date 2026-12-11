@@ -128,7 +128,7 @@ Object.assign(NYM.prototype, {
         const lists = [];
         for (const k of keys) {
             const list = (this.messages && this.messages.get(k.storageKey)) || [];
-            tags.set(k.storageKey, P.tagLabel(k.bare));
+            tags.set(k.storageKey, typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(k.bare) ? window.NymMeshChannel.LABEL : P.tagLabel(k.bare));
             stores.set(k.storageKey, list);
             lists.push({ key: k.storageKey, msgs: list });
         }

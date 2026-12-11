@@ -433,7 +433,8 @@ body.light-mode .verified-badge::before {
     }
 
     .group-readers,
-    .channel-readers {
+    .channel-readers,
+    .message .not-sent {
         width: 100%;
         flex-basis: auto;
     }
@@ -2073,5 +2074,18 @@ body #geohashExplorerModal .geohash-explorer-content > .modal-close:is(:hover, :
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
+    }
+}
+
+@media (display-mode: standalone) {
+    .sidebar {
+        padding-left: env(safe-area-inset-left, 0px);
+    }
+}
+
+@media (display-mode: standalone) and (max-width: 1024px) {
+    .main-content {
+        padding-left: env(safe-area-inset-left, 0px);
+        padding-right: env(safe-area-inset-right, 0px);
     }
 }

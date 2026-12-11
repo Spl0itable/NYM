@@ -30,6 +30,14 @@
             return this.connected ? 'online' : 'offline';
         },
 
+        _mediaMeshLocked() {
+            if (this.inPMMode || typeof this.meshGroupLocked !== 'function') return false;
+            const ch = this.currentGeohash || this.currentChannel;
+            if (!this.meshGroupLocked(ch)) return false;
+            this.meshPromptGroupPassword(ch);
+            return true;
+        },
+
         _mediaCaps() {
             const md = navigator.mediaDevices;
             const canMedia = !!(md && typeof md.getUserMedia === 'function' && typeof window.MediaRecorder === 'function');
@@ -148,6 +156,7 @@
                 nymSpeechTranscriptsClear(e) { e.stopPropagation(); self.clearSavedTranscripts(); },
                 nymRoundToggle(e, t) { e.stopPropagation(); self._roundToggle(t.closest('.nym-round')); },
                 nymOnceOpen(e, t) { e.stopPropagation(); self._openOnce(t.closest('.nym-once')); },
+                nymBcMediaOpen(e, t) { e.stopPropagation(); self._openBcMedia(t.closest('.nym-bcmedia')); },
                 nymOnceClose(e) { e.stopPropagation(); self._closeOnceViewer(); },
                 nymMediaHd(e) { e.stopPropagation(); self._toggleComposerHd(); },
                 nymMediaOnce(e) { e.stopPropagation(); self._toggleComposerOnce(); },
@@ -219,7 +228,100 @@
                 }
             } else if (kind === 'once') {
                 this._renderOnceState(el);
+            } else if (kind === 'bcmedia') {
+                const label = el.querySelector('.nym-once-label');
+                if (label) label.textContent = this._mt(el.dataset.kind === 'voice' ? 'Voice message' : 'Photo');
+                const id = this._bcMediaCached(el.dataset.h);
+                if (id) this._bcMediaShow(el, id, false);
             }
+        },
+
+        _bcMediaCached(h) {
+            const id = h && this._bcMediaCache ? this._bcMediaCache.get(h) : null;
+            if (id && this._meshLocalMedia && this._meshLocalMedia.has(id)) return id;
+            if (id) this._bcMediaCache.delete(h);
+            return null;
+        },
+
+        _bcMediaState(el, text, failed) {
+            const st = el.querySelector('.nym-once-state');
+            if (st) st.textContent = text || '';
+            el.classList.toggle('nym-bcmedia-failed', !!failed);
+        },
+
+        async _bcMediaFetch(el) {
+            const BF = window.NymBitchatFrame;
+            const raw = el.dataset.raw || '';
+            const size = parseInt(el.dataset.size || '', 10);
+            if (!BF || typeof BF.openMedia !== 'function' || !raw || !(size > 0 && size <= BF.MEDIA_MAX_BYTES)) throw new Error('bad');
+            const src = typeof this.getProxiedMediaUrl === 'function' ? this.getProxiedMediaUrl(raw) : raw;
+            const own = typeof this.isOwnMediaUrl === 'function' && this.isOwnMediaUrl(raw);
+            if (src === raw && !own) throw new Error('no proxy');
+            const cap = Math.min(size + BF.MEDIA_GCM_OVERHEAD, NM().LIMITS.uploadMaxBytes);
+            const resp = await fetch(src, { mode: 'cors', credentials: 'omit' });
+            if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+            const declared = parseInt(resp.headers.get('content-length') || '', 10);
+            if (Number.isFinite(declared) && declared > cap) {
+                try { await resp.body.cancel(); } catch (_) { }
+                throw new Error('too large');
+            }
+            const reader = resp.body.getReader();
+            const buf = new Uint8Array(cap);
+            let n = 0;
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (n + value.length > cap) {
+                    try { await reader.cancel(); } catch (_) { }
+                    throw new Error('too large');
+                }
+                buf.set(value, n);
+                n += value.length;
+            }
+            return BF.openMedia(buf.subarray(0, n), { key: el.dataset.key, cipherHash: el.dataset.h, plainHash: el.dataset.p }, size);
+        },
+
+        async _openBcMedia(el) {
+            if (!el || el._bcBusy) return;
+            const h = el.dataset.h || '';
+            const cached = this._bcMediaCached(h);
+            if (cached) {
+                this._bcMediaShow(el, cached, true);
+                return;
+            }
+            el._bcBusy = true;
+            this._bcMediaState(el, this._mt('Loading...'), false);
+            let plain;
+            try {
+                plain = await this._bcMediaFetch(el);
+                if (el.dataset.kind !== 'voice' && NM().isAvifBytes(plain.subarray(0, 64))) throw new Error('avif');
+            } catch (_) {
+                el._bcBusy = false;
+                this._bcMediaState(el, this._mt("[Bitchat photo or voice note. Nymchat can't open it.]"), true);
+                return;
+            }
+            el._bcBusy = false;
+            const id = this._storeLocalMedia(new Blob([plain], { type: el.dataset.mime || 'application/octet-stream' }));
+            plain.fill(0);
+            if (!this._bcMediaCache) this._bcMediaCache = new Map();
+            this._bcMediaCache.set(h, id);
+            document.querySelectorAll('.nym-bcmedia[data-h="' + h + '"]').forEach((other) => {
+                if (other !== el) this._bcMediaShow(other, id, false);
+            });
+            this._bcMediaShow(el, id, true);
+        },
+
+        _bcMediaShow(el, id, play) {
+            const F = window.NymFormat;
+            if (!el || !el.isConnected || !F || typeof F.renderMediaNote !== 'function') return;
+            const kind = el.dataset.kind === 'voice' ? 'voice' : 'photo';
+            const tpl = document.createElement('template');
+            tpl.innerHTML = F.renderMediaNote({ kind, mime: el.dataset.mime || '', local: true, url: 'nymlocal:' + id, duration: null, waveform: [], once: false }, {});
+            const next = tpl.content.firstElementChild;
+            if (!next) return;
+            el.replaceWith(next);
+            this._hydrateMediaNote(next);
+            if (play && kind === 'voice') this._voiceToggle(next);
         },
 
         _voiceKey(el) {
@@ -780,8 +882,10 @@
             this._onceStore.markOpened(id);
             this._refreshOnce(id);
             this._sendOnceOpened(el, id);
-            const blob = new Blob([bytes], { type: el.dataset.mime || 'application/octet-stream' });
-            this._showOnceViewer(blob, this._onceKind(el));
+            const kind = this._onceKind(el);
+            const avif = kind === 'photo' && NM().isAvifBytes(bytes.subarray(0, 64));
+            const blob = avif ? null : new Blob([bytes], { type: el.dataset.mime || 'application/octet-stream' });
+            this._showOnceViewer(blob, kind, avif);
             if (el.dataset.localId && this._meshLocalMedia) {
                 const local = this._meshLocalMedia.get(el.dataset.localId);
                 if (local) {
@@ -824,16 +928,19 @@
             return true;
         },
 
-        _showOnceViewer(blob, kind) {
+        _showOnceViewer(blob, kind, avif) {
             this._closeOnceViewer();
-            const url = URL.createObjectURL(blob);
+            const url = avif ? null : URL.createObjectURL(blob);
             const wrap = document.createElement('div');
             wrap.className = 'once-viewer';
             wrap.id = 'onceViewer';
             wrap.setAttribute('role', 'dialog');
             wrap.setAttribute('aria-modal', 'true');
             let media;
-            if (kind === 'video') {
+            if (avif) {
+                media = document.createElement('div');
+                media.innerHTML = '<svg viewBox="0 0 24 24" width="64" height="64" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="M3 16l5-5 4 4"/><path d="M15 3l6 6M21 3l-6 6"/></svg>';
+            } else if (kind === 'video') {
                 media = document.createElement('video');
                 media.controls = true;
                 media.autoplay = true;
@@ -849,8 +956,8 @@
                 media.alt = '';
                 media.draggable = false;
             }
-            media.className = 'once-viewer-media';
-            media.src = url;
+            media.className = avif ? 'once-viewer-media once-viewer-unsupported' : 'once-viewer-media';
+            if (url) media.src = url;
             media.addEventListener('contextmenu', (e) => e.preventDefault());
             const note = document.createElement('div');
             note.className = 'once-viewer-note';
@@ -1369,6 +1476,7 @@
                 this._mediaNotice(this._mt("The Bluetooth mesh isn't running."));
                 return false;
             }
+            if (this._mediaMeshLocked()) return false;
             const name = M.meshFileName(desc) || ('file.' + M.extForMime(desc.mime));
             let ok = false;
             try { ok = await mesh.sendFileBroadcast(name, desc.mime, bytes); } catch (_) { ok = false; }
@@ -1429,6 +1537,7 @@
                 this._mediaNotice(this._mt("The Bluetooth mesh isn't running."));
                 return false;
             }
+            if (this._mediaMeshLocked()) return false;
             const mime = M.baseMime(file.type) || 'application/octet-stream';
             const name = String(file.name || ('file.' + M.extForMime(mime))).slice(0, 120);
             let ok = false;
@@ -1454,7 +1563,8 @@
         onMeshFile(f) {
             const M = NM();
             const mime = M.baseMime(f.mimeType);
-            const note = M.parseMeshFileName(f.fileName, mime);
+            const avif = M.isAvifImage({ url: String(f.fileName || ''), type: mime, head: f.bytes && f.bytes.subarray ? f.bytes.subarray(0, 64) : null });
+            const note = avif ? null : M.parseMeshFileName(f.fileName, mime);
             const blob = new Blob([f.bytes], { type: mime || 'application/octet-stream' });
             const name = String(f.fileName || 'file').slice(0, 120);
             const id = this._storeLocalMedia(blob, { peerID: f.senderPeerID, name });
@@ -1464,7 +1574,7 @@
                 const desc = Object.assign({}, note);
                 content = M.attachDescriptor('nymlocal:' + id, desc);
                 if (note.once) content = M.onceContent(note.kind === 'round' ? 'video' : note.kind, content);
-            } else if (/^image\//.test(mime)) {
+            } else if (/^image\//.test(mime) && !avif) {
                 content = M.attachDescriptor('nymlocal:' + id, { kind: 'photo', mime });
             } else if (/^video\//.test(mime)) {
                 content = M.attachDescriptor('nymlocal:' + id, { kind: 'video', mime });
@@ -1542,6 +1652,13 @@
 
         async prepareAttachmentUpload(rec) {
             const M = NM();
+            const src = rec.file;
+            const head = new Uint8Array(await src.slice(0, 64).arrayBuffer());
+            if (M.isAvifImage({ url: src.name || '', type: src.type || '', head })) {
+                const err = new Error('Content type not allowed: image/avif');
+                err.status = 415;
+                throw err;
+            }
             const file = await this.attachmentVariant(rec);
             const once = !!this._composerOnce && this.mediaFeatureState('once').state !== 'off';
             rec.wantOnce = once;
@@ -1647,9 +1764,15 @@
             const M = NM();
             const mesh = this._mesh;
             if (!mesh || !mesh.running) { this._mediaNotice(this._mt("The Bluetooth mesh isn't running.")); return; }
+            if (this._mediaMeshLocked()) return;
             const hd = !!this._composerHd;
             for (const f of files) {
                 let file = f;
+                const head = new Uint8Array(await f.slice(0, 64).arrayBuffer());
+                if (M.isAvifImage({ url: f.name || '', type: f.type || '', head })) {
+                    this._mediaNotice('Content type not allowed: image/avif');
+                    continue;
+                }
                 if (/^image\//.test(f.type) && !/gif/.test(f.type) && !hd) {
                     file = (await this._compressImage(f, M.LIMITS.meshPhotoMaxDimension, M.LIMITS.meshPhotoQuality)) || f;
                 }

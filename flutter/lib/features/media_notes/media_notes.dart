@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import '../messages/avif.dart';
+
 class MediaNoteLimits {
   const MediaNoteLimits._();
 
@@ -160,6 +162,7 @@ final RegExp _rxTypeReject = RegExp(
     caseSensitive: false);
 
 bool _mimeFitsKind(String kind, String mime) {
+  if (kind == 'photo' && isAvifContentType(mime)) return false;
   if (mime.startsWith(_kindPrefix[kind]!)) return true;
   return kind == 'voice' && _voiceVideoContainers.contains(mime);
 }
@@ -221,6 +224,9 @@ class MediaNote {
     this.local = false,
     this.index = 0,
     this.length = 0,
+    this.bcKey = '',
+    this.bcCipherHash = '',
+    this.bcPlainHash = '',
   }) : waveform = waveform ?? const <int>[];
 
   final String kind;
@@ -237,6 +243,11 @@ class MediaNote {
   bool local;
   int index;
   int length;
+  final String bcKey;
+  final String bcCipherHash;
+  final String bcPlainHash;
+
+  bool get sealed => bcKey.isNotEmpty;
 
   String get localId => local ? url.substring('nymlocal:'.length) : '';
 
@@ -264,8 +275,14 @@ class MediaNote {
         local: local ?? this.local,
         index: index,
         length: length,
+        bcKey: bcKey,
+        bcCipherHash: bcCipherHash,
+        bcPlainHash: bcPlainHash,
       );
 }
+
+final RegExp _rxBcKey = RegExp(r'^[A-Za-z0-9_-]{43}$');
+const int kBitchatMediaMaxBytes = 2 * 1024 * 1024;
 
 String _jsFixed1(double v) {
   final scaled = _jsRound(v * 10);
@@ -352,6 +369,17 @@ String encodeDescriptor(MediaNote d) {
     parts.addAll(['o=1', 'i=${d.onceId}']);
     if (hasKey) parts.addAll(['x=${d.key}', 'n=${d.nonce}']);
   }
+  if (d.sealed) {
+    if (d.once || (d.kind != 'photo' && d.kind != 'voice')) return '';
+    if (!_rxBcKey.hasMatch(d.bcKey) ||
+        !_rxKey.hasMatch(d.bcCipherHash) ||
+        !_rxKey.hasMatch(d.bcPlainHash)) {
+      return '';
+    }
+    final sz = d.size ?? 0;
+    if (sz <= 0 || sz > kBitchatMediaMaxBytes) return '';
+    parts.addAll(['b=${d.bcKey}', 'h=${d.bcCipherHash}', 'p=${d.bcPlainHash}']);
+  }
   return 'nym:${parts.join(';')}';
 }
 
@@ -414,6 +442,22 @@ MediaNote? parseDescriptor(String frag) {
     key = hasKey ? map['x']! : '';
     nonce = hasKey ? map['n']! : '';
   }
+  var bcKey = '';
+  var bcCipherHash = '';
+  var bcPlainHash = '';
+  if (map.containsKey('b') || map.containsKey('h') || map.containsKey('p')) {
+    if (once || (kind != 'photo' && kind != 'voice')) return null;
+    if (!_rxBcKey.hasMatch(map['b'] ?? '') ||
+        !_rxKey.hasMatch(map['h'] ?? '') ||
+        !_rxKey.hasMatch(map['p'] ?? '')) {
+      return null;
+    }
+    final sz = size ?? 0;
+    if (sz <= 0 || sz > kBitchatMediaMaxBytes) return null;
+    bcKey = map['b']!;
+    bcCipherHash = map['h']!;
+    bcPlainHash = map['p']!;
+  }
   return MediaNote(
     kind: kind,
     mime: mime,
@@ -424,6 +468,9 @@ MediaNote? parseDescriptor(String frag) {
     onceId: onceId,
     key: key,
     nonce: nonce,
+    bcKey: bcKey,
+    bcCipherHash: bcCipherHash,
+    bcPlainHash: bcPlainHash,
   );
 }
 
@@ -436,9 +483,10 @@ MediaNote? parseMediaUrl(String full) {
   final d = parseDescriptor(full.substring(hash + 1));
   if (d == null) return null;
   if (remote && d.once && d.key.isEmpty) return null;
-  if (remote && (d.kind == 'photo' || d.kind == 'video') && !d.once) {
+  if (remote && (d.kind == 'photo' || d.kind == 'video') && !d.once && !d.sealed) {
     return null;
   }
+  if (!remote && d.sealed) return null;
   d.url = base;
   d.fullUrl = full;
   d.local = !remote;
@@ -470,7 +518,7 @@ List<List<String>> imetaTagsForContent(String content,
   final tags = <List<String>>[];
   final seen = <String>{};
   for (final d in findMediaNotes(content)) {
-    if (d.once || !seen.add(d.fullUrl) || d.url.startsWith('nymlocal:')) {
+    if (d.once || d.sealed || !seen.add(d.fullUrl) || d.url.startsWith('nymlocal:')) {
       continue;
     }
     final tag = <String>['imeta', 'url ${d.fullUrl}', 'm ${d.mime}'];

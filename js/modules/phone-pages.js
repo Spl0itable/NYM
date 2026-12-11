@@ -104,10 +104,11 @@
 
     var pendingJump = null;
 
-    function jumpBack(n, i) {
+    function jumpBack(n, i, pick) {
         if (!n || i < 0 || i >= n.navigationIndex) return;
         var target = n.navigationHistory[i];
         if (!target) return;
+        if (pick) n._navJumpId = target._navId;
         if (pageState() !== 'chat') { pendingJump = target._navId; return; }
         var steps = n.navigationIndex - i;
         var d = depth();
@@ -186,7 +187,7 @@
         var idx = recentIndexes(n);
         if (!idx.length) return;
         showActionSheet([{ head: ui('Recent chats') }].concat(idx.map(function (i) {
-            return { label: navLabel(n, n.navigationHistory[i]), run: function () { jumpBack(n, i); } };
+            return { label: navLabel(n, n.navigationHistory[i]), run: function () { jumpBack(n, i, true); } };
         })), 'Recent chats');
     }
 
@@ -838,6 +839,7 @@
             };
         }
         NYM.prototype._phonePop = function () { return onPop(); };
+        NYM.prototype._navRecentPick = function (i) { jumpBack(this, i, true); };
         NYM.prototype._restoreLastView = restoreLastView;
         NYM.prototype._isPhoneLayout = phone;
         NYM.prototype._closeChatList = closeToPlace;

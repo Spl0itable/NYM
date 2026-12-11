@@ -37,6 +37,7 @@ import 'modal_chrome.dart';
 import 'nip46_service.dart';
 import '../../widgets/common/nym_field.dart';
 import '../media_notes/profile_image.dart';
+import '../messages/avif.dart' show avifUploadRefusal;
 
 enum _SetupTab { signup, login }
 
@@ -149,6 +150,12 @@ class _SetupModalState extends ConsumerState<SetupModal> {
           'actual': actualMb,
         }),
       );
+      return;
+    }
+
+    final refused = avifUploadRefusal(bytes, contentType, name: path);
+    if (refused != null) {
+      await showAppAlert(context, tr('Failed: {error}', {'error': refused}));
       return;
     }
 

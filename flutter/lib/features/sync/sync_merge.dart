@@ -27,7 +27,7 @@ class SyncMergeCaps {
 }
 
 const Map<String, List<String>> kStampedPrefs = {
-  'spamFilter': ['spamFilterEnabled', 'spamFilterAggressive'],
+  'spamFilter': ['spamFilterEnabled', 'spamFilterAggressive', 'firstMsgFilter'],
   'hidePreviews': ['hidePreviews'],
   'colorfulMessages': ['colorfulMessages'],
   'pubkeyFormat': ['pubkeyFormat'],

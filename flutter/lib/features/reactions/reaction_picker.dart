@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import '../../core/utils/haptics.dart';
 import '../../models/message.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
+import '../../widgets/chat/list_anchor.dart';
 import '../../widgets/context_menu/interaction_hooks.dart';
 import '../emoji/emoji_block.dart';
 import 'enhanced_emoji_modal.dart';
@@ -27,7 +29,7 @@ void showReactionPicker(
   final anchored =
       anchorRect != null && screen.width > _kReactionPickerMobileMax;
 
-  showDialog<void>(
+  unawaited(ListHold.instance.during(showDialog<void>(
     context: context,
     // No backdrop; an outside tap closes it.
     barrierColor: Colors.transparent,
@@ -70,7 +72,7 @@ void showReactionPicker(
       return _AnchoredPicker(
           anchorRect: anchorRect, screen: screen, child: card);
     },
-  );
+  )));
 }
 
 /// Below the trigger when there is room, else above; right-aligned past mid-screen.

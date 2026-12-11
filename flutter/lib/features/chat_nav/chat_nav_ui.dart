@@ -50,8 +50,6 @@ class ChatNavIcons {
       '<svg viewBox="0.625 0.625 22.75 22.75" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>';
   static const double pillGap = 5;
   static const double pillPad = 12;
-  static const String anon =
-      '$_open<circle cx="8" cy="6" r="3"/><path d="M2.5 14c.8-2.6 2.9-4 5.5-4s4.7 1.4 5.5 4"/><line x1="2.5" y1="2.5" x2="13.5" y2="13.5"/></svg>';
 }
 
 class ChatNavDivider extends StatelessWidget {
@@ -297,6 +295,7 @@ class ChatNavListBinding with WidgetsBindingObserver {
     for (var i = 0; i < 2 && !_disposed; i++) {
       await WidgetsBinding.instance.endOfFrame;
       if ((watch && _userScrolled) || (readerAway?.call() ?? false)) break;
+      index = _indexById[id] ?? index;
       final p = _at(index);
       if (p == null) break;
       final shift = _landLine - _topOf(p, id);
@@ -475,16 +474,17 @@ class ChatNavListBinding with WidgetsBindingObserver {
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeInOut,
     );
-    final group = _membersByIndex()[idx];
+    final at = _indexById[id] ?? idx;
+    final group = _membersByIndex()[at];
     if (group != null && group.length > 1) {
       await WidgetsBinding.instance.endOfFrame;
       await WidgetsBinding.instance.endOfFrame;
-      final shift = _sliceShift(idx, id, group);
+      final shift = _sliceShift(at, id, group);
       if (shift != null &&
           shift.$2.abs() > 0.02 &&
           !(readerAway?.call() ?? false)) {
         await scroller.animateTo(
-            index: idx,
+            index: at,
             alignment: shift.$1 + shift.$2,
             duration: const Duration(milliseconds: 1),
             reader: false);
@@ -953,7 +953,6 @@ Future<void> showSendMenu(
   BuildContext context,
   Offset globalPosition, {
   required VoidCallback onSendLater,
-  VoidCallback? onAnon,
 }) {
   return showSidebarQuickMenu(context, globalPosition, [
     SidebarQuickMenuItem(
@@ -961,12 +960,6 @@ Future<void> showSendMenu(
       svg: ChatNavIcons.clock,
       onSelected: onSendLater,
     ),
-    if (onAnon != null)
-      SidebarQuickMenuItem(
-        label: tr('Send anonymously'),
-        svg: ChatNavIcons.anon,
-        onSelected: onAnon,
-      ),
   ]);
 }
 

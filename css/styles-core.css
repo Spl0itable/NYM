@@ -110,6 +110,7 @@
     --transition: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
     --user-text-size: 15px;
     --composer-row: 44px;
+    --safe-top: env(safe-area-inset-top, 0px);
 }
 
 html {

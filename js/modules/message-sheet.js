@@ -84,6 +84,8 @@
                 bot: typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(pubkey),
                 anonLane: !!(messageId && typeof this._zapAnonLane === 'function' && this._zapAnonLane(messageId)),
                 noReport: typeof this._reportTargetOk === 'function' && !this._reportTargetOk(pubkey),
+                bluetooth: typeof this.isBluetoothMeshChannel === 'function'
+                    && (found ? this.isBluetoothMeshChannel(found.key) : (!this.inPMMode && this.isBluetoothMeshChannel(this.currentGeohash || this.currentChannel))),
             };
             return {
                 msgEl, messageId, pubkey, baseNym, content, self, found, facts,
@@ -207,6 +209,7 @@
             if (modal) modal.classList.remove('active');
             document.querySelectorAll('.messages-container.has-long-press-highlight').forEach((el) => el.classList.remove('has-long-press-highlight'));
             document.querySelectorAll('.message.long-press-highlight').forEach((el) => el.classList.remove('long-press-highlight'));
+            if (typeof this._rowRelease === 'function') this._rowRelease('sheet');
         },
 
         openMessageSheet(msgEl, emojis) {
@@ -268,8 +271,8 @@
             });
             modal.querySelector('.msg-sheet-more').onclick = (ev) => {
                 ev.stopPropagation();
-                const anchor = msgEl;
-                closeThen(() => this.showEnhancedReactionPicker(ctx.messageId, anchor));
+                this.showEnhancedReactionPicker(ctx.messageId, msgEl);
+                this.closeMessageSheet();
             };
             modal.querySelectorAll('.msg-sheet-action').forEach((b) => {
                 b.onclick = (ev) => {
@@ -289,6 +292,7 @@
                 });
             }
             modal.classList.add('active');
+            if (typeof this._rowHold === 'function') this._rowHold(msgEl, 'sheet', () => modal.isConnected && modal.classList.contains('active'));
             return modal;
         },
 

@@ -1028,7 +1028,7 @@ Object.assign(NYM.prototype, {
         }
         setTimeout(() => {
             const el = document.querySelector(`.message[data-message-id="${key}"]`);
-            if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            if (el) this._readerJumpTo(el);
         }, 150);
     }
 });

@@ -132,6 +132,10 @@
             this.pendingPings = new Map();
             this.reassembler = new (P().FragmentReassembler)();
             this.peers = new Map();
+            this.signingPins = new Map();
+            this.skewedPeers = new Map();
+            this.syncAskedAt = 0;
+            this.peerStateSentTo = new Set();
             this.pendingPlaintext = new Map();
             this.pendingEncrypted = new Map();
             this.channelKeys = new Map();
@@ -190,6 +194,7 @@
                 await this._send(await this._buildPacket({
                     type: P().MsgType.leave,
                     payload: P().utf8.encode(this.identity.peerID),
+                    sign: true,
                 }));
             } catch (_) { }
             if (this.announceTimer) clearTimeout(this.announceTimer);
@@ -203,6 +208,7 @@
             this.peers.clear();
             this.pendingPlaintext.clear();
             this.pendingEncrypted.clear();
+            this.peerStateSentTo.clear();
             // A nonce held across a restart would complete against a stale reply.
             this.pendingPings.clear();
             this._routeSent.clear();
@@ -231,6 +237,7 @@
             this.noise = new (C().NoiseSessionManager)(this.identity);
             this.peers.clear();
             this.pendingEncrypted.clear();
+            this.peerStateSentTo.clear();
             this._routeSent.clear();
             this.onPeersChanged();
             if (this.running) await this._broadcastAnnounce();
@@ -338,9 +345,12 @@
             } catch (_) { return false; }
         }
 
-        _handleNostrCarrier(packet, senderPeerID) {
+        _handleNostrCarrier(packet, senderPeerID, directedToUs) {
             const carrier = E().decodeCarrier(packet.payload);
             if (!carrier) return;
+            const D = E().CARRIER_DIRECTION;
+            const outbound = carrier.direction === D.toGateway || carrier.direction === D.toBridge;
+            if (outbound ? !directedToUs : !P().isBroadcast(packet)) return;
             this.log(`nostr carrier dir=${carrier.direction} geo=${carrier.geohash} from ${senderPeerID}`);
             // The bridge verifies the signature; a gateway relays, it does not vouch.
             if (this.onNostrCarrier) {
@@ -500,7 +510,7 @@
                 // The sender's static key is authenticated by the seal's `ss` DH.
                 const originPeerID = await C().derivePeerID(opened.senderStaticKey);
                 this.log(`courier envelope OPENED from ${originPeerID} (carried by ${senderPeerID})`);
-                await this._dispatchNoisePayload(originPeerID, opened.payload);
+                await this._dispatchNoisePayload(originPeerID, opened.payload, true);
                 return;
             } catch (_) {
                 // Not ours. That is the ordinary case — carry it.
@@ -583,6 +593,7 @@
                 this.gossip.markAsked(peerID);
                 const recipient = P().fromHex(peerID);
                 if (!recipient || recipient.length !== 8) continue;
+                this.syncAskedAt = Date.now();
                 try {
                     await this._send(await this._buildPacket({
                         type: P().MsgType.requestSync,
@@ -597,7 +608,7 @@
         }
 
         // Responses go out directed with TTL 0 so replayed messages don't re-enter the flood.
-        async _handleRequestSync(packet, senderPeerID) {
+        async _handleRequestSync(packet, senderPeerID, linkId) {
             if (!this.gossip.shouldAnswer(senderPeerID)) return;
             const request = S().decodeRequestSync(packet.payload);
             if (!request) return;
@@ -605,11 +616,9 @@
             const missing = this.gossip.packetsMissingFrom(request);
             if (!missing.length) return;
             this.log(`sync -> ${senderPeerID}: ${missing.length} packet(s)`);
-            const recipient = P().fromHex(senderPeerID);
             for (const pkt of missing) {
                 try {
-                    // Re-addressed to the requester; re-broadcasting would hit peers who already have it.
-                    await this._send(P().makePacket({ ...pkt, recipientID: recipient, ttl: 0 }));
+                    await this._send(P().makePacket({ ...pkt, ttl: 0, isRSR: true }), null, linkId);
                 } catch (_) {
                     // One packet failing must not abandon the round.
                 }
@@ -668,12 +677,15 @@
             return packet;
         }
 
-        async _send(packet, exceptLinkId) {
+        async _send(packet, exceptLinkId, onlyLinkId) {
             const parts = P().fragmentPacket(packet);
+            const T = P().MsgType;
             for (let i = 0; i < parts.length; i++) {
-                const bytes = P().encodePacket(parts[i], true);
+                const t = parts[i].type;
+                const bytes = P().encodePacket(parts[i], t === T.noiseHandshake || t === T.noiseEncrypted);
                 if (!bytes) continue;
-                await this.transport.broadcast(bytes, exceptLinkId);
+                if (onlyLinkId && typeof this.transport.sendTo === 'function') await this.transport.sendTo(onlyLinkId, bytes);
+                else await this.transport.broadcast(bytes, exceptLinkId);
                 // Pace fragments so a peer's bounded send queue doesn't drop them.
                 if (i + 1 < parts.length) await new Promise(r => setTimeout(r, P().MeshConst.interFragmentDelayMs));
             }
@@ -685,6 +697,7 @@
                 nickname: this._displayNickname(),
                 noisePublicKey: this.identity.staticPublic,
                 signingPublicKey: this.identity.signPublic,
+                capabilities: P().encodeCapabilities(P().CAP_PRIVATE_MEDIA),
                 nostrLink: await this._nostrLinkValue(),
             });
             if (!payload) return;
@@ -849,14 +862,7 @@
                 const queue = this.pendingPlaintext.get(peerID) || [];
                 queue.push(plaintext);
                 this.pendingPlaintext.set(peerID, queue);
-                if (!this.noise.isHandshaking(peerID)) {
-                    const msg = await this.noise.initiateHandshake(peerID);
-                    await this._send(await this._buildPacket({
-                        type: P().MsgType.noiseHandshake,
-                        payload: msg,
-                        recipientID: P().fromHex(peerID),
-                    }));
-                }
+                await this._startHandshake(peerID);
                 return;
             }
             const ct = this.noise.encrypt(peerID, plaintext);
@@ -865,6 +871,57 @@
                 payload: ct,
                 recipientID: P().fromHex(peerID),
             }));
+        }
+
+        async _startHandshake(peerID) {
+            if (this.noise.isEstablished(peerID) || this.noise.isHandshaking(peerID)) return;
+            if (typeof this.noise.canInitiate === 'function' && !this.noise.canInitiate(peerID)) return;
+            this.peerStateSentTo.delete(peerID);
+            const msg = await this.noise.initiateHandshake(peerID);
+            await this._send(await this._buildPacket({
+                type: P().MsgType.noiseHandshake,
+                payload: msg,
+                recipientID: P().fromHex(peerID),
+            }));
+        }
+
+        async _sendAuthenticatedPeerState(peerID) {
+            if (this.peerStateSentTo.has(peerID) || !this.noise.isEstablished(peerID)) return;
+            this.peerStateSentTo.add(peerID);
+            const body = P().encodeAuthenticatedPeerState({
+                capabilities: P().encodeCapabilities(P().CAP_PRIVATE_MEDIA),
+                signingPublicKey: this.identity.signPublic,
+            });
+            if (!body) return;
+            await this._sendOrQueueEncrypted(peerID, P().encodeNoisePayload(P().NoisePayloadType.authenticatedPeerState, body));
+        }
+
+        _freshEnough(packet) {
+            const now = Date.now();
+            const skew = 120000;
+            if (packet.isRSR) return now - this.syncAskedAt <= 30000 && packet.timestamp <= now + skew;
+            if (Math.abs(now - packet.timestamp) <= skew) return true;
+            if (packet.type === P().MsgType.announce) this._noteSkew(P().toHex(packet.senderID), now);
+            return false;
+        }
+
+        _noteSkew(peerID, now) {
+            this.skewedPeers.set(peerID, now);
+            for (const [id, t] of this.skewedPeers) if (now - t > 600000) this.skewedPeers.delete(id);
+            if (this.skewedPeers.size >= 3 && now - (this._skewLoggedAt || 0) > 600000) {
+                this._skewLoggedAt = now;
+                this.log(`clock skew: announces from ${this.skewedPeers.size} peers are more than 120 s off this device's clock`);
+            }
+        }
+
+        async _verifiedFrom(packet, senderPeerID) {
+            const peer = this.peers.get(senderPeerID);
+            const key = peer && peer.isVerified ? (peer.authSigningPublicKey || peer.signingPublicKey) : null;
+            if (!key || !packet.signature) return false;
+            for (const pre of P().packetSigningPreimages(packet)) {
+                if (await C().ed25519Verify(key, packet.signature, pre)) return true;
+            }
+            return false;
         }
 
         async _flushPending(peerID) {
@@ -890,6 +947,7 @@
         async _processPacket(packet, linkId, rssi, alreadyRelayed) {
             const senderPeerID = P().toHex(packet.senderID);
             if (senderPeerID === this.identity.peerID) return;
+            if (!this._freshEnough(packet)) return true;
 
             const key = P().SeenPackets.keyFor(packet.type, packet.senderID, packet.timestamp, packet.payload);
             if (!this.seen.checkAndAdd(key)) return;
@@ -900,16 +958,23 @@
                 P().toHex(packet.recipientID) === mine;
             const forUs = !packet.recipientID || P().isBroadcast(packet) || directedToUs;
 
-            let withheld = false;
+            let withheld = false, unverified = false;
             switch (packet.type) {
-                case T.announce: await this._handleAnnounce(packet, senderPeerID, rssi); break;
-                case T.message: withheld = this._handlePublicMessage(packet, senderPeerID); break;
-                case T.nymChannelMessage: withheld = await this._handleChannelMessage(packet, senderPeerID); break;
+                case T.announce: unverified = !(await this._handleAnnounce(packet, senderPeerID, rssi)); break;
+                case T.message:
+                    withheld = this._handlePublicMessage(packet, senderPeerID);
+                    unverified = !withheld && !(await this._verifiedFrom(packet, senderPeerID));
+                    break;
+                case T.nymChannelMessage:
+                    withheld = await this._handleChannelMessage(packet, senderPeerID);
+                    unverified = !withheld && !(await this._verifiedFrom(packet, senderPeerID));
+                    break;
                 case T.nymReaction: this._handleNymReaction(packet, senderPeerID); break;
                 case T.fileTransfer:
                     if (forUs) this._handleFile(packet, senderPeerID, directedToUs);
+                    if (P().isBroadcast(packet)) unverified = !(await this._verifiedFrom(packet, senderPeerID));
                     break;
-                case T.leave: this._removePeer(senderPeerID); break;
+                case T.leave: if (await this._verifiedFrom(packet, senderPeerID)) this._removePeer(senderPeerID); break;
                 case T.noiseHandshake: if (forUs) await this._handleHandshake(senderPeerID, packet.payload); break;
                 case T.noiseEncrypted: if (forUs) await this._handleEncrypted(senderPeerID, packet.payload); break;
                 case T.fragment: withheld = await this._handleFragment(packet, linkId, rssi); break;
@@ -919,7 +984,7 @@
                     break;
                 case T.requestSync:
                     // Local-only by design: answered by the peer that heard it, never relayed.
-                    if (forUs) await this._handleRequestSync(packet, senderPeerID);
+                    if (forUs) await this._handleRequestSync(packet, senderPeerID, linkId);
                     break;
                 case T.ping: if (forUs) await this._handlePing(packet, senderPeerID); break;
                 case T.pong: if (forUs) this._handlePong(packet, senderPeerID); break;
@@ -929,23 +994,24 @@
                     break;
                 case T.nostrCarrier:
                     // A mesh-only peer asking us to publish, or a gateway relaying what the relays said.
-                    if (forUs) this._handleNostrCarrier(packet, senderPeerID);
+                    if (forUs) this._handleNostrCarrier(packet, senderPeerID, directedToUs);
                     break;
                 default: break;
             }
 
             // Directed packets are refused inside: the store is public history only.
-            if (P().isBroadcast(packet) && S().isSyncable(packet.type)) {
+            if (!unverified && P().isBroadcast(packet) && S().isSyncable(packet.type)) {
                 if (await this.gossip.onPublicPacketSeen(packet, P().isBroadcast)) {
                     this._gossipDirty = true;
                 }
             }
 
             // Never relay packets addressed only to us, back down the arrival hop, or reassembled (fragments already were).
-            if (!withheld && !alreadyRelayed && !directedToUs && packet.ttl > 1 && packet.type !== T.leave) {
+            if (!withheld && !unverified && !alreadyRelayed && !directedToUs && !packet.isRSR && Math.min(packet.ttl, P().MeshConst.messageTtl) > 1 &&
+                packet.type !== T.leave && P().isRelayableType(packet.type)) {
                 this._scheduleRelay(packet, linkId);
             }
-            return withheld;
+            return withheld || unverified;
         }
 
         _scheduleRelay(packet, linkId) {
@@ -957,7 +1023,8 @@
                     version: packet.version, type: packet.type, senderID: packet.senderID,
                     recipientID: packet.recipientID, timestamp: packet.timestamp,
                     payload: packet.payload, signature: packet.signature,
-                    ttl: packet.ttl - 1, route: packet.route,
+                    ttl: Math.min(packet.ttl, P().MeshConst.messageTtl) - 1, route: packet.route,
+                    wireCompressed: packet.wireCompressed,
                 });
                 this._send(relayed, linkId).catch(() => { });
             }, delay);
@@ -965,33 +1032,45 @@
 
         async _handleFragment(packet, linkId, rssi) {
             const fragment = P().decodeFragment(packet.payload);
-            if (!fragment) return false;
-            const full = this.reassembler.accept(fragment);
+            if (!fragment || fragment.originalType === P().MsgType.fragment) return true;
+            const full = this.reassembler.accept(fragment, packet.senderID);
             if (!full) return false;
             const inner = await P().decodePacketAsync(full);
-            if (!inner) return false;
+            if (!inner || inner.type !== fragment.originalType) return true;
+            if (inner.isRSR && !packet.isRSR) return true;
+            if (packet.isRSR) inner.isRSR = true;
             return !!(await this._processPacket(inner, linkId, rssi, true)) || this._dropsPublicPacket(inner);
         }
 
         async _handleAnnounce(packet, senderPeerID, rssi) {
             const ann = P().decodeAnnouncement(packet.payload);
-            if (!ann) return;
-
-            let verified = false;
-            // The peerID must fingerprint the announced Noise key, and the signature must verify against the Ed25519 key.
-            if (await C().matchesClaimedPeerID(senderPeerID, ann.noisePublicKey) && packet.signature) {
-                const signable = P().packetSigningBytes(packet);
-                verified = !!signable && await C().ed25519Verify(ann.signingPublicKey, packet.signature, signable);
+            if (!ann || !packet.signature) return false;
+            if (packet.isRSR && Date.now() - packet.timestamp > 900000) return false;
+            if (!(await C().matchesClaimedPeerID(senderPeerID, ann.noisePublicKey))) return false;
+            const noiseHex = P().toHex(ann.noisePublicKey);
+            const pin = this.signingPins.get(noiseHex);
+            if (pin && !P().bytesEqual(pin, ann.signingPublicKey)) {
+                this.log(`announce from ${senderPeerID} with a different signing key refused`);
+                return false;
             }
+            let verified = false;
+            for (const pre of P().packetSigningPreimages(packet)) {
+                if (await C().ed25519Verify(ann.signingPublicKey, packet.signature, pre)) { verified = true; break; }
+            }
+            if (!verified) return false;
+            if (!pin) this._pinSigningKey(noiseHex, ann.signingPublicKey);
 
             let peer = this.peers.get(senderPeerID);
             const isNew = !peer;
             if (!peer) { peer = { peerID: senderPeerID }; this.peers.set(senderPeerID, peer); }
             peer.noisePublicKey = ann.noisePublicKey;
             peer.signingPublicKey = ann.signingPublicKey;
-            peer.isVerified = verified;
+            peer.isVerified = true;
             peer.rssi = rssi;
             peer.lastSeen = Date.now();
+            peer.directNeighbors = ann.directNeighbors || null;
+            peer.bridgeGeohash = ann.bridgeGeohash || null;
+            peer.capabilities = P().decodeCapabilities(ann.capabilities);
 
             if (ann.nostrLink) {
                 const linked = await C().NostrLink.verify(ann.nostrLink, ann.noisePublicKey);
@@ -1003,6 +1082,14 @@
             if (isNew) this._announceSoon();
             // Meeting a peer is when mail can move.
             this._courierEncounter(peer).catch(() => { });
+            if (this.pendingPlaintext.has(senderPeerID)) this._startHandshake(senderPeerID).catch(() => { });
+            return true;
+        }
+
+        _pinSigningKey(noiseHex, key) {
+            this.signingPins.delete(noiseHex);
+            this.signingPins.set(noiseHex, key);
+            while (this.signingPins.size > 2000) this.signingPins.delete(this.signingPins.keys().next().value);
         }
 
         // Debounced + jittered so a room announcing at once produces one reply, not a storm.
@@ -1084,6 +1171,10 @@
             return this.channelKeys.has(C().channelWireName(channel));
         }
 
+        leaveChannel(channel) {
+            this.channelKeys.delete(C().channelWireName(channel));
+        }
+
         async _handleChannelMessage(packet, senderPeerID) {
             const msg = P().decodeBitchatMessage(packet.payload);
             if (!msg || !msg.channel) return false;
@@ -1109,6 +1200,8 @@
 
         async _handleHandshake(senderPeerID, payload) {
             try {
+                if (payload.length === 32 && this.noise.incomingLimited(senderPeerID)) return;
+                if (!this.noise.isEstablished(senderPeerID) || payload.length === 32) this.peerStateSentTo.delete(senderPeerID);
                 const response = await this.noise.handleHandshake(senderPeerID, payload);
                 if (response) {
                     await this._send(await this._buildPacket({
@@ -1118,6 +1211,7 @@
                     }));
                 }
                 if (this.noise.isEstablished(senderPeerID)) {
+                    await this._sendAuthenticatedPeerState(senderPeerID);
                     await this._flushPending(senderPeerID);
                     await this._drainPendingEncrypted(senderPeerID);
                 }
@@ -1140,10 +1234,14 @@
         }
 
         // Shared by live sessions and the courier path, so mail behaves exactly like over-the-air messages.
-        async _dispatchNoisePayload(senderPeerID, plaintext) {
+        async _dispatchNoisePayload(senderPeerID, plaintext, viaCourier) {
             const envelope = P().decodeNoisePayload(plaintext);
             if (!envelope) return;
             const NP = P().NoisePayloadType;
+            if (envelope.type === NP.authenticatedPeerState) {
+                if (!viaCourier) await this._handleAuthenticatedPeerState(senderPeerID, envelope.data);
+                return;
+            }
 
             if (envelope.type === NP.privateMessage) {
                 const pm = P().decodePrivateMessage(envelope.data);
@@ -1191,6 +1289,21 @@
                     isRead: envelope.type === NP.readReceipt,
                 });
             }
+        }
+
+        async _handleAuthenticatedPeerState(senderPeerID, data) {
+            const state = P().decodeAuthenticatedPeerState(data);
+            if (!state) return;
+            const session = this.noise.session(senderPeerID);
+            const noiseKey = session && session.remoteStaticPublicKey;
+            if (!noiseKey) return;
+            this._pinSigningKey(P().toHex(noiseKey), state.signingPublicKey);
+            const peer = this.peers.get(senderPeerID);
+            if (peer) {
+                peer.authSigningPublicKey = state.signingPublicKey;
+                peer.supportsPrivateMedia = (P().decodeCapabilities(state.capabilities) & P().CAP_PRIVATE_MEDIA) !== 0;
+            }
+            await this._sendAuthenticatedPeerState(senderPeerID);
         }
 
         async _drainPendingEncrypted(peerID) {
@@ -1271,8 +1384,8 @@
         }
 
         _touchPeer(peerID) {
-            let peer = this.peers.get(peerID);
-            if (!peer) { peer = { peerID }; this.peers.set(peerID, peer); }
+            const peer = this.peers.get(peerID);
+            if (!peer) return null;
             peer.lastSeen = Date.now();
             return peer;
         }

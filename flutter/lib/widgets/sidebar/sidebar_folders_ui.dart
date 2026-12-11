@@ -8,6 +8,7 @@ import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../features/chat_lock/chat_lock_providers.dart';
+import '../../features/mesh/mesh_channel.dart';
 import '../../features/chat_nav/chat_nav.dart' show pinKey, pinKeyForChat;
 import '../../features/i18n/i18n.dart';
 import '../../features/sidebar/sidebar_layout.dart';
@@ -330,7 +331,7 @@ List<FolderPickRow> folderPickerRows(WidgetRef ref, String fid) {
         continue;
       }
       if (chatLock.isConversationLocked(ch.storageKey)) continue;
-      out.add((ref: r, label: '#${ch.key}', other: other(r)));
+      out.add((ref: r, label: channelHashLabel(ch.key), other: other(r)));
     }
   }
   for (final pm in ref.read(pmListProvider)) {

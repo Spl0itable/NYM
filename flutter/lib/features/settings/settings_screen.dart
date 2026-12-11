@@ -55,7 +55,10 @@ import '../i18n/i18n.dart';
 import '../relays/blocked_relays.dart';
 import '../relays/relay_block.dart';
 import '../i18n/language_select.dart';
+import '../messages/avif_guard.dart'
+    show avifUploadRefusal, noAvifNetworkImage;
 import '../messages/format/message_content.dart' show InlineEmojiText;
+import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import '../identity/modal_chrome.dart';
 import '../identity/vault_settings_modal.dart';
 import '../chat_lock/chat_lock.dart'
@@ -66,6 +69,7 @@ import '../chat_lock/screen_privacy.dart' show chatLockPlatform;
 import '../identity/key_backup/key_backup_actions.dart';
 import '../identity/key_backup/key_backup_store.dart';
 import '../identity/nick_edit_modal.dart';
+import '../identity/profile_autosave.dart';
 import '../identity/remote_panic.dart';
 import '../identity/remote_panic_logic.dart';
 import '../../widgets/wallpaper/wallpaper_cache.dart';
@@ -77,6 +81,7 @@ import 'settings_widgets.dart';
 import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/dialog_button.dart';
 import '../layout/slide_out_list.dart';
+import '../mesh/mesh_channel.dart';
 
 /// Post-quantum status line, named so a test can hold the translation catalog to it.
 const String kPqStatusFull = 'Active for messages with other Nymchat users.';
@@ -173,7 +178,8 @@ class SettingsScreen extends ConsumerStatefulWidget {
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends ConsumerState<SettingsScreen> {
+class _SettingsScreenState extends ConsumerState<SettingsScreen>
+    with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   final _keywordController = TextEditingController();
   final _transferPubkeyController = TextEditingController();
@@ -222,6 +228,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   late final NostrController _nostr;
   late final ValueNotifier<int> _placeChanges;
+  late final ProfileAutoSave _profileAuto;
 
   Settings _liveSettings(Settings raw) {
     final kv = ref.read(keyValueStoreProvider);
@@ -261,6 +268,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final kv = ref.read(keyValueStoreProvider);
     _nostr = ref.read(nostrControllerProvider);
     _nostr.settingsScreenOpened();
+    _profileAuto =
+        ProfileAutoSave.of(ProviderScope.containerOf(context, listen: false))
+          ..opened();
+    WidgetsBinding.instance.addObserver(this);
     _landing = readLandingChannel(kv);
     _landingController.text = _landingLabel;
     _placeChanges = ref.read(geohashPlaceCacheProvider).changes
@@ -368,7 +379,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _profileAuto.leave();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _profileAuto.closed();
     _placeChanges.removeListener(_onPlaceNamesChanged);
     _nostr.settingsScreenClosed();
     _nostr.flushPendingSettingsSync();
@@ -657,13 +678,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 child: InkWell(
                   key: ValueKey('settingsNav-${sec.key}'),
                   borderRadius: NymRadius.rxs,
-                  onTap: () => setState(() {
-                    _pane = sec.key;
-                    if (_search.isNotEmpty) {
-                      _search = '';
-                      _searchController.clear();
+                  onTap: () {
+                    if (_pane == 'profile' && sec.key != 'profile') {
+                      _profileAuto.leave();
                     }
-                  }),
+                    setState(() {
+                      _pane = sec.key;
+                      if (_search.isNotEmpty) {
+                        _search = '';
+                        _searchController.clear();
+                      }
+                    });
+                  },
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                         horizontal: NymSpace.s3, vertical: 10),
@@ -841,6 +867,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       // Reject anything under 1920x1080; a decode failure counts as invalid.
       const minWidth = 1920, minHeight = 1080;
       final bytes = await File(picked.path).readAsBytes();
+      final refused = avifUploadRefusal(bytes, picked.mimeType ?? '',
+          name: picked.path);
+      if (refused != null) {
+        _systemMessage(
+            tr('Failed to upload wallpaper: {error}', {'error': refused}));
+        return;
+      }
       var validSize = false;
       try {
         final codec = await ui.instantiateImageCodec(bytes);
@@ -1786,6 +1819,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               : null,
         ),
         _toggleSpec(
+          key: 'firstMsgFilter',
+          label: tr('Hide first messages'),
+          hint: tr(kFirstMsgFilterHint),
+          value: ctrl.firstMsgFilter,
+          onChanged: (v) => setState(() => ctrl.setFirstMsgFilter(v)),
+        ),
+        _toggleSpec(
           key: 'appVerifiedFilter',
           label: tr('Verified Nymchat Users Only'),
           hint: tr(
@@ -2255,7 +2295,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _GroupSpec(
           text: tr('Favorite Channels Unfavorite {list}', {
             'list': _favoriteChannels(state.pinnedChannels)
-                .map((k) => '#$k')
+                .map(channelHashLabel)
                 .join(' ')
           }),
           child: FormGroup(
@@ -2266,7 +2306,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               entries: _favoriteChannels(state.pinnedChannels),
               emptyText: '',
               buttonLabel: tr('Unfavorite'),
-              labelFor: (key) => '#$key',
+              labelFor: channelHashLabel,
               fixed: (key) => key == 'nymchat',
               fixedLabel: tr('Always favorited'),
               onRemove: (key) =>
@@ -2338,7 +2378,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String _hiddenChannelLabel(String key) {
     final loc = ref.read(geohashPlaceCacheProvider).nameFor(key) ??
         geohashLocationLabel(key);
-    return loc.isEmpty ? '#$key' : '#$key ($loc)';
+    return loc.isEmpty ? channelHashLabel(key) : '#$key ($loc)';
   }
 
   /// `#key [GEO]` for a geohash channel, `#key [EPH]` otherwise.
@@ -2592,6 +2632,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   void _openNymDetails() {
+    _profileAuto.commitEditor();
     NickEditModal.open(context).then((_) {
       if (mounted) setState(() => _profileFormRev++);
     });
@@ -2609,7 +2650,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             tr('nsec (Nostr Private Key)'),
             tr('Post-quantum recovery code'),
             tr('Randomize'),
-            tr('Save'),
           ].join(' '),
           child: Padding(
             padding: const EdgeInsets.only(bottom: 20),
@@ -3178,7 +3218,10 @@ const String kSpamFilterHint =
     'Hides incoming messages that look like spam, starting with posts from known spam clients. Your own messages are never filtered.';
 
 const String kSpamFilterAggressiveHint =
-    'Also hides keyboard-mash text, random-letter nyms and other spam patterns. Turn it off if real messages go missing. Needs the spam filter on.';
+    'Also hides messages that are one unbroken run of more than 100 letters and digits. Turn it off if real messages go missing. Needs the spam filter on.';
+
+const String kFirstMsgFilterHint =
+    'Hides the first public message from a new sender using another app, such as bitchat, until they send a second one, then shows both. Nymchat users, friends and people you PM show right away.';
 
 class _GroupSpec {
   const _GroupSpec({required this.text, required this.child});
@@ -3397,13 +3440,15 @@ class _WallpaperPicker extends StatelessWidget {
       final isRemote =
           path.startsWith('http://') || path.startsWith('https://');
       if (isRemote || File(path).existsSync()) {
+        final src = proxiedAvatarUrl(path) ?? path;
         return ClipRRect(
           borderRadius: NymRadius.rxs,
           child: SizedBox.expand(
             child: isRemote
                 // Proxied like every other remote image.
-                ? Image.network(
-                    proxiedAvatarUrl(path) ?? path,
+                ? Image(
+                    image: noAvifNetworkImage(src,
+                        headers: InlineNetworkImage.imageHeadersFor(src)),
                     fit: BoxFit.cover,
                     errorBuilder: (_, _, _) =>
                         NymSvgIcon(NymIcons.upload, size: 20, color: c.textDim),

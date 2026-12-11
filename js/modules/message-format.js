@@ -119,6 +119,17 @@
 
     function renderMediaNote(note, ctx) {
         const N = G.NymMediaNotes;
+        if (note.bc && !note.local) {
+            const kind = note.kind === 'voice' ? 'voice' : 'photo';
+            const bc = note.bc;
+            return `<span class="nym-once nym-bcmedia" data-nym-note="bcmedia" data-kind="${kind}" data-raw="${escapeHtml(note.url)}"`
+                + ` data-mime="${escapeHtml(note.mime)}" data-size="${escapeHtml(String(note.size))}" data-key="${escapeHtml(bc.key)}"`
+                + ` data-h="${escapeHtml(bc.cipherHash)}" data-p="${escapeHtml(bc.plainHash)}">`
+                + `<button type="button" class="nym-once-open" data-action="nymBcMediaOpen">`
+                + `<span class="nym-once-icon">${ONCE_ICONS[kind]}</span>`
+                + `<span class="nym-once-text"><span class="nym-once-label">${kind === 'voice' ? 'Voice message' : 'Photo'}</span>`
+                + `<span class="nym-once-state"></span></span></button></span>`;
+        }
         if (note.once) {
             const kind = note.kind === 'round' ? 'video' : note.kind;
             return `<span class="nym-once" data-nym-note="once" data-kind="${kind}" data-once-id="${escapeHtml(note.onceId)}"`
@@ -1018,6 +1029,6 @@
     G.NymFormat = {
         format, formatWithQuotes, extractQuoteAuthors, extractMentions, mentionKey, safeUrl,
         maskSpoilers, stripForPreview, formatTimestamp, parseTimestampInput, revealSpoiler, refreshTimestamps, refreshComposerTimestamps, refreshSpoilerLabels,
-        SPOILER_MASK, SPOILER_LABEL
+        SPOILER_MASK, SPOILER_LABEL, renderMediaNote
     };
 })();

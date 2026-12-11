@@ -1075,10 +1075,6 @@
                             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>
                             <span class="composer-menu-text"><span class="composer-menu-label">Send later</span></span>
                         </button>
-                        <button type="button" class="composer-menu-item" role="menuitem" data-send-item="anon">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle><line x1="3" y1="21" x2="21" y2="3"></line></svg>
-                            <span class="composer-menu-text"><span class="composer-menu-label">Send anonymously</span></span>
-                        </button>
                         <div class="composer-menu-sep" id="sendAsSep" role="separator" hidden></div>
                         <div class="composer-menu-heading" id="sendAsHeading" role="presentation" hidden>Send as…</div>
                         <div class="send-as-group" id="sendAsGroup" role="group" aria-labelledby="sendAsHeading" hidden></div>
@@ -1863,7 +1859,6 @@
                     <div class="form-group" id="profileKeysActions">
                         <div class="profile-keys-actions">
                             <button type="button" class="icon-btn" id="profileKeysRandomizeBtn" data-action="randomizeNick">Randomize</button>
-                            <button type="button" class="send-btn" id="profileKeysSaveBtn" data-action="saveProfileKeys">Save</button>
                         </div>
                     </div>
                     </div>
@@ -2365,7 +2360,15 @@
                             <span class="form-label" id="spamFilterAggressiveLabel">Aggressive filtering</span>
                             <span class="nym-switch"><input type="checkbox" role="switch" id="spamFilterAggressiveToggle" data-setting-key="spamFilterAggressive" aria-labelledby="spamFilterAggressiveLabel" aria-describedby="spamFilterAggressiveHint" data-on-change="onSpamFilterAggressiveChange" checked><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
                         </label>
-                        <div class="form-hint" id="spamFilterAggressiveHint">Also hides keyboard-mash text, random-letter nyms and other spam patterns. Turn it off if real messages go missing. Needs the spam filter on.</div>
+                        <div class="form-hint" id="spamFilterAggressiveHint">Also hides messages that are one unbroken run of more than 100 letters and digits. Turn it off if real messages go missing. Needs the spam filter on.</div>
+                    </div>
+
+                    <div class="form-group" id="firstMsgFilterGroup">
+                        <label class="setting-toggle-row">
+                            <span class="form-label" id="firstMsgFilterLabel">Hide first messages</span>
+                            <span class="nym-switch"><input type="checkbox" role="switch" id="firstMsgFilterToggle" data-setting-key="firstMsgFilter" aria-labelledby="firstMsgFilterLabel" aria-describedby="firstMsgFilterHint" data-on-change="onFirstMsgFilterChange" checked><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
+                        </label>
+                        <div class="form-hint" id="firstMsgFilterHint">Hides the first public message from a new sender using another app, such as bitchat, until they send a second one, then shows both. Nymchat users, friends and people you PM show right away.</div>
                     </div>
 
                     <div class="form-group">
@@ -3104,7 +3107,12 @@
     <script defer src="js/modules/filter-packs.js"></script>
     <script defer src="js/modules/nick-parse.js"></script>
     <script defer src="js/modules/content-filter.js"></script>
+    <script defer src="js/modules/first-msg.js"></script>
     <script defer src="js/modules/emoji-block.js"></script>
+    <script defer src="js/modules/pm-block.js"></script>
+    <script defer src="js/modules/pm-block-ui.js"></script>
+    <script defer src="js/modules/channel-block.js"></script>
+    <script defer src="js/modules/channel-block-ui.js"></script>
     <script defer src="js/modules/report-record.js"></script>
     <script defer src="js/modules/event-details.js"></script>
     <script defer src="js/modules/wrap-outbox.js"></script>
@@ -3115,6 +3123,7 @@
     <script defer src="js/modules/encrypted-blob.js"></script>
     <script defer src="js/modules/bitchat-verify.js"></script>
     <script defer src="js/modules/bitchat-react.js"></script>
+    <script defer src="js/modules/bitchat-frame.js"></script>
     <script defer src="js/modules/relays.js"></script>
     <script defer src="js/modules/upload-activity.js"></script>
     <script defer src="js/modules/nostr-core.js"></script>

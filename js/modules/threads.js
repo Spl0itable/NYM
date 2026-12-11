@@ -125,7 +125,17 @@ Object.assign(NYM.prototype, {
         const list = this._threadListForMessage(msg);
         if (!list) return false;
         const rootId = msg.threadRoot;
-        return list.some(m => m !== msg && this.threadKeyForMessage(m) === rootId);
+        const root = typeof this._localThreadRoot === 'function'
+            ? this._localThreadRoot(list, rootId, !!msg.isPM)
+            : list.find(m => m !== msg && !m.threadRoot && this.threadKeyForMessage(m) === rootId);
+        return !!root && root !== msg && this._threadRootShown(root);
+    },
+
+    _threadRootShown(root) {
+        if (!root || root.blocked) return false;
+        if (typeof this._isMessageDeleted === 'function' && this._isMessageDeleted(root)) return false;
+        if (typeof this._ctHidden === 'function' && this._ctHidden(root)) return false;
+        return !(typeof this.isContentHidden === 'function' && this.isContentHidden(root));
     },
 
     // Hidden replies never reach the screen, so notification gates must not treat them as seen.
@@ -1215,7 +1225,7 @@ Object.assign(NYM.prototype, {
     // Once the root is here, drop stray inline copies of its replies (never from an open thread view).
     _sweepInlineThreadReplies(rootMsg) {
         if (!rootMsg || typeof document === 'undefined') return;
-        if (!this.threadsEnabled()) return;
+        if (!this.threadsEnabled() || !this._threadRootShown(rootMsg)) return;
         const rootId = this.threadKeyForMessage(rootMsg);
         if (!rootId) return;
         const list = this._threadListForMessage(rootMsg) || [];

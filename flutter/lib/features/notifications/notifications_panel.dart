@@ -167,15 +167,21 @@ class _NotificationsPanelState extends ConsumerState<NotificationsPanel> {
 
   /// Opens the source conversation for [entry] and closes the modal.
   void _openEntry(NotificationEntry entry) {
+    final route = notificationRouteOfEntry(entry);
+    final container = ProviderScope.containerOf(context, listen: false);
+    final wasOpen = notifiedThreadOpen(container, route.threadRoot);
     // Same routing as an OS notification tap.
-    openNotificationRoute(
-      notificationRouteOfEntry(entry),
+    final opened = openNotificationRoute(
+      route,
       AppNotificationRouteTarget(
         controller: ref.read(nostrControllerProvider),
         appState: ref.read(appStateProvider.notifier),
-        container: ProviderScope.containerOf(context, listen: false),
+        container: container,
       ),
     );
+    if (opened && wasOpen) {
+      landNotifiedReply(container, route, entry.eventId ?? '');
+    }
     Navigator.of(context).maybePop();
   }
 
