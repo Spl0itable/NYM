@@ -1713,6 +1713,10 @@ Object.assign(NYM.prototype, {
             this._recordMsgVerification(nymMsgId, senderVerified);
 
             const pmHidden = !isOwn && typeof this.isContentHidden === 'function' && this.isContentHidden(msg);
+            if (!isOwn && !pmHidden && typeof this._nameFromChannels === 'function' && this._nameFromChannels(senderPubkey)) {
+                msg.author = this.getNymFromPubkey(senderPubkey);
+                msg.nameAt = typeof this._nameAtFor === 'function' ? this._nameAtFor(senderPubkey, msg.author) : undefined;
+            }
             if (reopenClosed && !pmHidden) {
                 this.closedPMs.delete(peerPubkey);
                 if (this.closedPMTimes) this.closedPMTimes.delete(peerPubkey);
@@ -4320,6 +4324,7 @@ Object.assign(NYM.prototype, {
     },
 
     addPMConversation(nym, pubkey, timestamp = Date.now(), anon = false) {
+        if (typeof this._nameFromChannels === 'function') this._nameFromChannels(pubkey);
         let baseNym = this.resolveDisplayNym(pubkey, nym);
         const quiet = anon || this._readMarkQuiet(pubkey);
 

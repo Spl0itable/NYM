@@ -901,16 +901,19 @@
                     const cachedChosen = !cachedReal && !!cached.nym && typeof cached.kind0Name === 'string'
                         && cached.kind0Name !== '' && this._isPlaceholderNym(cached.kind0Name);
                     const cachedNamed = cachedReal || cachedChosen;
-                    const takeName = !shownUser || (cachedNamed && this._isPlaceholderNym(shownUser.nym) && !this._isChosenNym(p.pubkey));
+                    const restoredTs = p.profile && p.profile.kind0Ts;
+                    const shownSource = shownUser && this._nameSources && this._nameSources.get(p.pubkey);
+                    const linkedOlder = cachedReal && !!shownSource && shownSource.src === 'mesh'
+                        && typeof restoredTs === 'number' && restoredTs > shownSource.ts;
+                    const takeName = !shownUser || linkedOlder || (cachedNamed && this._isPlaceholderNym(shownUser.nym) && !this._isChosenNym(p.pubkey));
                     if (!shownUser) {
                         this.users.set(p.pubkey, cached);
                     } else if (takeName) {
                         shownUser.nym = cached.nym;
                     }
                     if (takeName && cachedNamed) {
-                        const restoredTs = p.profile && p.profile.kind0Ts;
                         if (typeof restoredTs === 'number' && restoredTs > 0
-                            && !(this._nameSources && this._nameSources.has(p.pubkey))) {
+                            && (linkedOlder || !(this._nameSources && this._nameSources.has(p.pubkey)))) {
                             this._noteNameSource(p.pubkey, 'kind0', restoredTs);
                         }
                         if (shownUser) this._propagateFirstName(p.pubkey, cached.nym);
@@ -1187,6 +1190,8 @@
         },
 
         _populateSidebarFromHydration() {
+            if (this._chanNameScan) this._chanNameScan.clear();
+            if (typeof this._meshRestoreLinkedNames === 'function') this._meshRestoreLinkedNames();
             // Suppress addChannel's per-add sidebar sweeps, which would make boot O(n^2) in DOM queries.
             this._bulkChannelAdd = true;
             try {
@@ -1209,6 +1214,17 @@
                 }
 
                 if (typeof this.addPMConversation === 'function') {
+                    if (typeof this._storedChannelNames === 'function') {
+                        const unnamed = [];
+                        for (const msgs of this.pmMessages.values()) {
+                            if (!Array.isArray(msgs) || msgs.some(m => m && m.isGroup)) continue;
+                            const sample = msgs.find(m => m && m.conversationPubkey);
+                            const peer = sample && sample.conversationPubkey;
+                            const user = peer && this.users.get(peer);
+                            if (peer && !(user && !this._isPlaceholderNym(user.nym))) unnamed.push(peer);
+                        }
+                        if (unnamed.length) this._storedChannelNames(unnamed);
+                    }
                     for (const [convKey, msgs] of this.pmMessages.entries()) {
                         if (!Array.isArray(msgs) || msgs.length === 0) continue;
                         // Skip groups; _loadGroupConversations handles those.
@@ -1222,12 +1238,16 @@
                         if (this.closedPMs && this.closedPMs.has(peer)
                             && lastSec <= ((this.closedPMTimes && this.closedPMTimes.get(peer)) || 0)) continue;
                         const ts = (lastSec || (sample.created_at || 0)) * 1000;
-                        const said = msgs.reduce((a, m) => (m && m.pubkey === peer && typeof m.author === 'string' && m.author
+                        const hasName = (m) => Number.isFinite(m.nameAt) || (!this._isPlaceholderNym(m.author) && !/^[0-9a-f]{16}$/i.test(m.author.trim()));
+                        const newest = (pick) => msgs.reduce((a, m) => (m && m.pubkey === peer && typeof m.author === 'string' && m.author && pick(m)
                             && (!a || (m.created_at || 0) >= (a.created_at || 0)) ? m : a), null);
-                        const nameAt = said && Number.isFinite(said.nameAt) ? said.nameAt : null;
-                        if (said && (nameAt !== null || !this._isPlaceholderNym(said.author)) && !(this._nameSources && this._nameSources.has(peer))) {
-                            this._noteNameSource(peer, 'message', nameAt !== null ? nameAt : Math.floor(said.created_at || 0), this.parseNymFromDisplay(said.author));
+                        const named = newest(hasName);
+                        const said = named || newest(() => true);
+                        const nameAt = named && Number.isFinite(named.nameAt) ? named.nameAt : null;
+                        if (named && !(this._nameSources && this._nameSources.has(peer))) {
+                            this._noteNameSource(peer, 'message', nameAt !== null ? nameAt : Math.floor(named.created_at || 0), this.parseNymFromDisplay(named.author));
                         }
+                        if (!named && typeof this._nameFromChannels === 'function') this._nameFromChannels(peer);
                         const nym = said ? said.author : this.users.has(peer)
                             ? this.users.get(peer).nym
                             : `nym#${(peer || '').slice(0, 4)}`;

@@ -1073,6 +1073,7 @@ class NostrController {
       _wireAutoMute(appState);
       // Restore closed PMs so deleted conversations don't resurrect on relaunch.
       _hydrateClosedPMs(appState);
+      MeshBridge.restoreLinkedNames(kv, appState);
       // Restore left groups so they stay suppressed on relaunch.
       _hydrateLeftGroups(appState);
       _pmSupportStore();
@@ -5213,6 +5214,7 @@ class NostrController {
         appState.noteTaggedName(senderPubkey, sentName,
             (rumor['created_at'] as num?)?.toInt() ?? 0);
       }
+      appState.noteStoredChannelName(m.pubkey);
       m.author = _nymDisplayFor(m.pubkey);
     }
     // Split a verified bot's `<think>` block at ingest so every arrival path renders it the same.
@@ -11733,8 +11735,8 @@ class NostrController {
 
   String _nymDisplayFor(String pubkey) {
     // The PWA never renders 'anon'.
-    final u = _ref.read(appStateProvider).users[pubkey];
-    final base = stripPubkeySuffix(u?.nym ?? 'nym');
+    final shown = _ref.read(appStateProvider).pmNymFor(pubkey);
+    final base = stripPubkeySuffix(shown ?? 'nym');
     return '$base#${getPubkeySuffix(pubkey)}';
   }
 

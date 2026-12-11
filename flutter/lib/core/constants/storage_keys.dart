@@ -202,6 +202,8 @@ class StorageKeys {
 
   static const bitchatAccountPeers = 'nym_bitchat_account_peers';
 
+  static const bitchatAccountNames = 'nym_bitchat_account_names';
+
   static const switchOutbox = 'nym_switch_outbox';
 
   /// Gossip-sync public history, persisted so it can still be served after a restart.

@@ -622,6 +622,7 @@ class NYM {
         this._lastVouchPublishAt = 0;
         this.spamFilterEnabled = localStorage.getItem('nym_spam_filter_enabled') !== 'false';
         this.spamFilterAggressive = localStorage.getItem('nym_spam_filter_aggressive') !== 'false';
+        this.firstMsgFilter = localStorage.getItem('nym_first_msg_filter') !== 'false';
         this.connectionMode = 'ephemeral';
         this.currentChannel = 'nymchat';
         this.currentGeohash = '';
@@ -4975,7 +4976,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1176;
+const NYMCHAT_BUILD = 1177;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);

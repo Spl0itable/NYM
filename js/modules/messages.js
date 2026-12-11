@@ -1258,6 +1258,7 @@ Object.assign(NYM.prototype, {
         if (r === 'first') this._fmNoteRoom(pk, room);
         if (r !== 'promoted' && !(r === 'nymchat' && this._fmRooms && this._fmRooms.has(pk))) return;
         this._cfVersion = (this._cfVersion || 0) + 1;
+        this._cfHoldBumps = (this._cfHoldBumps || 0) + 1;
         this._fmQueueReveal(pk);
     },
 
@@ -1435,6 +1436,7 @@ Object.assign(NYM.prototype, {
         this._fmLoaded = true;
         g.prune(nowSec);
         this._cfVersion = (this._cfVersion || 0) + 1;
+        this._cfHoldBumps = (this._cfHoldBumps || 0) + 1;
         this._fmSave(true);
     },
 

@@ -1223,21 +1223,92 @@ Object.assign(NYM.prototype, {
     },
 
     _noteTaggedName(pubkey, raw, ts) {
-        const nym = this.receivedNym(raw, pubkey);
-        if (!pubkey || !nym || pubkey === this.pubkey) return;
-        if (this._isPlaceholderNym(nym) && this._kind0GuardsName(pubkey)) return;
-        if (!this._nameSourceWins(pubkey, 'message', ts, nym)) return;
+        return this._noteLearnedName(pubkey, this.receivedNym(raw, pubkey), ts, 'message');
+    },
+
+    _noteMeshName(pubkey, raw, ts) {
+        const S = window.NymSuffix;
+        if (!S || typeof S.receiveMesh !== 'function' || !/^[0-9a-f]{64}$/.test(String(pubkey || ''))) return false;
+        return this._noteLearnedName(pubkey, S.receiveMesh(raw, pubkey, this._nymOwners()), ts, 'mesh');
+    },
+
+    _noteLearnedName(pubkey, nym, ts, src) {
+        if (!pubkey || !nym || pubkey === this.pubkey) return false;
+        if (this._isPlaceholderNym(nym) && this._kind0GuardsName(pubkey)) return false;
+        if (!this._nameSourceWins(pubkey, src, ts, nym)) return false;
         const user = this.users.get(pubkey);
         if (user) {
             const prevBase = this.parseNymFromDisplay(user.nym);
             user.nym = nym;
-            this._noteNameSource(pubkey, 'message', ts, nym);
+            this._noteNameSource(pubkey, src, ts, nym);
             this._propagateNymChange(pubkey, nym, prevBase);
-            return;
+            return true;
         }
         this.users.set(pubkey, { nym, pubkey, lastSeen: 0, status: 'offline', channels: new Set() });
-        this._noteNameSource(pubkey, 'message', ts, nym);
+        this._noteNameSource(pubkey, src, ts, nym);
         this._propagateFirstName(pubkey, nym);
+        return true;
+    },
+
+    _chanNameEpoch() {
+        const del = this.deletedEventIds && typeof this.deletedEventIds.size === 'number' ? this.deletedEventIds.size : 0;
+        return ((this._cfVersion || 0) - (this._cfHoldBumps || 0)) + ':' + del;
+    },
+
+    _storedChannelNames(pubkeys) {
+        const out = new Map();
+        if (!this.messages || typeof this.messages.values !== 'function') return out;
+        const epoch = this._chanNameEpoch();
+        if (!this._chanNameScan) this._chanNameScan = new Map();
+        const want = new Set();
+        for (const pk of pubkeys || []) {
+            if (!pk || pk === this.pubkey || out.has(pk) || want.has(pk)) continue;
+            const cached = this._chanNameScan.get(pk);
+            if (cached && cached.v === epoch) out.set(pk, cached.hit);
+            else want.add(pk);
+        }
+        if (!want.size) return out;
+        const F = window.NymContentFilter;
+        const ctx = F && typeof this._cfCtx === 'function' && typeof this._cfView === 'function' ? Object.create(this._cfCtx()) : null;
+        if (ctx) ctx.gated = (m) => m._spamGated === true;
+        const hidden = ctx ? (m) => F.hidden(ctx, this._cfView(m), m) : (m) => !!(this.blockedUsers && this.blockedUsers.has(m.pubkey));
+        const newest = new Map();
+        for (const list of this.messages.values()) {
+            if (!Array.isArray(list)) continue;
+            const done = new Set();
+            for (let i = list.length - 1; i >= 0 && done.size < want.size; i--) {
+                const m = list[i];
+                if (!m || !want.has(m.pubkey) || done.has(m.pubkey) || m.isOwn || m.isPM || m.isGroup || m.isMesh) continue;
+                if (hidden(m)) continue;
+                done.add(m.pubkey);
+                const at = Math.floor(m._originalCreatedAt || m.created_at || 0);
+                const top = newest.get(m.pubkey);
+                if (!top || at > top.at) newest.set(m.pubkey, { author: m.author, at });
+            }
+        }
+        for (const pk of want) {
+            const top = newest.get(pk);
+            const nym = top && typeof top.author === 'string' ? this.receivedNym(this.parseNymFromDisplay(top.author), pk) : '';
+            const hit = nym && !this._isPlaceholderNym(nym) ? { nym, at: top.at } : null;
+            this._chanNameScan.set(pk, { v: epoch, hit });
+            out.set(pk, hit);
+        }
+        const cap = Math.max(2000, want.size);
+        while (this._chanNameScan.size > cap) this._chanNameScan.delete(this._chanNameScan.keys().next().value);
+        return out;
+    },
+
+    _storedChannelName(pubkey) {
+        if (!pubkey || pubkey === this.pubkey) return null;
+        return this._storedChannelNames([pubkey]).get(pubkey) || null;
+    },
+
+    _nameFromChannels(pubkey) {
+        if (!pubkey || pubkey === this.pubkey) return false;
+        const user = this.users && this.users.get(pubkey);
+        if (user && !this._isPlaceholderNym(user.nym)) return false;
+        const hit = this._storedChannelName(pubkey);
+        return !!hit && this._noteTaggedName(pubkey, hit.nym, hit.at);
     },
 
     _propagateFirstName(pubkey, nym) {

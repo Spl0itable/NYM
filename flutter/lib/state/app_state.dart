@@ -504,7 +504,10 @@ class AppState {
 
   late final ContentFilterCtx _cf = contentFilter();
 
-  ContentFilterCtx contentFilter({bool friendsOnly = false}) => ContentFilterCtx(
+  late final ContentFilterCtx _cfNamed = contentFilter(hold: false);
+
+  ContentFilterCtx contentFilter({bool friendsOnly = false, bool hold = true}) =>
+      ContentFilterCtx(
         self: selfPubkey,
         blockedUsers: blockedUsers,
         keywords: blockedKeywords,
@@ -537,7 +540,7 @@ class AppState {
                     isSpamGated(r,
                         verifiedDeveloper: kVerifiedDeveloperPubkey,
                         verifiedBots: kVerifiedBotPubkeys)) ||
-                firstMsgHeld(r)),
+                (hold && firstMsgHeld(r))),
         held: firstMsgHeldKey,
       );
 
@@ -1720,6 +1723,8 @@ class AppStateNotifier extends StateNotifier<AppState> {
               e.key,
         };
     final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final unnamed = _unnamed(pk);
+    Message? named;
     for (final key in rooms) {
       final list = state.messages[key];
       if (list == null || !key.startsWith('#')) continue;
@@ -1730,6 +1735,13 @@ class AppStateNotifier extends StateNotifier<AppState> {
         if (m.pubkey != pk || m.isOwn || state.isMessageFiltered(m)) continue;
         first ??= m;
         if (m.timestamp > newest) newest = m.timestamp;
+        if (unnamed &&
+            !m.viaMesh &&
+            !isPlaceholderNym(m.author) &&
+            (named == null || m.createdAt > named.createdAt) &&
+            _messageCarriesName(m)) {
+          named = m;
+        }
       }
       if (first == null) continue;
       if (newest > (state.channelLastActivity[key] ?? 0)) {
@@ -1753,6 +1765,9 @@ class AppStateNotifier extends StateNotifier<AppState> {
         channel: first.channel ?? (isGeo ? first.geohash! : k),
         geohash: isGeo ? first.geohash! : '',
       ));
+    }
+    if (named != null) {
+      noteTaggedName(pk, stripPubkeySuffix(named.author), named.createdAt);
     }
     _scheduleEmit();
   }
@@ -3110,6 +3125,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
 
     _insertMessageSorted(key, list, m);
+    _channelNameMiss.remove(e.pubkey);
     if (_bitchatRxOrphans.isNotEmpty) _bitchatRxRetry(key, m);
     var trimmed = 0;
     // Mid-batch the list isn't sorted yet, so defer the trim to [_flushDirtySorts].
@@ -3335,6 +3351,41 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   bool _messageCarriesName(Message m) =>
       !ContentFilter.hidden(state._cf, AppState.cfItem(m), m);
+
+  final Set<String> _channelNameMiss = <String>{};
+
+  bool _unnamed(String pubkey) =>
+      isPlaceholderNym(state.users[pubkey]?.nym) && !_nymChosen(pubkey);
+
+  bool noteStoredChannelName(String pubkey) {
+    if (pubkey.isEmpty || pubkey == state.selfPubkey) return false;
+    if (!_unnamed(pubkey)) return false;
+    if (_channelNameMiss.contains(pubkey)) return false;
+    Message? best;
+    for (final e in state.messages.entries) {
+      if (e.key.startsWith('pm-') || e.key.startsWith('group-')) continue;
+      for (final m in e.value) {
+        if (m.pubkey != pubkey || m.isOwn || m.viaMesh || m.isSystemRow) {
+          continue;
+        }
+        if (best != null && m.createdAt <= best.createdAt) continue;
+        if (isPlaceholderNym(m.author)) continue;
+        if (ContentFilter.hidden(state._cfNamed, AppState.cfItem(m), m)) {
+          continue;
+        }
+        best = m;
+      }
+    }
+    if (best == null) {
+      _channelNameMiss.add(pubkey);
+      if (_channelNameMiss.length > 2000) {
+        _channelNameMiss.remove(_channelNameMiss.first);
+      }
+      return false;
+    }
+    noteTaggedName(pubkey, stripPubkeySuffix(best.author), best.createdAt);
+    return !isPlaceholderNym(state.users[pubkey]?.nym);
+  }
 
   void _ingestProfile(NostrEvent e) {
     final mapped = EventMapper.profile(e);
@@ -5705,6 +5756,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
       _noteReopen(peerPubkey);
       onClosedPmsChanged?.call();
     }
+    noteStoredChannelName(peerPubkey);
     final exists = state.pmConversations.any((c) => c.pubkey == peerPubkey);
     if (!exists) {
       // Prefer the users-map nym, then [nym], then the `nym#xxxx` default.
@@ -5899,6 +5951,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   void recountForFilters() {
     _visibilityChanged();
+    _channelNameMiss.clear();
     if (_filterBatchDepth > 0) {
       _filterRecountPending = true;
       return;
@@ -6941,6 +6994,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   /// Boot hydration of all cached histories, seeding dedup ids and channel activity, with one emit at the end.
   void hydrateAllMessages(Map<String, List<Message>> byKey) {
     var changed = false;
+    _channelNameMiss.clear();
     byKey.forEach((key, msgs) {
       if (key.isEmpty || msgs.isEmpty) return;
       // Re-key legacy-cased PM threads onto the canonical key so restored and live history share one thread.
@@ -6971,10 +7025,14 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (shown == null) continue;
       final ts = shown.timestamp;
       Message? said;
+      Message? newest;
       for (final m in msgs) {
         if (m.pubkey != peer || m.isOwn || m.author.isEmpty) continue;
+        if (newest == null || m.createdAt >= newest.createdAt) newest = m;
+        if (!_authorNamed(m)) continue;
         if (said == null || m.createdAt >= said.createdAt) said = m;
       }
+      said ??= newest;
       final saidBase =
           said == null ? '' : stripPubkeySuffix(said.author).trim();
       final saidAt = said?.nameAt;
@@ -6993,6 +7051,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
           u.nym = display;
         }
       }
+      if (!named) noteStoredChannelName(peer);
       final known = state.users[peer]?.nym;
       state.pmConversations.add(PMConversation(
         pubkey: peer,
@@ -7007,6 +7066,14 @@ class AppStateNotifier extends StateNotifier<AppState> {
       changed = true;
     }
     if (changed) _scheduleEmit();
+  }
+
+  static final RegExp _meshPeerIdRe = RegExp(r'^[0-9a-f]{16}$');
+
+  static bool _authorNamed(Message m) {
+    final base = stripPubkeySuffix(m.author).trim();
+    if (base.isEmpty || _meshPeerIdRe.hasMatch(base)) return false;
+    return m.nameAt != null || !isPlaceholderNym(base);
   }
 
   /// Lowercases the peer id of a `pm-<pubkey>` key; other keys pass through.

@@ -708,6 +708,7 @@ Object.assign(NYM.prototype, {
                 if (message.isBot && typeof this._botReplyLanded === 'function') {
                     this._botReplyLanded(geohash, event);
                 }
+                if (this._chanNameScan) this._chanNameScan.delete(event.pubkey);
                 this.displayMessage(message);
                 if (this._bitchatRxOrphans && this._bitchatRxOrphans.size) this._bitchatRxRetry(`#${geohash}`, message);
                 if (!message._spamGated && !(message.pubkey !== this.pubkey && this.isContentHidden(message))) {

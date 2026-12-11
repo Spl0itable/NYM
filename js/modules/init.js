@@ -105,6 +105,10 @@ Object.assign(NYM.prototype, {
                 this._renderColumnSkeletons();
             }
 
+            if (typeof this._meshRestoreLinkedNames === 'function') {
+                try { this._meshRestoreLinkedNames(); } catch (_) { }
+            }
+
             // Restore dedup/skip meta sets first, unraced, so the post-connect relay replay doesn't reprocess history.
             try { await this._hydrateDedupSets(); } catch (_) { }
 

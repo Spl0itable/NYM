@@ -21,6 +21,7 @@ import '../../services/mesh/noise/noise_crypto.dart';
 import '../../services/mesh/protocol/mesh_profile.dart';
 import '../../services/mesh/protocol/route_exchange.dart';
 import '../../core/constants/storage_keys.dart';
+import '../../core/utils/nym_utils.dart' show isPlaceholderNym;
 import '../../state/settings_provider.dart';
 import '../identity/panic_wipe.dart';
 import '../chat_tools/chat_tools.dart' show meshKeepId, parseMeshKeepId;
@@ -38,6 +39,7 @@ import 'mesh_diagnostics.dart';
 import 'mesh_outbox.dart';
 import '../../services/mesh/protocol/nostr_carrier_packet.dart';
 import '../../services/storage/at_rest_cipher.dart';
+import '../../services/storage/key_value_store.dart';
 import '../../services/storage/mesh_file_store.dart';
 import '../../services/storage/sealed_key_value.dart';
 
@@ -854,10 +856,9 @@ class MeshBridge {
     return true;
   }
 
-  Map<String, String> _bitchatAccounts() {
+  static Map<String, String> _accountsIn(KeyValueStore kv) {
     try {
-      final raw = _ref.read(keyValueStoreProvider).getString(
-          StorageKeys.bitchatAccountPeers);
+      final raw = kv.getString(StorageKeys.bitchatAccountPeers);
       final v = raw == null ? null : jsonDecode(raw);
       return v is Map ? v.map((k, e) => MapEntry('$k', '$e')) : {};
     } catch (_) {
@@ -865,15 +866,55 @@ class MeshBridge {
     }
   }
 
+  static Map<String, (String, int)> _linkedNamesIn(KeyValueStore kv) {
+    try {
+      final raw = kv.getString(StorageKeys.bitchatAccountNames);
+      final v = raw == null ? null : jsonDecode(raw);
+      if (v is! Map) return {};
+      final out = <String, (String, int)>{};
+      v.forEach((k, e) {
+        if (e is Map && e['n'] is String && e['at'] is int) {
+          out['$k'] = (e['n'] as String, e['at'] as int);
+        }
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static void restoreLinkedNames(KeyValueStore kv, AppStateNotifier app) {
+    final bound = _accountsIn(kv);
+    _linkedNamesIn(kv).forEach((pubkey, kept) {
+      if (bound.containsKey(pubkey)) {
+        app.noteTaggedName(pubkey, kept.$1, kept.$2);
+      }
+    });
+  }
+
+  Map<String, String> _bitchatAccounts() =>
+      _accountsIn(_ref.read(keyValueStoreProvider));
+
   bool isBitchatAccountPeer(String pubkey) =>
       _bitchatAccounts().containsKey(pubkey.toLowerCase());
 
-  Future<void> _noteBitchatAccount(String pubkey, String noiseHex) async {
+  Future<void> _noteBitchatAccount(String pubkey, String noiseHex,
+      {String? nick, int at = 0}) async {
+    final kv = _ref.read(keyValueStoreProvider);
+    if (nick != null) {
+      final names = {
+        for (final e in _linkedNamesIn(kv).entries)
+          e.key: {'n': e.value.$1, 'at': e.value.$2},
+      };
+      names[pubkey] = {'n': nick, 'at': at};
+      try {
+        await kv.setString(StorageKeys.bitchatAccountNames, jsonEncode(names));
+      } catch (_) {}
+    }
     final all = _bitchatAccounts();
     all[pubkey] = noiseHex;
     try {
-      await _ref.read(keyValueStoreProvider).setString(
-          StorageKeys.bitchatAccountPeers, jsonEncode(all));
+      await kv.setString(StorageKeys.bitchatAccountPeers, jsonEncode(all));
     } catch (_) {}
   }
 
@@ -906,7 +947,6 @@ class MeshBridge {
     }
     final viaAnnounce = peer.nostrLinkVerified && !peer.linkedByRoute;
     if (!_service.linkPeer(link.peerID, pk)) return false;
-    if (!viaAnnounce) await _noteBitchatAccount(pk, noiseHex);
     final old = _pubkeyByPeerId[link.peerID];
     _pubkeyByPeerId[link.peerID] = pk;
     _peerIdByPubkey[pk] = link.peerID;
@@ -919,6 +959,13 @@ class MeshBridge {
       _peerIdByPubkey.remove(meshKey);
       _app.movePmThread(meshKey, pk);
       _refreshMarkers();
+    }
+    final nick = peer.nickname;
+    final named = nick != null && !isPlaceholderNym(nick);
+    final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (named) _app.noteTaggedName(pk, nick, at);
+    if (!viaAnnounce) {
+      await _noteBitchatAccount(pk, noiseHex, nick: named ? nick : null, at: at);
     }
     if (link.viaRoute) await maybeSendRoute(link.peerID);
     return true;

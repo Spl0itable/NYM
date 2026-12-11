@@ -57,7 +57,7 @@ android {
         // unchanged.
         minSdk = 24
         targetSdk = 36
-        versionCode = 1176
+        versionCode = 1177
         versionName = flutter.versionName
         
         // Support all ABIs - AGP 8.9.1 automatically handles 16 KB alignment

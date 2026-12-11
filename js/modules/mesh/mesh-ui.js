@@ -53,6 +53,7 @@
     const MESH_BT_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>';
     const BITCHAT_ACCOUNTS_KEY = 'nym_bitchat_account_peers';
     const hexOf = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0')).join('');
+    const boundNoise = (v) => (typeof v === 'string' ? v : (v && typeof v.noise === 'string' ? v.noise : ''));
 
     Object.assign(NYM.prototype, {
 
@@ -1070,10 +1071,26 @@
             return !!pubkey && Object.prototype.hasOwnProperty.call(this._bitchatAccountPeers(), String(pubkey).toLowerCase());
         },
 
-        _noteBitchatAccountPeer(pubkey, noiseHex) {
+        _noteBitchatAccountPeer(pubkey, noiseHex, name) {
             const all = this._bitchatAccountPeers();
-            all[pubkey] = noiseHex || all[pubkey] || '';
+            const prev = all[pubkey];
+            const noise = noiseHex || boundNoise(prev);
+            const kept = prev && typeof prev === 'object' && typeof prev.nym === 'string' && prev.nym ? prev : null;
+            const same = !!(name && kept && kept.nym === name.nym && Number(kept.at) > 0);
+            const named = name && name.nym && !same ? name : kept;
+            all[pubkey] = named ? { noise, nym: named.nym, at: named.at } : noise;
             try { localStorage.setItem(BITCHAT_ACCOUNTS_KEY, JSON.stringify(all)); } catch (_) { }
+        },
+
+        _meshRestoreLinkedNames() {
+            if (typeof this._noteMeshName !== 'function') return;
+            const all = this._bitchatAccountPeers();
+            for (const pk of Object.keys(all)) {
+                const v = all[pk];
+                const at = v && typeof v === 'object' ? Math.floor(Number(v.at)) : 0;
+                if (!/^[0-9a-f]{64}$/.test(pk) || !(at > 0) || typeof v.nym !== 'string' || !v.nym) continue;
+                this._noteMeshName(pk, v.nym, at);
+            }
         },
 
         async _onMeshRouteLink(link) {
@@ -1090,12 +1107,15 @@
                 if (other === peer || !other.nostrLinkVerified || other.nostrPubkey !== link.pubkey) continue;
                 if (hexOf(other.noisePublicKey) !== noiseHex) return false;
             }
-            const bound = this._bitchatAccountPeers()[link.pubkey];
+            const bound = boundNoise(this._bitchatAccountPeers()[link.pubkey]);
             if (bound && bound !== noiseHex) return false;
             if (peer.nostrLinkVerified && peer.nostrPubkey && peer.nostrPubkey !== link.pubkey) return false;
             const viaAnnounce = !!peer.nostrLinkVerified && !peer.linkedByRoute;
             if (!mesh.linkPeer(link.peerID, link.pubkey)) return false;
-            if (!viaAnnounce) this._noteBitchatAccountPeer(link.pubkey, noiseHex);
+            const nick = typeof peer.nickname === 'string' ? peer.nickname : '';
+            const at = Math.floor(Date.now() / 1000);
+            if (nick && typeof this._noteMeshName === 'function') this._noteMeshName(link.pubkey, nick, at);
+            if (!viaAnnounce) this._noteBitchatAccountPeer(link.pubkey, noiseHex, nick ? { nym: nick, at } : null);
             this._meshMergeMeshThread(link.peerID, link.pubkey);
             if (link.via === 'route') await this._meshMaybeSendRoute(link.peerID);
             return true;
