@@ -148,6 +148,7 @@ class SearchHistoryController extends StateNotifier<List<SearchHistoryEntry>> {
       _for = pk;
       _locked = false;
       _sealed.remove(StorageKeys.searchHistoryFor(pk));
+      _sealed.remove(StorageKeys.forwardRecentsFor(pk));
     }
     state = List<SearchHistoryEntry>.unmodifiable(const <SearchHistoryEntry>[]);
   }

@@ -10,6 +10,7 @@
         translate: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.87 15.07-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7 1.62-4.33L19.12 17h-3.24z"/></svg>',
         save: ico('<path d="M4 2.5h8v11l-4-3-4 3z"/>'),
         unsave: ico('<path d="M4 2.5h8v11l-4-3-4 3z"/><line x1="2.5" y1="2.5" x2="13.5" y2="13.5"/>'),
+        forward: ico('<path d="M10 4l4 4-4 4"/><path d="M14 8H7.5a5 5 0 0 0-5 5"/>'),
         keep: ico('<path d="M6 2h4l-.8 4 2.8 3H4l2.8-3z"/><line x1="8" y1="9" x2="8" y2="14"/>'),
         unkeep: ico('<path d="M6 2h4l-.8 4 2.8 3H4l2.8-3z"/><line x1="8" y1="9" x2="8" y2="14"/><line x1="2.5" y1="2.5" x2="13.5" y2="13.5"/>'),
         edit: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M 11.5 2.5 L 13.5 4.5 L 5 13 L 2 14 L 3 11 Z" stroke-linejoin="round" /><path d="M 10 4 L 12 6" stroke-linecap="round" /></svg>',
@@ -28,6 +29,7 @@
         translate: 'Translate',
         save: 'Save message',
         unsave: 'Remove from Saved',
+        forward: 'Forward',
         keep: 'Keep in chat',
         unkeep: 'Unkeep',
         zap: 'Zap Bitcoin',
@@ -75,6 +77,7 @@
                 replyPrivately: !!(m && tools && typeof this._ctSurfaceForKey === 'function'
                     && tools.replyPrivatelyAllowed({ surface: this._ctSurfaceForKey(found.key), pubkey: m.pubkey, self: this.pubkey, system: !m.pubkey })),
                 saved: !!(m && typeof this.isMessageSaved === 'function' && this.isMessageSaved(m)),
+                forward: !!(m && typeof this.forwardAvailableFor === 'function' && this.forwardAvailableFor(m, found.key)),
                 keepOffered: !!(m && typeof this.keepAvailableFor === 'function' && this.keepAvailableFor(m, found.key)),
                 kept: !!(m && typeof this.isMessageKept === 'function' && this.isMessageKept(m)),
                 modDelete: !!(gid && !self && messageId && typeof this._canModDeleteGroupMessage === 'function'
@@ -120,6 +123,8 @@
                         if (f && this.isMessageSaved(f.msg)) this.removeSavedMessage(f.msg.nymMessageId || f.msg.id);
                         else this.saveMessage(x.toolId);
                     };
+                case 'forward':
+                    return () => this.openForwardPicker(x.toolId);
                 case 'keep':
                 case 'unkeep':
                     return () => this.toggleKeepMessage(x.toolId);

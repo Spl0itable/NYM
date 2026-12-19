@@ -90,7 +90,10 @@
         setRememberSearches(on) {
             if (!H()) return;
             lsSet(H().KEYS.setting, on ? null : H().KEYS.off);
-            if (!on) this._shClear();
+            if (!on) {
+                this._shClear();
+                if (typeof this._fwdRecentsClear === 'function') this._fwdRecentsClear();
+            }
             const sel = document.getElementById('rememberSearchesToggle');
             if (sel) sel.checked = !!on;
             this._shRefresh();

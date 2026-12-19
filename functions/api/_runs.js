@@ -2,6 +2,8 @@ import { hasD1 } from "./_d1.js";
 
 export var RUN_DEFAULT = 3;
 export var RUN_CEILING = 10;
+export var RUN_UNLIMITED = -1;
+export var RUN_UNLIMITED_MAX = 50;
 export var RUN_FREE = 1;
 export var RUN_LIVE_MS = 45000;
 export var RUN_WAITING_MS = 1800000;
@@ -27,7 +29,8 @@ var RUN_DDL = [
   "CREATE TABLE IF NOT EXISTS botpm_runs (pubkey TEXT NOT NULL, asked TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '', " +
   "kind TEXT NOT NULL DEFAULT 'chat', label TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '', " +
   "state TEXT NOT NULL DEFAULT 'running', cancel INTEGER NOT NULL DEFAULT 0, resume TEXT, " +
-  "started_at INTEGER NOT NULL DEFAULT 0, beat_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (pubkey, asked))",
+  "started_at INTEGER NOT NULL DEFAULT 0, beat_at INTEGER NOT NULL DEFAULT 0, owner TEXT, PRIMARY KEY (pubkey, asked))",
+  "ALTER TABLE botpm_runs ADD COLUMN owner TEXT",
   "CREATE INDEX IF NOT EXISTS botpm_runs_live ON botpm_runs (pubkey, state, beat_at)",
   "CREATE TABLE IF NOT EXISTS botpm_results (pubkey TEXT NOT NULL, id TEXT NOT NULL, result TEXT NOT NULL, " +
   "at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (pubkey, id))",
@@ -66,6 +69,7 @@ function parseIds(raw) {
 
 export function runMaxRuns(raw) {
   var n = Number(raw);
+  if (n === RUN_UNLIMITED) return RUN_UNLIMITED_MAX;
   if (!Number.isInteger(n) || n < 1) return RUN_DEFAULT;
   return Math.min(n, RUN_CEILING);
 }
@@ -130,6 +134,7 @@ export function runProgressLine(state, step) {
       break;
     case "model":
       if (Number(s.call) > 0 && Number(s.of) > 0) line = "model step " + Math.floor(Number(s.call)) + " of " + Math.floor(Number(s.of));
+      else if (Number(s.call) > 0) line = "model step " + Math.floor(Number(s.call));
       else line = "waiting for the model";
       break;
     case "route":
@@ -401,10 +406,10 @@ export async function runStart(db, pk, run, limit, now) {
   var at = now || Date.now();
   return withTables(db, async function () {
     var res = await db.prepare(
-      "INSERT OR IGNORE INTO botpm_runs (pubkey, asked, thread, kind, label, progress, state, cancel, resume, started_at, beat_at) " +
-      "SELECT ?, ?, ?, ?, ?, ?, 'running', 0, NULL, ?, ? " +
+      "INSERT OR IGNORE INTO botpm_runs (pubkey, asked, thread, kind, label, progress, state, cancel, resume, started_at, beat_at, owner) " +
+      "SELECT ?, ?, ?, ?, ?, ?, 'running', 0, NULL, ?, ?, ? " +
       "WHERE (SELECT COUNT(*) FROM botpm_runs WHERE pubkey = ? AND state = 'running' AND beat_at > ?) < ?"
-    ).bind(pk, run.asked, run.thread || "", run.kind || "chat", run.label || "", run.progress || "", at, at,
+    ).bind(pk, run.asked, run.thread || "", run.kind || "chat", run.label || "", run.progress || "", at, at, run.owner || null,
       pk, at - RUN_LIVE_MS, limit).run();
     var changed = res && res.meta ? Number(res.meta.changes) || 0 : 0;
     if (changed > 0) return { ok: true };
@@ -419,10 +424,10 @@ export async function runStart(db, pk, run, limit, now) {
 
 async function runResumeRow(db, pk, run, at) {
   await db.prepare(
-    "UPDATE botpm_runs SET state = 'running', beat_at = ?, kind = ?, progress = ?, " +
+    "UPDATE botpm_runs SET state = 'running', beat_at = ?, kind = ?, progress = ?, owner = ?, " +
     "label = CASE WHEN label = '' THEN ? ELSE label END, thread = CASE WHEN thread = '' THEN ? ELSE thread END, " +
     "started_at = CASE WHEN started_at = 0 THEN ? ELSE started_at END WHERE pubkey = ? AND asked = ?"
-  ).bind(at, run.kind || "chat", run.progress || "", run.label || "", run.thread || "", at, pk, run.asked).run();
+  ).bind(at, run.kind || "chat", run.progress || "", run.owner || null, run.label || "", run.thread || "", at, pk, run.asked).run();
 }
 
 export async function runContinue(db, pk, run, now) {
@@ -434,30 +439,40 @@ export async function runContinue(db, pk, run, now) {
       return { ok: true };
     }
     await db.prepare(
-      "INSERT OR IGNORE INTO botpm_runs (pubkey, asked, thread, kind, label, progress, state, cancel, resume, started_at, beat_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, 'running', 0, NULL, ?, ?)"
-    ).bind(pk, run.asked, run.thread || "", run.kind || "chat", run.label || "", run.progress || "", at, at).run();
+      "INSERT OR IGNORE INTO botpm_runs (pubkey, asked, thread, kind, label, progress, state, cancel, resume, started_at, beat_at, owner) " +
+      "VALUES (?, ?, ?, ?, ?, ?, 'running', 0, NULL, ?, ?, ?)"
+    ).bind(pk, run.asked, run.thread || "", run.kind || "chat", run.label || "", run.progress || "", at, at, run.owner || null).run();
     return { ok: true };
   }, { ok: true, unavailable: true });
 }
 
-export async function runBeat(db, pk, asked, progress, now) {
+function ownerClause(owner) {
+  return owner ? " AND owner = ?" : "";
+}
+
+function ownerBind(binds, owner) {
+  return owner ? binds.concat([owner]) : binds;
+}
+
+export async function runBeat(db, pk, asked, progress, now, owner) {
   return withTables(db, async function () {
+    var st;
     if (progress != null) {
-      await db.prepare("UPDATE botpm_runs SET beat_at = ?, progress = ? WHERE pubkey = ? AND asked = ? AND state = 'running'")
-        .bind(now || Date.now(), progress, pk, asked).run();
+      st = db.prepare("UPDATE botpm_runs SET beat_at = ?, progress = ? WHERE pubkey = ? AND asked = ? AND state = 'running'" + ownerClause(owner));
+      await st.bind.apply(st, ownerBind([now || Date.now(), progress, pk, asked], owner)).run();
     } else {
-      await db.prepare("UPDATE botpm_runs SET beat_at = ? WHERE pubkey = ? AND asked = ? AND state = 'running'")
-        .bind(now || Date.now(), pk, asked).run();
+      st = db.prepare("UPDATE botpm_runs SET beat_at = ? WHERE pubkey = ? AND asked = ? AND state = 'running'" + ownerClause(owner));
+      await st.bind.apply(st, ownerBind([now || Date.now(), pk, asked], owner)).run();
     }
     return true;
   }, false);
 }
 
-export async function runEnd(db, pk, asked, state, resume, progress, now) {
+export async function runEnd(db, pk, asked, state, resume, progress, now, owner) {
   return withTables(db, async function () {
-    await db.prepare("UPDATE botpm_runs SET state = ?, resume = ?, beat_at = ?, progress = COALESCE(?, progress) WHERE pubkey = ? AND asked = ?")
-      .bind(state, resume || null, now || Date.now(), progress == null ? null : progress, pk, asked).run();
+    var st = db.prepare("UPDATE botpm_runs SET state = ?, resume = ?, beat_at = ?, progress = COALESCE(?, progress) WHERE pubkey = ? AND asked = ?" + ownerClause(owner));
+    var res = await st.bind.apply(st, ownerBind([state, resume || null, now || Date.now(), progress == null ? null : progress, pk, asked], owner)).run();
+    if (owner && res && res.meta && Number(res.meta.changes) === 0) return "stale";
     return true;
   }, false);
 }
@@ -484,6 +499,14 @@ export async function runCanceled(db, pk, asked) {
   }, false);
 }
 
+export async function runHeld(db, pk, asked, owner) {
+  return withTables(db, async function () {
+    var row = await db.prepare("SELECT cancel, owner FROM botpm_runs WHERE pubkey = ? AND asked = ?").bind(pk, asked).first();
+    if (!row) return { cancel: false, lost: false };
+    return { cancel: !!row.cancel, lost: !!(owner && row.owner && row.owner !== owner) };
+  }, { cancel: false, lost: false });
+}
+
 export async function runLive(db, pk, thread, exclude, now, limit) {
   var at = now || Date.now();
   return withTables(db, async function () {
@@ -492,6 +515,18 @@ export async function runLive(db, pk, thread, exclude, now, limit) {
       "(state = 'running' AND beat_at > ?) OR (state = 'waiting' AND beat_at > ?) OR (state = 'parked' AND beat_at > ?) OR (state = 'awaiting' AND beat_at > ?)) " +
       "ORDER BY started_at LIMIT ?"
     ).bind(pk, thread || "", exclude || "", at - RUN_LIVE_MS, at - RUN_WAITING_MS, at - RUN_PARKED_MS, at - RUN_AWAITING_MS, limit || 8).all();
+    return (rs && rs.results) || [];
+  }, []);
+}
+
+export async function runThreadPast(db, pk, thread, exclude, now, limit) {
+  var at = now || Date.now();
+  return withTables(db, async function () {
+    var rs = await db.prepare(
+      "SELECT " + RUN_COLS + " FROM botpm_runs WHERE pubkey = ? AND thread = ? AND asked != ? AND state != 'pending' AND beat_at >= ? AND NOT (" +
+      "(state = 'running' AND beat_at > ?) OR (state = 'waiting' AND beat_at > ?) OR (state = 'parked' AND beat_at > ?) OR (state = 'awaiting' AND beat_at > ?)) " +
+      "ORDER BY beat_at DESC LIMIT ?"
+    ).bind(pk, thread || "", exclude || "", at - RUN_ROW_KEEP_MS, at - RUN_LIVE_MS, at - RUN_WAITING_MS, at - RUN_PARKED_MS, at - RUN_AWAITING_MS, limit || 8).all();
     return (rs && rs.results) || [];
   }, []);
 }
@@ -507,14 +542,29 @@ export async function runListRecent(db, pk, now, limit) {
   }, []);
 }
 
-export async function runListSince(db, pk, since, limit) {
+export async function runListSince(db, pk, since, limit, now) {
+  var at = now || Date.now();
+  var from = Math.max(Number(since) || 0, at - RUN_ROW_KEEP_MS - 1);
   return withTables(db, async function () {
     var rs = await db.prepare(
-      "SELECT " + RUN_COLS + " FROM botpm_runs WHERE pubkey = ? AND beat_at > ? AND (state IN ('done', 'stopped', 'failed', 'parked', 'waiting', 'awaiting', 'expired') OR cancel = 1) " +
-      "AND state != 'pending' ORDER BY beat_at DESC LIMIT ?"
-    ).bind(pk, Math.max(Number(since) || 0, Date.now() - RUN_ROW_KEEP_MS - 1), limit || 50).all();
+      "SELECT " + RUN_COLS + " FROM botpm_runs WHERE pubkey = ? AND state != 'pending' AND (" +
+      "(beat_at > ? AND (state IN ('done', 'stopped', 'failed', 'parked', 'waiting', 'awaiting', 'expired') OR cancel = 1)) OR " +
+      "(state = 'running' AND cancel = 0 AND beat_at <= ? AND beat_at > ?)) ORDER BY beat_at DESC LIMIT ?"
+    ).bind(pk, from, at - RUN_LIVE_MS, from - RUN_LIVE_MS, limit || 50).all();
     return (rs && rs.results) || [];
   }, []);
+}
+
+export async function runResumeMark(db, pk, asked, resume, owner) {
+  return withTables(db, async function () {
+    var st = db.prepare("UPDATE botpm_runs SET resume = ? WHERE pubkey = ? AND asked = ? AND state = 'running'" + ownerClause(owner));
+    await st.bind.apply(st, ownerBind([resume || null, pk, asked], owner)).run();
+    return true;
+  }, false);
+}
+
+export function runLost(row, now) {
+  return !!row && row.state === "running" && !Number(row.cancel) && Number(row.beat_at) <= (now || Date.now()) - RUN_LIVE_MS;
 }
 
 export async function runSteerAdd(db, pk, asked, id, text, now) {
@@ -656,6 +706,32 @@ export async function runSweepClaim(db, now, everyMs) {
     var res = await db.prepare(
       "INSERT INTO botpm_sweep (name, at) VALUES ('bot', ?) ON CONFLICT(name) DO UPDATE SET at = excluded.at WHERE botpm_sweep.at <= ?"
     ).bind(at, at - gap).run();
+    return Number(res && res.meta && res.meta.changes) > 0;
+  }, false);
+}
+
+export async function runMarkGet(db, name) {
+  return withTables(db, async function () {
+    var row = await db.prepare("SELECT at FROM botpm_sweep WHERE name = ?").bind(String(name)).first();
+    return row ? Number(row.at) || 0 : 0;
+  }, 0);
+}
+
+export async function runMarkPut(db, name, at) {
+  return withTables(db, async function () {
+    await db.prepare(
+      "INSERT INTO botpm_sweep (name, at) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET at = excluded.at"
+    ).bind(String(name), Math.floor(Number(at) || 0)).run();
+    return true;
+  }, false);
+}
+
+export async function runMarkClaim(db, name, now, everyMs) {
+  var at = now || Date.now();
+  return withTables(db, async function () {
+    var res = await db.prepare(
+      "INSERT INTO botpm_sweep (name, at) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET at = excluded.at WHERE botpm_sweep.at <= ?"
+    ).bind(String(name), at, at - Math.max(0, Number(everyMs) || 0)).run();
     return Number(res && res.meta && res.meta.changes) > 0;
   }, false);
 }

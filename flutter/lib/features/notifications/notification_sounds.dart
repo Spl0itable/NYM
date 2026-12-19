@@ -275,6 +275,14 @@ const SoundDescriptor kIncomingCallRingtone = SoundDescriptor(
   notes: [SoundNote(f: 480, d: 0.4)],
 );
 
+const SoundDescriptor kOutgoingCallRingback = SoundDescriptor(
+  wave: SoundWave.sine,
+  gain: 0.05,
+  notes: [SoundNote(chord: [440, 480], d: 2.0, h: 1.95)],
+);
+
+const Duration kOutgoingCallRingbackPeriod = Duration(seconds: 6);
+
 /// Descriptor for a `settings.sound` value (honoring aliases), or null for `'none'` or unknown.
 SoundDescriptor? resolveSound(String type) {
   if (type == 'none') return null;

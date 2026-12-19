@@ -82,7 +82,7 @@ Object.assign(NYM.prototype, {
 
     _dropThrowawayLeftovers() {
         const self = this.pubkey || '';
-        const rx = /^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_last_pm_sync_|nym_nickname_|nym_image_blur_|nym_pq_link_prompt_|nym_pm_support_tokens_|nym_botanon_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_scheduled_cache:|nym_seen_marks:|nym_seen_first:|nym_unread_mentions:|nym_sidebar_folders_pending:|nym_search_history:)([0-9a-f]{64})$/;
+        const rx = /^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_last_pm_sync_|nym_nickname_|nym_image_blur_|nym_pq_link_prompt_|nym_pm_support_tokens_|nym_botanon_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_scheduled_cache:|nym_seen_marks:|nym_seen_first:|nym_unread_mentions:|nym_sidebar_folders_pending:|nym_forward_recents:|nym_search_history:)([0-9a-f]{64})$/;
         const old = new Set();
         const drop = [];
         try {

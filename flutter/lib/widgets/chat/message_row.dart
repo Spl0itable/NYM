@@ -364,6 +364,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
     implements MessageHoverOwner {
   final GlobalKey<HoverOpenRegionState> _readersHoverKey =
       GlobalKey<HoverOpenRegionState>();
+  final GlobalKey _readersAnchorKey = GlobalKey();
   final Map<String, GlobalKey> _badgeKeys = <String, GlobalKey>{};
   @override
   String get hoverMessageId => widget.message.id;
@@ -2464,9 +2465,13 @@ class _MessageRowState extends ConsumerState<MessageRow>
           for (final e in visible) '${u[e.key]?.profile?.picture}',
         ].join('\u0001')));
     final users = ref.read(usersProvider);
+    final touch = !PointerInput.instance.value;
+    BuildContext anchorOf(BuildContext fallback) =>
+        _readersAnchorKey.currentContext ?? fallback;
     // The Builder wraps only the avatars, since the modal anchors to its context's render box.
     return Padding(
-      padding: const EdgeInsets.only(top: 3, right: 4),
+      padding:
+          touch ? EdgeInsets.zero : const EdgeInsets.only(top: 3, right: 4),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         mainAxisSize: MainAxisSize.max,
@@ -2474,17 +2479,24 @@ class _MessageRowState extends ConsumerState<MessageRow>
           Builder(
             builder: (avatarContext) => HoverOpenRegion(
               key: _readersHoverKey,
-              open: (inside) =>
-                  _showSeenBy(avatarContext, onPointerInside: inside),
+              open: (inside) => _showSeenBy(anchorOf(avatarContext),
+                  onPointerInside: inside),
               child: GestureDetector(
+              key: const ValueKey('readerAvatarsHit'),
+              behavior: HitTestBehavior.opaque,
               onLongPress: () {
                 if (_readersHoverKey.currentState?.pinIfOpen() ?? false) {
                   return;
                 }
                 Haptics.selection();
-                _showSeenBy(avatarContext);
+                _showSeenBy(anchorOf(avatarContext));
               },
+              child: Padding(
+              padding: touch
+                  ? const EdgeInsets.fromLTRB(28, 5, 4, 9)
+                  : EdgeInsets.zero,
               child: Row(
+                key: _readersAnchorKey,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   for (var i = 0; i < visible.length; i++)
@@ -2511,6 +2523,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
                       ),
                     ),
                 ],
+              ),
               ),
             ),
             ),

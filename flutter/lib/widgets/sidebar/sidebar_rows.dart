@@ -336,9 +336,10 @@ final sidebarNymRowsProvider = Provider<SidebarRows<User>>((ref) {
     };
   }
   final now = DateTime.now().millisecondsSinceEpoch;
-  final users = only == null
-      ? nymsList.values
-      : nymsList.values.where((u) => only!.contains(u.pubkey));
+  final self = ref.read(appStateProvider).selfPubkey;
+  final users = nymsList.values.where((u) =>
+      (only == null || only.contains(u.pubkey)) &&
+      nymListed(u, now, selfPubkey: self));
   final controller = ref.read(nostrControllerProvider);
   final order = ref.read(_nymOrderProvider)
     ..update(users, now, controller.isVerifiedBot);
@@ -414,9 +415,11 @@ class NymListOrder {
     var resequence = false;
     var soonest = 0;
     for (final u in next) {
-      final ends = u.lastSeen + kActiveThresholdMs;
-      if (u.lastSeen > 0 && ends > now && (soonest == 0 || ends < soonest)) {
-        soonest = ends;
+      for (final at in [u.lastSeen, u.awayAt]) {
+        final ends = at + kActiveThresholdMs;
+        if (at > 0 && ends > now && (soonest == 0 || ends < soonest)) {
+          soonest = ends;
+        }
       }
       final nym = u.nym;
       final rank = _nymRank(u, now);

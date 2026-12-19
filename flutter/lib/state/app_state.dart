@@ -2974,6 +2974,17 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
   }
 
+  void restoreChannelEvent(NostrEvent e) {
+    if (e.kind != EventKind.geoChannel && e.kind != EventKind.namedChannel) {
+      return;
+    }
+    for (final list in state.messages.values) {
+      if (list.any((m) => m.id == e.id || m.nymMessageId == e.id)) return;
+    }
+    _seenIds.remove(e.id);
+    ingestEvent(e, historical: true);
+  }
+
   void _ingestChannelMessage(NostrEvent e, {bool historical = false}) {
     if (e.id.isNotEmpty && !_seenIds.add(e.id)) return;
     final sendAsPlaceholder = _sendAsEchoes.remove(e.id);
@@ -5492,6 +5503,8 @@ class AppStateNotifier extends StateNotifier<AppState> {
     String? avatarUrl,
     bool hasAvatarTag = false,
     int? nameTs,
+    int? statusAtMs,
+    bool own = false,
   }) {
     // Snapshot row-visible fields to tell a row repaint from an ambient presence change.
     final existingUser = state.users[pubkey];
@@ -5502,6 +5515,14 @@ class AppStateNotifier extends StateNotifier<AppState> {
       () => User(pubkey: pubkey, nym: getNymFromPubkey(nym ?? 'nym', pubkey)),
     );
     u.status = status;
+    if (own) u.ownAway = status == UserStatus.away;
+    if (status != UserStatus.away) {
+      u.awayAt = 0;
+    } else if (statusAtMs != null && statusAtMs > 0) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final at = statusAtMs < now ? statusAtMs : now;
+      if (at > u.awayAt) u.awayAt = at;
+    }
     final placeholder = isPlaceholderNym(nym);
     if (!_blankNym(nym) &&
         (nameTs == null

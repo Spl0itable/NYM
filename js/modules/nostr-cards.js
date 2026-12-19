@@ -51,7 +51,7 @@
         },
 
         // nevent for the clipboard, falling back to the raw id when nostr-tools is missing or encoding fails.
-        neventForMessage(id, pubkey, relays) {
+        neventForMessage(id, pubkey, relays, kind) {
             if (!id || !/^[0-9a-f]{64}$/i.test(id)) return '';
             const NT = window.NostrTools;
             if (NT && NT.nip19 && typeof NT.nip19.neventEncode === 'function') {
@@ -60,7 +60,8 @@
                     return NT.nip19.neventEncode({
                         id: id.toLowerCase(),
                         author: (pubkey && /^[0-9a-f]{64}$/i.test(pubkey)) ? pubkey.toLowerCase() : undefined,
-                        relays: hints.length ? hints : undefined
+                        relays: hints.length ? hints : undefined,
+                        kind: Number.isInteger(kind) ? kind : undefined
                     });
                 } catch (_) { }
             }
@@ -263,7 +264,10 @@
                 return null;
             }
 
-            const event = await this._fetchNostrEventOnce(filter);
+            const channelKind = ref.type === 'event' && (ref.eventKind === 20000 || ref.eventKind === 23333);
+            let event = channelKind ? await this._fetchArchivedNostrEvent(ref.id) : null;
+            if (!event) event = await this._fetchNostrEventOnce(filter);
+            if (!event && ref.type === 'event' && !channelKind) event = await this._fetchArchivedNostrEvent(ref.id);
             if (!event) return null;
             const nymTag = Array.isArray(event.tags)
                 ? event.tags.find(t => Array.isArray(t) && t[0] === 'n')
@@ -290,6 +294,15 @@
                 quoted: typeof this._quotedFromTags === 'function' ? this._quotedFromTags(event.tags) : [],
                 people: (typeof this._botAskerOf === 'function' && this._botAskerOf(event)) || []
             };
+        },
+
+        _fetchArchivedNostrEvent(id) {
+            if (typeof this._storageApiRequest !== 'function' || !/^[0-9a-f]{64}$/.test(String(id || ''))) return Promise.resolve(null);
+            return this._storageApiRequest('event-get', { ids: [id] }, false).then((res) => {
+                const ev = res && Array.isArray(res.events) ? res.events[0] : null;
+                if (!ev || ev.id !== id || (typeof this._bridgeBlocked === 'function' && this._bridgeBlocked(ev))) return null;
+                return ev;
+            }).catch(() => null);
         },
 
         // EOSE only ends the wait once something has arrived: the first relay to answer often lacks it.
@@ -441,7 +454,7 @@
                 ? `<div class="nostr-card-body">${this._cardBodyHtml(body, quoted)}</div>`
                 : '<div class="nostr-card-body nostr-card-empty">No text content</div>';
             // The head is the jump affordance, not the whole card.
-            const jumpAttr = this._findStoredMessage(data.id)
+            const jumpAttr = (this._findStoredMessage(data.id) || this._nostrRefOrigin(data))
                 ? ' data-action="jumpToNostrRef" role="button" tabindex="0"' : '';
             return `<div class="nostr-card" data-nostr-event-id="${esc(data.id)}">
                 <div class="nostr-card-head"${jumpAttr}>${avatarHtml}<div class="nostr-card-ident">${authorHtml}${channelHtml}</div><span class="nostr-card-kind">${esc(kindLabel)}</span>${timeHtml}</div>
@@ -557,6 +570,14 @@
 
             const key = this._conversationHolding(id);
             if (!key) {
+                if (/^[0-9a-f]{64}$/i.test(id) && typeof this.resolveNostrRef === 'function') {
+                    this.resolveNostrRef(id).then((data) => {
+                        const origin = this._nostrRefOrigin(data);
+                        if (origin) this._jumpToOrigin(String(data.id).toLowerCase(), origin);
+                        else if (typeof this.displaySystemMessage === 'function') this.displaySystemMessage('Referenced event is not available');
+                    }).catch(() => { });
+                    return;
+                }
                 if (typeof this.displaySystemMessage === 'function') {
                     this.displaySystemMessage('Referenced event is not available');
                 }
@@ -565,6 +586,41 @@
             if (!this._switchToConversation(key)) return;
             // The row exists only once the switched conversation repaints, so retry across a few frames.
             this._scrollWhenRendered(id);
+        },
+
+        _nostrRefOrigin(data) {
+            if (!data || data.type !== 'event' || !data.id) return '';
+            if (data.eventKind !== 20000 && data.eventKind !== 23333) return '';
+            const name = String(data.channel || '').replace(/^#/, '');
+            if (!name || typeof this.sanitizeChannelName !== 'function' || this.sanitizeChannelName(name) !== name) return '';
+            return name;
+        },
+
+        _jumpToOrigin(id, channel, attempts) {
+            const left = attempts == null ? 40 : attempts;
+            if (left === 40) {
+                if (typeof window !== 'undefined' && window.innerWidth <= 1024 && typeof this.closeSidebar === 'function') this.closeSidebar();
+                if (typeof this.handleChannelLink !== 'function') return;
+                this.handleChannelLink(channel);
+                this._fetchArchivedNostrEvent(id).then((ev) => ev || this._fetchNostrEventOnce({ ids: [id], limit: 1 })).then((ev) => {
+                    if (ev && ev.id === id && !this._findStoredMessage(id) && typeof this.handleEvent === 'function') {
+                        if (this.processedMessageEventIds && typeof this.processedMessageEventIds.delete === 'function') this.processedMessageEventIds.delete(id);
+                        try { this.handleEvent(ev); } catch (_) { }
+                    }
+                }).catch(() => { });
+            }
+            const key = this._conversationHolding(id);
+            const msg = key ? this._findStoredMessage(id) : null;
+            if (msg) {
+                if (typeof this.unifiedSearchJump === 'function') this.unifiedSearchJump(key, msg);
+                else this._scrollWhenRendered(id);
+                return;
+            }
+            if (left <= 1) {
+                if (typeof this.displaySystemMessage === 'function') this.displaySystemMessage('Referenced event is not available');
+                return;
+            }
+            setTimeout(() => this._jumpToOrigin(id, channel, left - 1), 250);
         },
 
         _scrollToLoadedMessage(id) {

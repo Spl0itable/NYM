@@ -39,6 +39,7 @@ const BOT_TURN_MAX_RESULT_BYTES = 512 * 1024;
 const BOT_RESUME_TTL_S = 1800;
 const BOT_RESUME_WAIT_TTL_S = 86400;
 const BOT_RESUME_MAX_BYTES = 512 * 1024;
+const BOT_RESUME_PAID_MAX_BYTES = 1536 * 1024;
 const BOT_PROGRESS_TTL_S = 900;
 const BOT_PROGRESS_MAX_STEPS = 120;
 const BOT_PROGRESS_MAX_BYTES = 128 * 1024;
@@ -345,7 +346,7 @@ export class NymLedger {
       case "turn-abort": return this._turnAbort(a.key);
       case "turn-finish": return this._turnFinish(a.key, a.result);
       case "notify-put": return this._notifyPut(a);
-      case "resume-put": return this._resumePut(a.id, a.owner, a.state, a.ttl);
+      case "resume-put": return await this._resumePut(a.id, a.owner, a.state, a.ttl);
       case "resume-take": return this._resumeTake(a.id, a.owner);
       case "progress-push": return this._progressPush(a.key, a.step);
       case "progress-read": return this._progressRead(a.key, a.after, a.draftAfter);
@@ -573,7 +574,15 @@ export class NymLedger {
     return out;
   }
 
-  _resumePut(id, owner, state, ttl) {
+  async _resumePaid(owner) {
+    for (const tier of ["pro", "standard"]) {
+      const rec = await this._getCredits(owner, tier);
+      if ((rec.totalPurchased || 0) > 0 || (rec.balance || 0) > 0) return true;
+    }
+    return false;
+  }
+
+  async _resumePut(id, owner, state, ttl) {
     if (typeof id !== "string" || !/^[0-9a-f]{32,64}$/i.test(id)) return { ok: false };
     if (typeof owner !== "string" || !/^[0-9a-f]{64}$/i.test(owner)) return { ok: false };
     let encoded;
@@ -583,7 +592,8 @@ export class NymLedger {
       return { ok: false };
     }
     // Too big to park is not an error: the run just can't be continued.
-    if (!encoded || encoded.length > BOT_RESUME_MAX_BYTES) return { ok: false, tooLarge: true };
+    if (!encoded || encoded.length > BOT_RESUME_PAID_MAX_BYTES) return { ok: false, tooLarge: true };
+    if (encoded.length > BOT_RESUME_MAX_BYTES && !(await this._resumePaid(owner.toLowerCase()))) return { ok: false, tooLarge: true };
     const now = Math.floor(Date.now() / 1000);
     const asked = Math.floor(Number(ttl) || 0);
     const keep = asked > BOT_RESUME_TTL_S ? Math.min(asked, BOT_RESUME_WAIT_TTL_S) : BOT_RESUME_TTL_S;

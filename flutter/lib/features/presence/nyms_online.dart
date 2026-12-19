@@ -6,6 +6,15 @@ import '../pms/last_seen.dart';
 UserStatus nymStatus(User u, int nowMs) => u.effectiveStatus(
     nowMs: nowMs, isVerifiedBot: kVerifiedBotPubkeys.contains(u.pubkey));
 
+bool nymListed(User u, int nowMs, {String? selfPubkey}) {
+  if (u.pubkey == selfPubkey || kVerifiedBotPubkeys.contains(u.pubkey)) {
+    return true;
+  }
+  final st = nymStatus(u, nowMs);
+  if (st == UserStatus.hidden) return lastSeenIsActive(u.lastSeen, nowMs);
+  return st != UserStatus.offline;
+}
+
 int compareNymsListRows(User a, User b, int nowMs) {
   int rank(User u) => switch (nymStatus(u, nowMs)) {
         UserStatus.online => 0,

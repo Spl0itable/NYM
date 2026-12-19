@@ -165,6 +165,7 @@ Object.assign(NYM.prototype, {
         this._ringWakes(targets);
         this._showCallOverlay();
         this._setCallStatus(isGroup ? 'Ringing group…' : 'Calling…');
+        this._startRingback();
 
         this.activeCall.ringTimeout = setTimeout(() => {
             if (this.activeCall && this.activeCall.callId === callId && this.activeCall.status === 'outgoing') {
@@ -663,6 +664,7 @@ Object.assign(NYM.prototype, {
             if (!this._isCallParticipant(this.activeCall, sender)) return;
             if (this.activeCall.status === 'outgoing') {
                 this.activeCall.status = 'connecting';
+                this._stopRingback();
                 if (this.activeCall.ringTimeout) clearTimeout(this.activeCall.ringTimeout);
                 this._setCallStatus('Connecting…');
                 this._armCallWatchdog(this.activeCall);
@@ -984,6 +986,7 @@ Object.assign(NYM.prototype, {
 
     _onPeerConnected() {
         if (!this.activeCall) return;
+        this._stopRingback();
         if (this.activeCall.status !== 'active') {
             this.activeCall.status = 'active';
             this._startCallTimer();
@@ -1042,6 +1045,7 @@ Object.assign(NYM.prototype, {
         }
         this.activeCall = null;
         this._stopRingtone();
+        this._stopRingback();
         this._hideCallOverlay();
         this._callStateChanged();
     },
@@ -1588,6 +1592,45 @@ Object.assign(NYM.prototype, {
     _stopRingtone() {
         if (this._ringInterval) { clearInterval(this._ringInterval); this._ringInterval = null; }
         if (this._ringCtx) { try { this._ringCtx.close(); } catch (e) { } this._ringCtx = null; }
+    },
+
+    _RINGBACK: Object.freeze({ tones: [440, 480], onMs: 2000, periodMs: 6000, gain: 0.05 }),
+
+    _startRingback() {
+        this._stopRingback();
+        try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return;
+            const ctx = new AC();
+            this._ringbackCtx = ctx;
+            if (ctx.state === 'suspended' && typeof ctx.resume === 'function') ctx.resume().catch(() => { });
+            const R = this._RINGBACK;
+            const burst = () => {
+                if (this._ringbackCtx !== ctx) return;
+                const t = ctx.currentTime;
+                const on = R.onMs / 1000;
+                const g = ctx.createGain();
+                g.gain.setValueAtTime(0, t);
+                g.gain.linearRampToValueAtTime(R.gain, t + 0.03);
+                g.gain.setValueAtTime(R.gain, t + on - 0.03);
+                g.gain.linearRampToValueAtTime(0, t + on);
+                g.connect(ctx.destination);
+                for (const f of R.tones) {
+                    const o = ctx.createOscillator();
+                    o.frequency.value = f;
+                    o.connect(g);
+                    o.start(t);
+                    o.stop(t + on);
+                }
+            };
+            burst();
+            this._ringbackInterval = setInterval(burst, R.periodMs);
+        } catch (e) { }
+    },
+
+    _stopRingback() {
+        if (this._ringbackInterval) { clearInterval(this._ringbackInterval); this._ringbackInterval = null; }
+        if (this._ringbackCtx) { try { this._ringbackCtx.close(); } catch (e) { } this._ringbackCtx = null; }
     },
 
     _startCallTimer() {

@@ -182,6 +182,8 @@ class StorageKeys {
   static const rememberSearches = 'nym_remember_searches';
   static const searchHistoryPrefix = 'nym_search_history:';
   static String searchHistoryFor(String pubkey) => '$searchHistoryPrefix$pubkey';
+  static const forwardRecentsPrefix = 'nym_forward_recents:';
+  static String forwardRecentsFor(String pubkey) => '$forwardRecentsPrefix$pubkey';
   static const botAnonEnabled = 'nym_botanon_enabled';
 
   // PMs / groups

@@ -6,6 +6,7 @@ const List<String> kHoverActionIds = [
   'copy',
   'translate',
   'save',
+  'forward',
   'keep',
   'zap',
   'edit',

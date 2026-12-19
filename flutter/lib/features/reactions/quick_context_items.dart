@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/constants/relays.dart';
+import '../../core/crypto/bech32_codec.dart' show encodeNevent;
 import '../../core/utils/nym_utils.dart';
+import '../../models/channel.dart';
 import '../../models/message.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
@@ -17,6 +20,7 @@ import '../chat_tools/chat_tools_ui.dart';
 import '../i18n/i18n.dart';
 import '../mesh/mesh_channel.dart';
 import '../reports/report_record.dart';
+import '../share/share_destination_sheet.dart';
 import '../zaps/zap_modal.dart';
 import '../../widgets/common/nym_label.dart' show isolateNym;
 import '../toasts/toast_center.dart';
@@ -24,6 +28,23 @@ import 'message_actions.dart';
 import 'quick_react_popup.dart';
 
 final RegExp _hex64 = RegExp(r'^[0-9a-f]{64}$', caseSensitive: false);
+
+bool forwardAvailableFor(Message? m, String? storageKey) {
+  if (m == null || storageKey == null || !storageKey.startsWith('#')) {
+    return false;
+  }
+  if (!_hex64.hasMatch(m.id) || m.pubkey.isEmpty || m.isSystemRow) return false;
+  return !isBluetoothMeshChannel(storageKey.substring(1));
+}
+
+String forwardReference(Message m, String storageKey) {
+  final name = storageKey.startsWith('#') ? storageKey.substring(1) : storageKey;
+  final nevent = encodeNevent(m.id,
+      author: m.pubkey,
+      relays: RelayConfig.defaultRelays.take(3).toList(),
+      kind: channelWire(name).kind);
+  return nevent.isEmpty ? '' : 'nostr:$nevent';
+}
 
 ({MsgActionFacts facts, Message? stored, bool modDelete}) messageActionFactsFor(
   WidgetRef ref,
@@ -60,6 +81,7 @@ final RegExp _hex64 = RegExp(r'^[0-9a-f]{64}$', caseSensitive: false);
     stored: stored != null,
     replyPrivately: toolActions.contains(ChatToolAction.replyPrivately),
     saved: toolActions.contains(ChatToolAction.unsave),
+    forward: forwardAvailableFor(stored, found?.key),
     keepOffered: toolActions.contains(ChatToolAction.keep) ||
         toolActions.contains(ChatToolAction.unkeep),
     kept: toolActions.contains(ChatToolAction.unkeep),
@@ -117,6 +139,20 @@ List<QuickContextItem> buildQuickContextItems(
       case MsgAction.save:
       case MsgAction.unsave:
         return () => ChatToolsActions.toggleSave(read, stored);
+      case MsgAction.forward:
+        final key = findMessageAnywhere(app, stored.nymMessageId ?? stored.id)?.key ??
+            findMessageAnywhere(app, stored.id)?.key;
+        if (key == null) return null;
+        final text = forwardReference(stored, key);
+        if (text.isEmpty) return null;
+        return () => showShareDestinationSheet(
+              at(),
+              ref,
+              SharedPayload(text: text),
+              title: tr('Forward message'),
+              preview: app.shownContent(stored),
+              exclude: ChatView.channel(key.substring(1).toLowerCase()),
+            );
       case MsgAction.keep:
       case MsgAction.unkeep:
         return () => ChatToolsActions.toggleKeep(read, stored);

@@ -12,6 +12,7 @@ Future<void> forgetAtRestData(
       .where((k) =>
           k.startsWith(StorageKeys.groupStorePrefix) ||
           k.startsWith(StorageKeys.searchHistoryPrefix) ||
+          k.startsWith(StorageKeys.forwardRecentsPrefix) ||
           StorageKeys.sealedPrefs.contains(k))
       .toList();
   for (final key in sealedKeys) {

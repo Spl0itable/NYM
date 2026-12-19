@@ -11,6 +11,7 @@ enum MsgAction {
   translate('translate'),
   save('save'),
   unsave('unsave'),
+  forward('forward'),
   keep('keep'),
   unkeep('unkeep'),
   zap('zap'),
@@ -35,6 +36,7 @@ class MsgActionFacts {
     this.stored = false,
     this.replyPrivately = false,
     this.saved = false,
+    this.forward = false,
     this.keepOffered = false,
     this.kept = false,
     this.modDelete = false,
@@ -57,6 +59,7 @@ class MsgActionFacts {
       stored: b('stored'),
       replyPrivately: b('replyPrivately'),
       saved: b('saved'),
+      forward: b('forward'),
       keepOffered: b('keepOffered'),
       kept: b('kept'),
       modDelete: b('modDelete'),
@@ -77,6 +80,7 @@ class MsgActionFacts {
   final bool stored;
   final bool replyPrivately;
   final bool saved;
+  final bool forward;
   final bool keepOffered;
   final bool kept;
   final bool modDelete;
@@ -97,6 +101,7 @@ List<MsgAction> buildMessageActions(MsgActionFacts f) {
     if (f.hasContent) MsgAction.copy,
     if (f.hasContent) MsgAction.translate,
     if (tools) f.saved ? MsgAction.unsave : MsgAction.save,
+    if (tools && f.forward) MsgAction.forward,
     if (tools && f.keepOffered) f.kept ? MsgAction.unkeep : MsgAction.keep,
     if (!f.isSelf && f.hasId && f.hasAuthor && !f.anonLane) MsgAction.zap,
     if (f.isSelf && f.hasId && f.hasContent && !f.anonLane && !f.bluetooth)
@@ -136,6 +141,8 @@ String msgActionLabel(MsgAction a) {
       return chatToolLabel(ChatToolAction.save);
     case MsgAction.unsave:
       return chatToolLabel(ChatToolAction.unsave);
+    case MsgAction.forward:
+      return tr('Forward');
     case MsgAction.keep:
       return chatToolLabel(ChatToolAction.keep);
     case MsgAction.unkeep:
@@ -158,6 +165,9 @@ String msgActionLabel(MsgAction a) {
 const String kMsgHistoryIcon =
     '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M 2.5 8 A 5.5 5.5 0 1 0 4.1 4.1"/><path d="M 2 2.5 L 2 5 L 4.5 5"/><path d="M 8 5 L 8 8 L 10 9.5"/></svg>';
 
+const String kMsgForwardIcon =
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4l4 4-4 4"/><path d="M14 8H7.5a5 5 0 0 0-5 5"/></svg>';
+
 const String kMsgEventDetailsIcon =
     '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.8"/><circle cx="8" cy="5" r="0.6" fill="currentColor" stroke="none"/></svg>';
 
@@ -177,6 +187,8 @@ String msgActionSvg(MsgAction a) {
       return chatToolSvg(ChatToolAction.save);
     case MsgAction.unsave:
       return chatToolSvg(ChatToolAction.unsave);
+    case MsgAction.forward:
+      return kMsgForwardIcon;
     case MsgAction.keep:
       return chatToolSvg(ChatToolAction.keep);
     case MsgAction.unkeep:

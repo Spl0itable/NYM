@@ -205,6 +205,9 @@ class CallService {
   Timer? _ringInterval;
   AudioPlayer? _ringPlayer;
   Uint8List? _ringWav;
+  Timer? _ringbackInterval;
+  AudioPlayer? _ringbackPlayer;
+  Uint8List? _ringbackWav;
 
   /// System-message sink for the centered in-chat pill.
   void Function(String message)? onSystemMessage;
@@ -236,6 +239,9 @@ class CallService {
 
   @visibleForTesting
   void debugPeerConnected() => _onPeerConnected();
+
+  @visibleForTesting
+  bool get debugRingingBack => _ringbackInterval != null;
 
   Future<bool> Function()? ringCatchUp;
 
@@ -1380,6 +1386,7 @@ class CallService {
     }
     _ringWakes(targets);
     _publish(statusText: isGroup ? tr('Ringing group…') : tr('Calling…'));
+    _startRingback();
 
     // No answer within 45s: cancel and say "No answer".
     active.ringTimeout = Timer(kCallRingTimeout, () {
@@ -1539,6 +1546,45 @@ class CallService {
     } catch (_) {
       // Synthesis or playback unavailable: ring silently.
     }
+  }
+
+  void _startRingback() {
+    if (_ringbackInterval != null) return;
+    _ringbackInterval = Timer.periodic(
+        kOutgoingCallRingbackPeriod, (_) => _playRingback());
+    _playRingback();
+  }
+
+  void _stopRingback() {
+    _ringbackInterval?.cancel();
+    _ringbackInterval = null;
+    final player = _ringbackPlayer;
+    _ringbackPlayer = null;
+    if (player != null) {
+      unawaited(() async {
+        try {
+          await player.stop();
+        } catch (_) {}
+        try {
+          await player.dispose();
+        } catch (_) {}
+      }());
+    }
+  }
+
+  void _playRingback() {
+    if (kIsWeb) return;
+    try {
+      final wav = _ringbackWav ??= renderSoundWav(kOutgoingCallRingback);
+      final player = _ringbackPlayer ??=
+          (AudioPlayer()..setReleaseMode(ReleaseMode.stop));
+      unawaited(() async {
+        try {
+          await player.stop();
+          await player.play(BytesSource(wav, mimeType: 'audio/wav'));
+        } catch (_) {}
+      }());
+    } catch (_) {}
   }
 
   // Seen calls persisted as a 24h-TTL `{callId: {t, s}}` map under `nym_seen_calls` so handled calls aren't re-rung.
@@ -1846,6 +1892,7 @@ class CallService {
       if (ac.status == 'outgoing') {
         ac.status = 'connecting';
         ac.ringTimeout?.cancel();
+        _stopRingback();
         _armWatchdog(ac);
         _publish(statusText: tr('Connecting…'));
       }
@@ -2320,6 +2367,7 @@ class CallService {
   void _onPeerConnected() {
     final ac = _active;
     if (ac == null) return;
+    _stopRingback();
     if (ac.status != 'active') {
       ac.status = 'active';
       ac.startedAt = clock();
@@ -2438,6 +2486,7 @@ class CallService {
     _flyReactions.clear();
     // Every teardown path silences the ring.
     _stopRingtone();
+    _stopRingback();
     if (_localRendererReady) _localRenderer.srcObject = null;
     _publishIdle();
   }

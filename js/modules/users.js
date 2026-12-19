@@ -1861,9 +1861,17 @@ Object.assign(NYM.prototype, {
         const user = this.users.get(pubkey);
         const now = Date.now();
         const isRecent = this._seenActive(user ? user.lastSeen : 0, now);
-        if (this.awayMessages && this.awayMessages.has(pubkey)) return 'away';
-        if (user && user.status === 'away') return 'away';
+        if ((this.awayMessages && this.awayMessages.has(pubkey)) || (user && user.status === 'away')) {
+            return pubkey === this.pubkey || isRecent || this._seenActive(user ? user.awayAt : 0, now) ? 'away' : 'offline';
+        }
         return isRecent ? 'online' : 'offline';
+    },
+
+    _noteAwayAt(user, status, atMs, nowMs) {
+        if (!user) return;
+        if (status !== 'away') { delete user.awayAt; return; }
+        const at = Math.min(typeof atMs === 'number' && atMs > 0 ? atMs : 0, nowMs);
+        if (at > (user.awayAt || 0)) user.awayAt = at;
     },
 
     _seenActive(atMs, nowMs) {
@@ -1901,6 +1909,7 @@ Object.assign(NYM.prototype, {
             const user = this.users.get(pubkey);
             user.status = status;
             user.lastSeen = seenFrom(user.lastSeen || 0);
+            this._noteAwayAt(user, status, (rumor.created_at || 0) * 1000, now);
             if (nymTag && this._nameSourceWins(pubkey, 'presence', rumorSec, nymTag[1])) {
                 const prevBase = this.parseNymFromDisplay(user.nym);
                 user.nym = this.receivedNym(nymTag[1], pubkey) || 'nym';
@@ -1915,6 +1924,7 @@ Object.assign(NYM.prototype, {
                 status,
                 channels: new Set()
             });
+            this._noteAwayAt(this.users.get(pubkey), status, (rumor.created_at || 0) * 1000, now);
             if (nymTag) this._noteNameSource(pubkey, 'presence', rumorSec, nymTag[1]);
             if (nymTag) this._propagateFirstName(pubkey, this.receivedNym(nymTag[1], pubkey) || 'nym');
         }
@@ -2014,6 +2024,7 @@ Object.assign(NYM.prototype, {
             const user = this.users.get(pubkey);
             // Visibility is tracked in statusHiddenUsers so the user stays listed, just without a status dot.
             if (status !== 'hidden') user.status = status;
+            this._noteAwayAt(user, status, eventTime * 1000, Date.now());
             if (nameWins) {
                 const prevBase = this.parseNymFromDisplay(user.nym);
                 user.nym = nym;
@@ -2343,11 +2354,13 @@ Object.assign(NYM.prototype, {
             if (!statusHidden && effectiveStatus !== 'offline' && (isRecent || verifiedBotSet.has(pubkey))) {
                 activeCount++;
             }
+            const listed = pubkey === this.pubkey || verifiedBotSet.has(pubkey) || (statusHidden ? isRecent : effectiveStatus !== 'offline');
 
             if (!statusHidden && this._onlineIn(user, currentChannelKey, now)) {
                 channelUserCount++;
             }
 
+            if (!listed) return;
             const sortKey = this.parseNymFromDisplay(user.nym).toLowerCase();
             candidates.push({ user, pubkey, effectiveStatus, sortKey, statusHidden });
         });
@@ -2417,7 +2430,7 @@ Object.assign(NYM.prototype, {
 
     _renderUserListItems(container, displayUsers, themeBitchat) {
         // Hold the boot shimmer until real nyms arrive.
-        if (displayUsers.length === 0 && container.querySelector('.sidebar-skeleton')) return;
+        if (displayUsers.length === 0 && !(this.users && this.users.size) && container.querySelector('.sidebar-skeleton')) return;
 
         const existing = new Map();
         const itemEls = container.querySelectorAll('.user-item[data-pubkey]');

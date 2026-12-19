@@ -54,6 +54,13 @@ class NostrRefCardData {
   /// True when this client holds the referenced message, so the card can jump to it.
   final bool local;
 
+  String get origin {
+    if (kind != NostrRefKind.event || id.isEmpty) return '';
+    if (eventKind != 20000 && eventKind != 23333) return '';
+    final name = channel.startsWith('#') ? channel.substring(1) : channel;
+    return isValidChannelTag(name) ? name : '';
+  }
+
   final List<String> quoted;
 
   final List<String> people;
@@ -164,7 +171,13 @@ class NostrRefResolver {
         filter = NostrFilter(kinds: [0], authors: [ref.pubkey], limit: 1);
     }
 
-    final event = await _queryOne(filter);
+    final channelKind = ref.kind == NostrRefKind.event &&
+        (ref.eventKind == 20000 || ref.eventKind == 23333);
+    var event = channelKind ? await _archived(ref.id) : null;
+    event ??= await _queryOne(filter);
+    if (event == null && ref.kind == NostrRefKind.event && !channelKind) {
+      event = await _archived(ref.id);
+    }
     if (event == null) return null;
 
     if (ref.kind == NostrRefKind.profile) {
@@ -209,6 +222,14 @@ class NostrRefResolver {
   }
 
   final Set<String> _authorAttempted = {};
+
+  Future<NostrEvent?> _archived(String id) async {
+    try {
+      return await _ref.read(nostrControllerProvider).archivedEvent(id);
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Newest match for one bounded pool query, or null on timeout.
   Future<NostrEvent?> _queryOne(NostrFilter filter) async {
@@ -417,7 +438,9 @@ class _NostrRefCardState extends ConsumerState<NostrRefCard> {
           ? () => openProfileCb(data.pubkey, baseNym)
           : null;
     } else {
-      onTap = (data.local && data.id.isNotEmpty && jump != null)
+      onTap = ((data.local || data.origin.isNotEmpty) &&
+              data.id.isNotEmpty &&
+              jump != null)
           ? () => jump(data.id)
           : null;
     }

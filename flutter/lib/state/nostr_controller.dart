@@ -472,12 +472,14 @@ class NostrController {
         status: UserStatus.away,
         awayMessage: state.message,
         stampLastSeen: false,
+        own: true,
       );
     } else if (existing?.awayMessage != null) {
       appState.setUserPresence(
         pubkey: pubkey,
         status: UserStatus.online,
         stampLastSeen: false,
+        own: true,
       );
     }
   }
@@ -682,6 +684,33 @@ class NostrController {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<bool> openForwardedOrigin(String eventId, String channel) async {
+    final name = sanitizeChannelName(channel);
+    if (name.isEmpty || !RegExp(r'^[0-9a-f]{64}$').hasMatch(eventId)) {
+      return false;
+    }
+    if (_ref.read(appStateProvider).blockedChannels.contains(name)) return false;
+    final geohash = isChannelGeohash(name) ? name : '';
+    addChannel(name, geohash: geohash);
+    switchChannel(name, geohash: geohash);
+    bool held() => _ref
+        .read(appStateProvider)
+        .messages
+        .values
+        .any((l) => l.any((m) => m.id == eventId || m.nymMessageId == eventId));
+    if (held()) return true;
+    var ev = await archivedEvent(eventId);
+    final archived = ev != null;
+    ev ??= await relayEvent(eventId);
+    if (ev == null ||
+        (ev.kind != EventKind.geoChannel && ev.kind != EventKind.namedChannel)) {
+      return held();
+    }
+    if (archived) eventProvenance.recordLocal(ev, 'NYMCHAT ARCHIVE');
+    _ref.read(appStateProvider.notifier).restoreChannelEvent(ev);
+    return held();
   }
 
   Future<List<Map<String, dynamic>>> editHistoryEvents(
@@ -4186,6 +4215,7 @@ class NostrController {
           avatarUrl: avatar,
           hasAvatarTag: avatar != null,
           nameTs: e.createdAt,
+          statusAtMs: e.createdAt * 1000,
         );
 
     // Resolve the user's D1 profile so their avatar shows without a message; guarded on picture.
@@ -4888,6 +4918,7 @@ class NostrController {
       lastSeenMs: activeMs,
       stampLastSeen: activeMs > 0,
       nameTs: (rumor['created_at'] as num?)?.toInt() ?? 0,
+      statusAtMs: ((rumor['created_at'] as num?)?.toInt() ?? 0) * 1000,
     );
     // Resolve the friend's profile so their avatar loads.
     _maybeBackfillProfiles(pubkey);
@@ -15069,7 +15100,7 @@ class NostrController {
       RegExp(r'^nym_lightning_address_(global|[0-9a-f]{64})$');
 
   static final _sessionScopedKey = RegExp(
-      r'^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_group_upload_owed_|nym_botpm_inflight_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_seen_first:|nym_seen_marks:|nym_unread_mentions:|nym_scheduled_cache:|nym_search_history:)([0-9a-f]{64})$');
+      r'^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_group_upload_owed_|nym_botpm_inflight_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_seen_first:|nym_seen_marks:|nym_unread_mentions:|nym_scheduled_cache:|nym_forward_recents:|nym_search_history:)([0-9a-f]{64})$');
 
   void _dropOtherInflight(String selfPk) {
     final kv = _ref.read(keyValueStoreProvider);

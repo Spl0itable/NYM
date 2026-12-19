@@ -1,6 +1,6 @@
 // Renders [NymFormat.format] output as widgets: markdown spans, code/quote/heading blocks, chips, emoji and media galleries.
 
-import 'dart:async' show Timer;
+import 'dart:async' show Timer, unawaited;
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
@@ -317,7 +317,26 @@ class MessageContent extends ConsumerWidget {
 
     final target = conversationHoldingEvent(ref.read(appStateProvider), eventId);
     if (target == null) {
-      reportUnavailable();
+      final origin =
+          ref.read(nostrRefResolverProvider).settled('e:$eventId')?.origin ?? '';
+      if (origin.isEmpty) {
+        reportUnavailable();
+        return;
+      }
+      if (ref.read(activeThreadProvider) != null) {
+        ref.read(activeThreadProvider.notifier).state = null;
+        ref.read(viewHistoryProvider).dropForward();
+      }
+      final controller = ref.read(nostrControllerProvider);
+      final scroller = ref.read(messageListScrollerProvider(
+          ChatView.channel(sanitizeChannelName(origin)).storageKey));
+      unawaited(controller.openForwardedOrigin(eventId, origin).then((ok) {
+        if (!ok) {
+          reportUnavailable();
+          return;
+        }
+        _jumpWhenBound(scroller, flash, eventId, onGiveUp: reportUnavailable);
+      }));
       return;
     }
 

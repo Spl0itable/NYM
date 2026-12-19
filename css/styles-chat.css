@@ -4719,6 +4719,104 @@ body.chat-bubbles .kept-indicator-irc {
     font-style: italic;
 }
 
+.fwd-list {
+    display: flex;
+    flex-direction: column;
+    max-height: min(60vh, 420px);
+    overflow-y: auto;
+    margin: 0 -6px;
+}
+
+.fwd-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 10px;
+    border: none;
+    background: none;
+    border-radius: var(--radius-xs);
+    color: var(--text);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--transition);
+}
+
+.fwd-row:hover,
+.fwd-row:focus-visible {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.fwd-row-icon {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    color: var(--text-dim);
+}
+
+.fwd-row-icon img {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.fwd-row-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.fwd-head {
+    padding: 6px 10px 4px;
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.fwd-recent {
+    display: flex;
+    align-items: center;
+}
+
+.fwd-recent .fwd-row {
+    flex: 1;
+    min-width: 0;
+}
+
+.fwd-remove {
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-xs);
+    color: var(--text-dim);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.fwd-remove:hover,
+.fwd-remove:focus-visible {
+    color: var(--text);
+    background: rgb(from var(--primary) r g b / 0.18);
+}
+
+.fwd-sep {
+    height: 1px;
+    margin: 6px 10px;
+    background: var(--glass-border);
+}
+
 .ct-saved-item,
 .ct-version {
     border: 1px solid var(--glass-border);

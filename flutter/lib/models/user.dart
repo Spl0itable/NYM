@@ -68,6 +68,8 @@ class User {
 
   UserProfile? profile;
   String? awayMessage;
+  int awayAt = 0;
+  bool ownAway = false;
 
   /// Other users' active shop cosmetics from presence; self reads the shop controller.
   String? shopStyle; // Active message-style item id.
@@ -85,8 +87,14 @@ class User {
     if (status == UserStatus.hidden) return UserStatus.hidden;
     if (isVerifiedBot) return UserStatus.online;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    if (awayMessage != null && awayMessage!.isNotEmpty) return UserStatus.away;
-    if (status == UserStatus.away) return UserStatus.away;
+    if ((awayMessage != null && awayMessage!.isNotEmpty) ||
+        status == UserStatus.away) {
+      return ownAway ||
+              lastSeenIsActive(lastSeen, now) ||
+              lastSeenIsActive(awayAt, now)
+          ? UserStatus.away
+          : UserStatus.offline;
+    }
     if (lastSeenIsActive(lastSeen, now)) return UserStatus.online;
     return UserStatus.offline;
   }

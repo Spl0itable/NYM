@@ -264,7 +264,7 @@ NostrRef? decodeNostrRef(String token) {
 
 /// Encodes an `nevent` (TLV 0 id, 1 relays, 2 author); returns [hexId] unchanged if it is not one.
 String encodeNevent(String hexId,
-    {String author = '', List<String> relays = const []}) {
+    {String author = '', List<String> relays = const [], int? kind}) {
   if (!RegExp(r'^[0-9a-f]{64}$', caseSensitive: false).hasMatch(hexId)) {
     return '';
   }
@@ -282,6 +282,9 @@ String encodeNevent(String hexId,
   }
   if (RegExp(r'^[0-9a-f]{64}$', caseSensitive: false).hasMatch(author)) {
     tlv(2, hexToBytes(author.toLowerCase()));
+  }
+  if (kind != null && kind >= 0 && kind <= 0xffffffff) {
+    tlv(3, [(kind >> 24) & 0xff, (kind >> 16) & 0xff, (kind >> 8) & 0xff, kind & 0xff]);
   }
   return _encode('nevent', data);
 }

@@ -2,7 +2,7 @@
     const G = (typeof self !== 'undefined' ? self : window);
 
     const ORDER = Object.freeze(['reply', 'replyPrivately', 'thread', 'copy', 'translate', 'save', 'unsave',
-        'keep', 'unkeep', 'zap', 'edit', 'delete', 'editHistory', 'eventDetails', 'report']);
+        'forward', 'keep', 'unkeep', 'zap', 'edit', 'delete', 'editHistory', 'eventDetails', 'report']);
 
     const FOLLOW_CAP = 100;
 
@@ -22,6 +22,7 @@
         if (x.content) out.push('copy');
         if (x.content) out.push('translate');
         if (tools) out.push(x.saved ? 'unsave' : 'save');
+        if (tools && x.forward) out.push('forward');
         if (tools && x.keepOffered) out.push(x.kept ? 'unkeep' : 'keep');
         if (!x.self && x.id && x.author && !x.anonLane) out.push('zap');
         if (x.self && x.id && x.content && !x.anonLane && !x.bluetooth) out.push('edit');
@@ -32,7 +33,7 @@
         return out;
     }
 
-    const HOVER_ACTIONS = Object.freeze(['react', 'reply', 'replyPrivately', 'thread', 'copy', 'translate', 'save', 'keep',
+    const HOVER_ACTIONS = Object.freeze(['react', 'reply', 'replyPrivately', 'thread', 'copy', 'translate', 'save', 'forward', 'keep',
         'zap', 'edit', 'delete', 'editHistory', 'eventDetails', 'report']);
     const HOVER_DEFAULTS = Object.freeze(['react', 'reply', 'thread']);
     const HOVER_SLOTS = 3;
