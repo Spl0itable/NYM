@@ -249,6 +249,8 @@ class _ComposerState extends ConsumerState<Composer>
     _onInputChanged();
   }
 
+  ChatView? _switchedAhead;
+
   /// Save the outgoing draft, clear the quote chip, cancel an edit, then restore the incoming draft.
   void _onViewSwitched(ChatView view) {
     if (!mounted) return;
@@ -2005,6 +2007,13 @@ class _ComposerState extends ConsumerState<Composer>
     ref.listen(syncedStoresRevisionProvider, (_, _) => _syncedStoresChanged());
     ref.listen(pendingComposerActionProvider, (_, action) {
       if (action == null) return;
+      final target = ref.read(currentViewProvider);
+      if (_draftRestored &&
+          _activeDraftKey !=
+              ComposerDrafts.keyFor(target, owner: _draftOwner)) {
+        _onViewSwitched(target);
+        _switchedAhead = target;
+      }
       _applyComposerAction(action);
       ref.read(pendingComposerActionProvider.notifier).consume();
     });
@@ -2018,6 +2027,9 @@ class _ComposerState extends ConsumerState<Composer>
     });
     ref.listen(currentViewProvider, (prev, next) {
       if (prev == next) return;
+      final ahead = _switchedAhead;
+      _switchedAhead = null;
+      if (ahead == next) return;
       _onViewSwitched(next);
     });
     ref.listen(appStateProvider, (_, _) {
