@@ -2688,7 +2688,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       _toggleSpec(
         key: 'lowDataMode',
         label: tr('Low Data Mode'),
-        hint: tr('Reduces bandwidth by connecting only to the 18 default '
+        hint: tr('Reduces bandwidth by connecting only to the default '
             'relays and loading geo relays only for the channels you open'),
         value: s.lowDataMode,
         onChanged: (v) {

@@ -25,12 +25,6 @@ class P2PConstants {
 
   /// ICE servers shared by calls and P2P.
   static const List<Map<String, dynamic>> iceServers = [
-    {'urls': 'stun:rtc.0xchat.com:5349'},
-    {
-      'urls': 'turn:rtc.0xchat.com:5349',
-      'username': '0xchat',
-      'credential': 'Prettyvs511',
-    },
     {'urls': 'stun:stun.l.google.com:19302'},
     {'urls': 'stun:stun1.l.google.com:19302'},
     {'urls': 'stun:stun2.l.google.com:19302'},

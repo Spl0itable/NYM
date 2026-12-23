@@ -578,7 +578,7 @@ class _RelayStatsModalState extends ConsumerState<RelayStatsModal> {
                       title: tr('Using too much data?'),
                       semanticLabel: tr('Low Data Mode'),
                       hint: tr('Enable Low Data Mode to connect only to '
-                          'the 18 default relays and load geo relays only '
+                          'the default relays and load geo relays only '
                           'for the channels you open.'),
                       enabled: lowData,
                       onToggle: (v) => ref

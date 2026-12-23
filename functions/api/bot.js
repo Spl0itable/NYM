@@ -9777,7 +9777,6 @@ var FETCH_RELAYS = [
   "wss://nos.lol",
   "wss://relay.primal.net",
   "wss://offchain.pub",
-  "wss://nostr21.com",
   "wss://relay.coinos.io",
   "wss://relay.snort.social",
   "wss://relay.nostr.net",
@@ -9785,7 +9784,6 @@ var FETCH_RELAYS = [
   "wss://relay1.nostrchat.io",
   "wss://nostr-01.yakihonne.com",
   "wss://nostr-02.yakihonne.com",
-  "wss://relay.0xchat.com",
   "wss://relay.satlantis.io",
   "wss://relay.fountain.fm",
   "wss://nostr.mom"

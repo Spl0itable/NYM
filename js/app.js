@@ -576,7 +576,6 @@ class NYM {
             'wss://offchain.pub',
             'wss://relay.primal.net',
             'wss://nos.lol',
-            'wss://nostr21.com',
             'wss://relay.coinos.io',
             'wss://relay.snort.social',
             'wss://relay.nostr.net',
@@ -584,7 +583,6 @@ class NYM {
             'wss://relay1.nostrchat.io',
             'wss://nostr-01.yakihonne.com',
             'wss://nostr-02.yakihonne.com',
-            'wss://relay.0xchat.com',
             'wss://relay.satlantis.io',
             'wss://relay.fountain.fm',
             'wss://nostr.mom'
@@ -798,9 +796,6 @@ class NYM {
         this.p2pReceivedChunks = new Map();
         this.p2pSignalingSubscriptions = new Set();
         this.p2pIceServers = [
-            // 0xchat public relay (enables calls/transfers behind symmetric NATs).
-            { urls: 'stun:rtc.0xchat.com:5349' },
-            { urls: 'turn:rtc.0xchat.com:5349', username: '0xchat', credential: 'Prettyvs511' },
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
             { urls: 'stun:stun2.l.google.com:19302' },
