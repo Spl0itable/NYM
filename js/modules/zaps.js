@@ -891,7 +891,7 @@ Object.assign(NYM.prototype, {
                 status = res.status;
                 data = res.data || {};
                 if (status >= 200 && status < 300 && data && !data.error) break;
-                if (status === 402) { await new Promise(r => setTimeout(r, 2000)); continue; }
+                if (status === 402 || status === 503) { await new Promise(r => setTimeout(r, 2000)); continue; }
                 break;
             }
             if (data && typeof data.credited === 'number') {

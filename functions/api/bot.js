@@ -68,7 +68,7 @@ import {
   cacheRateTake,
   cacheRateTakeAll,
   parseNwcUri,
-  invoicePaymentConfirmed,
+  invoicePaymentStatus,
   sanitizeInput,
   giftSenderLabel,
   truncateText,
@@ -4314,7 +4314,9 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
     var ciRec = await invoiceGet(env.DB_INVOICES, "credits", "pending", ciId);
     if (!ciRec) return json({ error: "Unknown or expired invoice." }, 404);
     if (ciRec.pubkey !== userPubkey) return json({ error: "This invoice belongs to a different user." }, 403);
-    return json({ paid: await invoicePaymentConfirmed(env, ciRec, body.receipt) });
+    var ciPaid = await invoicePaymentStatus(env, ciRec, body.receipt);
+    if (ciPaid === null) return json({ error: "Could not check the payment yet." }, 503);
+    return json({ paid: ciPaid });
   }
 
   if (body.action === "claim-credits") {
@@ -4331,9 +4333,9 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       return json({ error: "This invoice belongs to a different user." }, 403);
     }
     // The bot wallet's NWC lookup is authoritative; receipts must be wallet-signed and reference this exact invoice.
-    if (!await invoicePaymentConfirmed(env, pending, body.receipt)) {
-      return json({ error: "Payment not confirmed yet." }, 402);
-    }
+    var claimPaid = await invoicePaymentStatus(env, pending, body.receipt);
+    if (claimPaid === null) return json({ error: "Could not check the payment yet." }, 503);
+    if (!claimPaid) return json({ error: "Payment not confirmed yet." }, 402);
     var claimTier = pending.tier === "pro" ? "pro" : "standard";
     var credits = botCreditsForSatsTier(pending.amountSats, claimTier);
     if (credits <= 0) return json({ error: "Amount too small to purchase credits." }, 400);

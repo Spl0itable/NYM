@@ -3034,21 +3034,79 @@ async function nwcInvoicePaid(nwcUri, bolt11, timeoutMs) {
   });
 }
 
+var ZAP_RECEIPT_RELAYS = ["wss://relay.damus.io", "wss://relay.primal.net", "wss://nos.lol"];
+
+function zapReceiptOnRelay(url, filter, pending, timeoutMs) {
+  return new Promise(function (resolve) {
+    var done = false, ws, timer;
+    function finish(val) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch (e) {}
+      resolve(val);
+    }
+    try { ws = new WebSocket(url); } catch (e) { resolve(null); return; }
+    timer = setTimeout(function () { finish(null); }, timeoutMs);
+    var sub = "zr-" + Math.random().toString(36).slice(2, 10);
+    ws.addEventListener("open", function () {
+      try { ws.send(JSON.stringify(["REQ", sub, filter])); } catch (e) { finish(null); }
+    });
+    ws.addEventListener("message", function (msg) {
+      var data;
+      try { data = JSON.parse(msg.data); } catch (e) { return; }
+      if (!Array.isArray(data) || data[1] !== sub) return;
+      if (data[0] === "EVENT" && data[2] && !validateZapReceipt(data[2], pending)) finish(true);
+      else if (data[0] === "EOSE") finish(false);
+      else if (data[0] === "CLOSED") finish(null);
+    });
+    ws.addEventListener("error", function () { finish(null); });
+    ws.addEventListener("close", function () { finish(null); });
+  });
+}
+
+async function zapReceiptOnRelays(pending, timeoutMs) {
+  if (!pending || !pending.pr || !/^[0-9a-f]{64}$/.test(String(pending.providerPubkey || ""))) return null;
+  var filter = {
+    kinds: [9735],
+    authors: [pending.providerPubkey],
+    since: Math.floor((Number(pending.createdAt) || Date.now()) / 1000) - 120,
+    limit: 200
+  };
+  var results = await Promise.all(ZAP_RECEIPT_RELAYS.map(function (url) {
+    return zapReceiptOnRelay(url, filter, pending, timeoutMs).catch(function () { return null; });
+  }));
+  if (results.indexOf(true) >= 0) return true;
+  return results.indexOf(false) >= 0 ? false : null;
+}
+
 // Tries the invoice's LUD-21 verify URL or NIP-57 receipt first, then the bot wallet's NWC lookup.
-async function invoicePaymentConfirmed(env, pending, receipt) {
+async function invoicePaymentStatus(env, pending, receipt) {
+  var answered = false;
   if (pending.verifyMethod === "lud21" && pending.verifyUrl) {
     try {
       var vr = await fetch(pending.verifyUrl, { headers: { "Accept": "application/json" } });
       var vd = await vr.json();
+      answered = true;
       if (vd && (vd.settled || vd.paid)) return true;
     } catch (e) {}
-  } else if (pending.verifyMethod === "nip57" && receipt) {
-    if (!validateZapReceipt(receipt, pending)) return true;
+  } else if (pending.verifyMethod === "nip57") {
+    if (receipt && !validateZapReceipt(receipt, pending)) return true;
+    var onRelays = await zapReceiptOnRelays(pending, 5000);
+    if (onRelays === true) return true;
+    if (onRelays === false) answered = true;
   }
   if (env && env.BOT_NWC_URI) {
-    try { if (await nwcInvoicePaid(env.BOT_NWC_URI, pending.pr, 6000)) return true; } catch (e) {}
+    try {
+      if (await nwcInvoicePaid(env.BOT_NWC_URI, pending.pr, 6000)) return true;
+      if (pending.verifyMethod === "nwc") answered = true;
+    } catch (e) {}
   }
-  return false;
+  return answered ? false : null;
+}
+
+async function invoicePaymentConfirmed(env, pending, receipt) {
+  return (await invoicePaymentStatus(env, pending, receipt)) === true;
 }
 
 // Truncate on a character boundary and drop orphan surrogates before handing the text on.
@@ -3512,6 +3570,7 @@ export {
   nwcResultIsPaid,
   bolt11PaymentHash,
   invoicePaymentConfirmed,
+  invoicePaymentStatus,
   sanitizeInput,
   giftSenderLabel,
   truncateText,
