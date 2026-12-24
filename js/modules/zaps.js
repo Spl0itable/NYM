@@ -811,16 +811,20 @@ Object.assign(NYM.prototype, {
             this._botCreditServerPoll = null;
         }
         let checkCount = 0;
+        let busy = false;
         const maxChecks = 180;
-        this._botCreditServerPoll = setInterval(async () => {
-            checkCount++;
+        const handle = setInterval(async () => {
+            if (busy) return;
             if (!this.currentZapInvoice || this.currentZapInvoice.invoiceId !== invoice.invoiceId) {
-                clearInterval(this._botCreditServerPoll);
-                this._botCreditServerPoll = null;
+                clearInterval(handle);
+                if (this._botCreditServerPoll === handle) this._botCreditServerPoll = null;
                 return;
             }
+            checkCount++;
             let paid = false;
-            try { paid = await this._checkBotInvoicePaid(invoice.invoiceId, invoice.anon); } catch (e) { }
+            busy = true;
+            try { paid = await this._checkBotInvoicePaid(invoice.invoiceId, invoice.anon); } catch (e) { } finally { busy = false; }
+            if (this._botCreditServerPoll !== handle) return;
             if (paid) {
                 clearInterval(this._botCreditServerPoll);
                 this._botCreditServerPoll = null;
@@ -836,6 +840,7 @@ Object.assign(NYM.prototype, {
                 }
             }
         }, 2000);
+        this._botCreditServerPoll = handle;
     },
 
     async _checkBotInvoicePaid(invoiceId, anon) {
@@ -884,7 +889,18 @@ Object.assign(NYM.prototype, {
     },
 
     // Server-side verification against the issued invoice; receipt is used when there's no LUD-21 verify URL.
-    async _claimBotCredits(invoiceId, recipientNym, receipt, anon) {
+    _claimBotCredits(invoiceId, recipientNym, receipt, anon) {
+        if (!this._botCreditClaims) this._botCreditClaims = new Map();
+        if (invoiceId && this._botCreditClaims.has(invoiceId)) return this._botCreditClaims.get(invoiceId);
+        const run = this._claimBotCreditsOnce(invoiceId, recipientNym, receipt, anon).then((ok) => {
+            if (!ok && invoiceId) this._botCreditClaims.delete(invoiceId);
+            return ok;
+        });
+        if (invoiceId) this._botCreditClaims.set(invoiceId, run);
+        return run;
+    },
+
+    async _claimBotCreditsOnce(invoiceId, recipientNym, receipt, anon) {
         if (!invoiceId) {
             this.displaySystemMessage('Nymbot credit purchase: payment received but the invoice reference was lost. Run ?balance shortly — if credits are missing, contact support.');
             return false;
@@ -1135,13 +1151,18 @@ Object.assign(NYM.prototype, {
         if (!lud21) this.listenForZapReceipt();
 
         let checkCount = 0;
+        let busy = false;
         const stepMs = lud21 ? 1000 : 3000;
         const maxChecks = lud21 ? 180 : 60; // Poll for up to 3 minutes
 
-        this.zapCheckInterval = setInterval(async () => {
+        const handle = setInterval(async () => {
+            if (busy) return;
             checkCount++;
 
-            const paid = await this._serverVerifyZapPaid(invoice);
+            busy = true;
+            let paid = false;
+            try { paid = await this._serverVerifyZapPaid(invoice); } finally { busy = false; }
+            if (this.zapCheckInterval !== handle) return;
             if (paid) {
                 clearInterval(this.zapCheckInterval);
                 this.zapCheckInterval = null;
@@ -1158,6 +1179,7 @@ Object.assign(NYM.prototype, {
                 }
             }
         }, stepMs);
+        this.zapCheckInterval = handle;
     },
 
     // Matches by bolt11, so it works for profile zaps too (no event id).

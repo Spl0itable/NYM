@@ -14418,7 +14418,9 @@ class NostrController {
       pubkey: identity.pubkey,
       recipientPubkey: recipientPubkey,
       amountSats: amountSats,
-      relays: RelayConfig.defaultRelays,
+      relays: RelayConfig.defaultRelays
+          .where((r) => !RelayConfig.writeOnlyRelays.contains(r))
+          .toList(),
       messageId: messageId,
       originalKind: originalKind,
       comment: comment,

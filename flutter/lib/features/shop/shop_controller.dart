@@ -404,6 +404,7 @@ class ShopController extends StateNotifier<ShopState> {
         break;
       } on ApiException catch (e) {
         final notConfirmed = e.statusCode == 402 ||
+            e.statusCode == 503 ||
             RegExp('not confirmed', caseSensitive: false).hasMatch(e.body);
         if (notConfirmed && attempt < 5) {
           await Future<void>.delayed(const Duration(seconds: 2));

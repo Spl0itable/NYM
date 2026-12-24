@@ -1536,15 +1536,20 @@ TRANSFER TO PUBKEY
             clearInterval(this.shopPaymentCheckInterval);
             this.shopPaymentCheckInterval = null;
         }
+        const inv = this.currentShopInvoice;
+        if (!inv) return;
         let checkCount = 0;
+        let busy = false;
         const maxChecks = 180;
-        this.shopPaymentCheckInterval = setInterval(async () => {
+        const handle = setInterval(async () => {
+            if (busy) return;
+            busy = true;
             checkCount++;
             try {
-                const response = await this.proxiedJsonFetch(verifyUrl);
-                const data = await response.json();
-                if (data.settled || data.paid) {
-                    clearInterval(this.shopPaymentCheckInterval);
+                const paid = await this._serverVerifyZapPaid({ pr: inv.pr, verify: verifyUrl });
+                if (this.shopPaymentCheckInterval !== handle || this.currentShopInvoice !== inv) return;
+                if (paid) {
+                    clearInterval(handle);
                     this.shopPaymentCheckInterval = null;
                     await this.handleShopPaymentSuccess();
                 } else if (checkCount >= maxChecks) {
@@ -1557,8 +1562,12 @@ TRANSFER TO PUBKEY
                         el.innerHTML = '⏱️ Payment timeout - please check your wallet';
                     }
                 }
-            } catch (e) {}
+            } catch (e) {
+            } finally {
+                busy = false;
+            }
         }, 1000);
+        this.shopPaymentCheckInterval = handle;
     },
 
     checkShopPaymentViaServer() {
@@ -1569,16 +1578,20 @@ TRANSFER TO PUBKEY
         const invoiceId = this.currentShopInvoice && this.currentShopInvoice.invoiceId;
         if (!invoiceId) return;
         let checkCount = 0;
+        let busy = false;
         const maxChecks = 180;
-        this.shopPaymentCheckInterval = setInterval(async () => {
-            checkCount++;
+        const handle = setInterval(async () => {
+            if (busy) return;
             if (!this.currentShopInvoice || this.currentShopInvoice.invoiceId !== invoiceId) {
-                clearInterval(this.shopPaymentCheckInterval);
-                this.shopPaymentCheckInterval = null;
+                clearInterval(handle);
+                if (this.shopPaymentCheckInterval === handle) this.shopPaymentCheckInterval = null;
                 return;
             }
+            checkCount++;
             let paid = false;
-            try { paid = await this._checkShopInvoicePaid(invoiceId); } catch (e) { }
+            busy = true;
+            try { paid = await this._checkShopInvoicePaid(invoiceId); } catch (e) { } finally { busy = false; }
+            if (this.shopPaymentCheckInterval !== handle) return;
             if (paid) {
                 clearInterval(this.shopPaymentCheckInterval);
                 this.shopPaymentCheckInterval = null;
@@ -1594,6 +1607,7 @@ TRANSFER TO PUBKEY
                 }
             }
         }, 2000);
+        this.shopPaymentCheckInterval = handle;
     },
 
     async _checkShopInvoicePaid(invoiceId) {

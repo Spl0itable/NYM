@@ -609,12 +609,24 @@ class _InvoiceViewState extends ConsumerState<_InvoiceView> {
   static const int _maxChecks = 180; // 180 × 2s ≈ 6 min.
   bool _paid = false;
   bool _checking = false;
+  bool _inFlight = false;
+  Map<String, dynamic>? _receipt;
   String _status = tr('Waiting for payment…');
 
   @override
   void initState() {
     super.initState();
     _poll = Timer.periodic(const Duration(seconds: 2), (_) => _check());
+    unawaited(_awaitReceipt());
+  }
+
+  Future<void> _awaitReceipt() async {
+    final detected = await ref
+        .read(nostrControllerProvider)
+        .listenForShopReceipt(widget.invoice.pr);
+    if (!mounted || _paid || detected is! Map) return;
+    _receipt = Map<String, dynamic>.from(detected);
+    await _check();
   }
 
   @override
@@ -624,7 +636,16 @@ class _InvoiceViewState extends ConsumerState<_InvoiceView> {
   }
 
   Future<void> _check({bool manual = false}) async {
-    if (_paid) return;
+    if (_paid || (_inFlight && !manual)) return;
+    _inFlight = true;
+    try {
+      await _checkOnce(manual: manual);
+    } finally {
+      _inFlight = false;
+    }
+  }
+
+  Future<void> _checkOnce({bool manual = false}) async {
     if (manual) {
       setState(() {
         _checking = true;
@@ -634,7 +655,7 @@ class _InvoiceViewState extends ConsumerState<_InvoiceView> {
     _checks++;
     final paid = await ref
         .read(botChatControllerProvider.notifier)
-        .checkInvoicePaid(widget.invoice);
+        .checkInvoicePaid(widget.invoice, receipt: _receipt);
     if (!mounted || _paid) return;
     if (paid) {
       _poll?.cancel();

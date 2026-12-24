@@ -2124,13 +2124,15 @@ class BotChatController extends StateNotifier<BotChatState> {
   }
 
   /// One settlement check that claims and refreshes once paid; never throws, so callers keep polling.
-  Future<bool> checkInvoicePaid(BotInvoice invoice) async {
+  Future<bool> checkInvoicePaid(BotInvoice invoice,
+      {Map<String, dynamic>? receipt}) async {
     if (_pubkey == null || invoice.invoiceId.isEmpty) return false;
     try {
       final check = await _service.checkInvoice(
         invoiceId: invoice.invoiceId,
         pubkey: _pubkey!,
         auth: () => _authFor('check-invoice'),
+        receipt: receipt,
       );
       if (check['paid'] != true) return false;
       if (check['claimed'] == true) {
@@ -2148,6 +2150,7 @@ class BotChatController extends StateNotifier<BotChatState> {
           invoiceId: invoice.invoiceId,
           pubkey: _pubkey!,
           auth: () => _authFor('claim-credits'),
+          receipt: receipt,
           gifterNym: gifterNym,
         );
       } on NymbotException catch (e) {

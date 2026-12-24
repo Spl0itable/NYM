@@ -1752,18 +1752,20 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
     final verify = inv.verify;
     if (verify != null && verify.isNotEmpty) {
       var checks = 0;
+      var busy = false;
       _pollTimer = Timer.periodic(const Duration(seconds: 1), (t) async {
+        if (busy) return;
+        busy = true;
         checks++;
         var paid = false;
         try {
-          final res = await _api.proxiedJsonFetch(verify);
-          final data = jsonDecode(utf8.decode(res.bodyBytes));
-          paid =
-              data is Map && (data['settled'] == true || data['paid'] == true);
+          paid = await _api.zapVerify(pr: inv.pr, verifyUrl: verify);
         } catch (_) {
           // Keep polling.
+        } finally {
+          busy = false;
         }
-        if (!mounted || _settling) return;
+        if (!mounted || _settling || !t.isActive) return;
         if (paid) {
           t.cancel();
           await _claim(inv, identity);
@@ -1779,11 +1781,20 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
     }
     if (inv.serverVerify) {
       if (inv.invoiceId.isEmpty) return;
+      _listenForReceipt(inv, identity, reportMiss: false);
       var checks = 0;
+      var busy = false;
       _pollTimer = Timer.periodic(const Duration(seconds: 2), (t) async {
+        if (busy) return;
+        busy = true;
         checks++;
-        final paid = await _ctrl.checkPaid(inv.invoiceId, identity: identity);
-        if (!mounted || _settling) return;
+        final bool paid;
+        try {
+          paid = await _ctrl.checkPaid(inv.invoiceId, identity: identity);
+        } finally {
+          busy = false;
+        }
+        if (!mounted || _settling || !t.isActive) return;
         if (paid) {
           t.cancel();
           await _claim(inv, identity);
@@ -1798,6 +1809,11 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
       });
       return;
     }
+    _listenForReceipt(inv, identity, reportMiss: true);
+  }
+
+  void _listenForReceipt(ShopInvoice inv, ShopIdentity identity,
+      {required bool reportMiss}) {
     // Receipt mode: claim when a matching kind-9735 arrives, sending the receipt, which the worker requires.
     unawaited(() async {
       // Forwards either the matched event JSON or a legacy `true`.
@@ -1807,8 +1823,9 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
       final receipt =
           detected is Map ? Map<String, dynamic>.from(detected) : null;
       if (receipt != null || detected == true) {
+        _pollTimer?.cancel();
         await _claim(inv, identity, receipt: receipt);
-      } else {
+      } else if (reportMiss) {
         setState(() {
           _phase = _BuyPhase.error;
           _status = tr(
