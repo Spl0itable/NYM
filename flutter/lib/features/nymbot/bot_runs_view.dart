@@ -5,15 +5,9 @@ import '../../core/theme/nym_colors.dart';
 import '../../models/message.dart';
 import '../../state/app_state.dart' show kNymbotPubkey;
 import '../../widgets/common/app_dialog.dart';
-import '../duo/duo_rail.dart';
 import '../i18n/i18n.dart';
 import 'bot_runs.dart';
 import 'nymbot_providers.dart';
-
-const String kSvgBotRuns =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-    'stroke-linecap="round" stroke-linejoin="round">'
-    '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
 
 Widget? botRunTrailing(Message m, NymColors colors) {
   if (m.conversationPubkey != null && m.conversationPubkey != kNymbotPubkey) {
@@ -40,14 +34,6 @@ bool botRunHasStatus(BotRunsEngine engine, String? id) {
 bool botRunHasOffer(BotRunsEngine engine, String? replyTo) {
   if (replyTo == null || replyTo.isEmpty) return false;
   return engine.notes[replyTo.toLowerCase()]?.kind == BotRunNoteKind.steerOffer;
-}
-
-String botRunAgeText(int startedAt, {int? nowMs}) {
-  final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-  final min = ((now - startedAt) / 60000).floor();
-  return min < 1
-      ? tr('Started just now')
-      : tr('Started {n} min ago', {'n': min});
 }
 
 String botRunStateLine(BotRunState state) {
@@ -313,159 +299,6 @@ class _DotState extends State<_Dot> with SingleTickerProviderStateMixin {
     return FadeTransition(
       opacity: Tween<double>(begin: 0.35, end: 1).animate(_pulse),
       child: dot,
-    );
-  }
-}
-
-Future<void> showBotRunsSheet(
-    BuildContext context, WidgetRef ref, NymColors colors,
-    {void Function(String id)? onOpen}) {
-  final controller = ref.read(botChatControllerProvider.notifier);
-  controller.runsSheetOpen = true;
-  controller.pollRuns();
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: colors.bgSecondary,
-    builder: (sheetContext) => DuoRailItems(
-      active: DuoScope.railOf(sheetContext),
-      priority: kDuoSheetPriority,
-      items: [duoCloseItem(() => Navigator.of(sheetContext).maybePop())],
-      child: _BotRunsSheet(colors: colors, onOpen: onOpen),
-    ),
-  ).whenComplete(() => controller.runsSheetOpen = false);
-}
-
-class _BotRunsSheet extends ConsumerWidget {
-  const _BotRunsSheet({required this.colors, this.onOpen});
-
-  final NymColors colors;
-  final void Function(String id)? onOpen;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    ref.watch(botChatControllerProvider.select((s) => s.runsVersion));
-    final controller = ref.read(botChatControllerProvider.notifier);
-    final rows = controller.runsEngine.rows();
-    final c = colors;
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints:
-            BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.75),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Semantics(
-                header: true,
-                child: Text(tr('Running now'),
-                    style: TextStyle(
-                        color: c.textBright,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600)),
-              ),
-              const SizedBox(height: 12),
-              _limitSetting(ref),
-              const SizedBox(height: 12),
-              if (rows.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(tr('Nothing is running right now.'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: c.textDim, fontSize: 13)),
-                )
-              else
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: rows.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (_, i) => _row(context, ref, rows[i]),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _limitSetting(WidgetRef ref) {
-    final c = colors;
-    final controller = ref.read(botChatControllerProvider.notifier);
-    final value = effectiveBotMaxRuns(controller.maxRuns);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(tr('Requests at once'),
-            style: TextStyle(
-                color: c.text, fontSize: 13, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 6),
-        DropdownButton<int>(
-          key: const ValueKey('botMaxRunsSelect'),
-          value: value,
-          dropdownColor: c.bgSecondary,
-          style: TextStyle(color: c.text, fontSize: 13),
-          items: [
-            for (var i = 1; i <= kBotRunCeiling; i++)
-              DropdownMenuItem<int>(value: i, child: Text('$i')),
-          ],
-          onChanged: (v) {
-            if (v != null) controller.setMaxRuns(v);
-          },
-        ),
-        const SizedBox(height: 4),
-        Text(
-            tr('How many requests can run at the same time across your chats. Each running request holds its credits until it finishes.'),
-            style: TextStyle(color: c.textDim, fontSize: 12)),
-      ],
-    );
-  }
-
-  Widget _row(BuildContext context, WidgetRef ref, BotRunRow r) {
-    final c = colors;
-    final controller = ref.read(botChatControllerProvider.notifier);
-    final meta = [
-      if (r.remote) tr('On another device'),
-      botRunAgeText(r.startedAt),
-    ].join(' · ');
-    final stateLine =
-        r.state == BotRunState.running ? '' : botRunStateLine(r.state);
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        border: Border.all(color: c.glassBorder),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(r.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: c.text, fontSize: 13)),
-          if (r.progress.isNotEmpty)
-            Text(r.progress, style: TextStyle(color: c.textDim, fontSize: 12)),
-          if (stateLine.isNotEmpty)
-            Text(stateLine, style: TextStyle(color: c.textDim, fontSize: 12)),
-          Text(meta, style: TextStyle(color: c.textDim, fontSize: 12)),
-          const SizedBox(height: 8),
-          Wrap(spacing: 6, runSpacing: 6, children: [
-            BotRunStatusView._btn(c, tr('Open'), () {
-              Navigator.of(context).pop();
-              onOpen?.call(r.id);
-            }),
-            if (r.state == BotRunState.running ||
-                r.state == BotRunState.claiming)
-              BotRunStatusView._btn(c, tr('Add instructions'),
-                  () => openBotSteer(context, ref, r.id)),
-            BotRunStatusView._btn(c, tr('Stop'), () => controller.stopRun(r.id),
-                danger: true),
-          ]),
-        ],
-      ),
     );
   }
 }

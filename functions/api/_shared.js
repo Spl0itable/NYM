@@ -2655,9 +2655,9 @@ function nip44Decrypt(payload, conversationKey) {
   return new TextDecoder().decode(padded.slice(2, 2 + len));
 }
 
-var BOT_LIGHTNING_ADDRESS = "69420@wallet.yakihonne.com";
+var BOT_LIGHTNING_ADDRESS = "69420@cake.cash";
 // Backup wallet for every project-owned payment.
-var BOT_LIGHTNING_ADDRESS_FALLBACK = "69420@cake.cash";
+var BOT_LIGHTNING_ADDRESS_FALLBACK = "69420@wallet.yakihonne.com";
 
 // Primary first, backup second, env overrides winning; duplicates and malformed entries dropped.
 function botLightningAddresses(env) {
@@ -3034,7 +3034,7 @@ async function nwcInvoicePaid(nwcUri, bolt11, timeoutMs) {
   });
 }
 
-var ZAP_RECEIPT_RELAYS = ["wss://relay.damus.io", "wss://relay.primal.net", "wss://nos.lol"];
+var ZAP_RECEIPT_RELAYS = ["wss://relay.damus.io", "wss://offchain.pub", "wss://relay.primal.net", "wss://nos.lol"];
 
 function zapReceiptOnRelay(url, filter, pending, timeoutMs) {
   return new Promise(function (resolve) {

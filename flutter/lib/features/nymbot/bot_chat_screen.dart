@@ -40,10 +40,11 @@ import '../duo/duo_rail.dart';
 
 /// Private Nymbot chat over the canonical bot PM thread, with tier/model switching and credit buying.
 class BotChatScreen extends ConsumerStatefulWidget {
-  const BotChatScreen({super.key, this.onOpenSidebar});
+  const BotChatScreen({super.key, this.onOpenSidebar, this.barOnly = false});
 
   /// Opens the drawer on compact layouts; null on wide ones.
   final VoidCallback? onOpenSidebar;
+  final bool barOnly;
 
   @override
   ConsumerState<BotChatScreen> createState() => _BotChatScreenState();
@@ -61,7 +62,6 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
   final ValueNotifier<bool> _showScrollButton = ValueNotifier(false);
 
   Timer? _runsTimer;
-  final Map<String, GlobalKey> _runKeys = <String, GlobalKey>{};
 
   @override
   void initState() {
@@ -99,15 +99,6 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
     _scroll.dispose();
     _showScrollButton.dispose();
     super.dispose();
-  }
-
-  void _openRun(String id) {
-    final ctx = _runKeys[id.toLowerCase()]?.currentContext;
-    if (ctx != null) {
-      _reader.reset();
-      Scrollable.ensureVisible(ctx,
-          duration: NymMotion.transition, alignment: 0.5);
-    }
   }
 
   void _onScrolled() {
@@ -158,39 +149,60 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
 
     // Buy and gift requests are handled by home_shell's listeners; a second one here would open the modal twice.
 
+    final bar = InfoDockClear(
+      child: _BotControlBar(
+        isPro: state.isPro,
+        // Pinned Pro model label, else "Auto-routed".
+        modelLabel: state.proModel?.label ?? tr('Auto-routed'),
+        colors: c,
+        onTapStandard: () =>
+            ref.read(botChatControllerProvider.notifier).setModelDirect(null),
+        // Both the Pro pill and the model chip open the picker.
+        onTapModel: () => _showModelPicker(context),
+        onTapBuy: () => _showBuy(context),
+        balance: state.balanceKnown
+            ? (state.isPro ? state.balance.proBalance : state.balance.balance)
+            : null,
+        free: ref.read(botChatControllerProvider.notifier).chipFree,
+        anonOn: state.anonEnabled,
+        onTapAnon: () => _showAnon(context),
+        runsCount: ref
+            .read(botChatControllerProvider.notifier)
+            .runsEngine
+            .rows()
+            .length,
+        onStopAll: () {
+          final runs = ref.read(botChatControllerProvider.notifier);
+          runs.runsEngine.stopAll();
+        },
+      ),
+    );
+    final retry = state.priceRetry == null
+        ? null
+        : InfoDockClear(
+            child: BotPriceRetryBar(
+              colors: c,
+              busy: state.sending,
+              onRetry: () => ref
+                  .read(botChatControllerProvider.notifier)
+                  .retryPriceUnavailable(),
+              onDismiss: () => ref
+                  .read(botChatControllerProvider.notifier)
+                  .dismissPriceRetry(),
+            ),
+          );
+    if (widget.barOnly) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [bar, ?retry],
+      );
+    }
+
     // Below the shared chat header: control bar, thread, typing strip and composer; transparent so the wallpaper shows.
     return Column(
       children: [
-        InfoDockClear(
-          child: _BotControlBar(
-          isPro: state.isPro,
-          // Pinned Pro model label, else "Auto-routed".
-          modelLabel: state.proModel?.label ?? tr('Auto-routed'),
-          colors: c,
-          onTapStandard: () =>
-              ref.read(botChatControllerProvider.notifier).setModelDirect(null),
-          // Both the Pro pill and the model chip open the picker.
-          onTapModel: () => _showModelPicker(context),
-          onTapBuy: () => _showBuy(context),
-          balance: state.balanceKnown
-              ? (state.isPro ? state.balance.proBalance : state.balance.balance)
-              : null,
-          free: ref.read(botChatControllerProvider.notifier).chipFree,
-          anonOn: state.anonEnabled,
-          onTapAnon: () => _showAnon(context),
-          runsCount: ref
-              .read(botChatControllerProvider.notifier)
-              .runsEngine
-              .rows()
-              .length,
-          onTapRuns: () =>
-              showBotRunsSheet(context, ref, c, onOpen: _openRun),
-          onStopAll: () {
-            final runs = ref.read(botChatControllerProvider.notifier);
-            runs.runsEngine.stopAll();
-          },
-          ),
-        ),
+        bar,
         Expanded(
           // Tapping the messages region drops focus when nothing else consumes the tap.
           child: GestureDetector(
@@ -206,19 +218,7 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
         if (_openThread == null)
           const InfoDockClear(
               child: TypingIndicatorRow(storageKey: 'pm-$kNymbotPubkey')),
-        if (state.priceRetry != null)
-          InfoDockClear(
-            child: BotPriceRetryBar(
-            colors: c,
-            busy: state.sending,
-            onRetry: () => ref
-                .read(botChatControllerProvider.notifier)
-                .retryPriceUnavailable(),
-            onDismiss: () => ref
-                .read(botChatControllerProvider.notifier)
-                .dismissPriceRetry(),
-            ),
-          ),
+        ?retry,
       ],
     );
   }
@@ -352,7 +352,6 @@ class _BotChatScreenState extends ConsumerState<BotChatScreen> {
                 }
                 final runId = last.nymMessageId!.toLowerCase();
                 return Column(
-                  key: _runKeys.putIfAbsent(runId, GlobalKey.new),
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     ?separator,
@@ -551,13 +550,11 @@ class _BotControlBar extends StatelessWidget {
     this.balance,
     this.free,
     this.runsCount = 0,
-    this.onTapRuns,
     this.onStopAll,
   });
 
   final VoidCallback? onStopAll;
   final int runsCount;
-  final VoidCallback? onTapRuns;
   final bool isPro;
   final String modelLabel;
   final NymColors colors;
@@ -627,19 +624,6 @@ class _BotControlBar extends StatelessWidget {
                   onTap: onStopAll!,
                 ),
               ),
-            ),
-          ],
-          if (onTapRuns != null) ...[
-            SizedBox(width: gap),
-            _CtrlButton(
-              svg: kSvgBotRuns,
-              label: tr('Running now'),
-              active: false,
-              badge: runsCount > 0 ? runsCount : null,
-              labelMaxWidth: labelMax,
-              colors: c,
-              compact: compact,
-              onTap: onTapRuns!,
             ),
           ],
         ],
@@ -797,12 +781,10 @@ class _CtrlButton extends StatefulWidget {
     required this.compact,
     required this.onTap,
     this.buy = false,
-    this.badge,
     this.tooltip,
   });
 
   final String? tooltip;
-  final int? badge;
   final String svg;
   final String label;
   final bool active;
@@ -875,26 +857,6 @@ class _CtrlButtonState extends State<_CtrlButton> {
                   ),
                 ),
               ),
-              if (widget.badge != null) ...[
-                const SizedBox(width: 6),
-                Container(
-                  constraints: const BoxConstraints(minWidth: 16),
-                  padding: const EdgeInsets.symmetric(horizontal: 5),
-                  decoration: BoxDecoration(
-                    color: c.primary,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    '${widget.badge}',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: c.bg,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
         ),

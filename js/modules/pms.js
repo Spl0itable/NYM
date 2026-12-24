@@ -837,6 +837,40 @@ Object.assign(NYM.prototype, {
         return true;
     },
 
+    _pqOwnLater(peerPubkey, ids) {
+        if (!peerPubkey || typeof this.ensurePqAnnouncement !== 'function') return;
+        if (!(this._pqOwnOwed instanceof Map)) this._pqOwnOwed = new Map();
+        let owed = this._pqOwnOwed.get(peerPubkey);
+        if (!owed) {
+            owed = new Set();
+            this._pqOwnOwed.set(peerPubkey, owed);
+            Promise.resolve()
+                .then(() => this.ensurePqAnnouncement(peerPubkey))
+                .catch(() => { })
+                .then(() => this._pqOwnSettle(peerPubkey));
+        }
+        for (const id of ids) if (id) owed.add(id);
+    },
+
+    _pqOwnSettle(peerPubkey) {
+        const owed = this._pqOwnOwed && this._pqOwnOwed.get(peerPubkey);
+        if (!owed) return;
+        this._pqOwnOwed.delete(peerPubkey);
+        if (!this.pqLayeredKeyFor(peerPubkey)) return;
+        const convKey = this.getPMConversationKey(peerPubkey);
+        const list = this.pmMessages.get(convKey) || [];
+        const root = typeof this.pqSealRootVerdict === 'function' && this.pqSealRootVerdict(peerPubkey) === true;
+        let changed = false;
+        for (const m of list) {
+            if (!m.isOwn || m.pqEncrypted || !(owed.has(m.id) || (m.nymMessageId && owed.has(m.nymMessageId)))) continue;
+            m.pqEncrypted = true;
+            m.pqRoot = root && !m.anonSender && !m.anonWrap;
+            changed = true;
+            if (typeof this.refreshMessagePqBadge === 'function') this.refreshMessagePqBadge(m.nymMessageId || m.id);
+        }
+        if (changed) this.persistPMMessages(convKey);
+    },
+
     // Whether a wrap's payload is post-quantum, in either framing.
     _isPqPayload(content) {
         const NC = window.NymCrypto;
@@ -1659,6 +1693,7 @@ Object.assign(NYM.prototype, {
 
             // Our own archive copy is sealed to our key, so ask the recipient's plan instead of trusting isPqWrap.
             const pmIsPq = isOwn ? !!this.pqLayeredKeyFor(peerPubkey) : isPqWrap;
+            if (isOwn && !pmIsPq && this.isVerifiedBot(peerPubkey)) this._pqOwnLater(peerPubkey, [event.id, nymMsgId]);
 
             const gifterTag = !isOwn && this.isVerifiedBot(senderPubkey)
                 ? (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'gifter' && /^[0-9a-f]{64}$/i.test(String(t[1] || '')))
@@ -5377,6 +5412,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
     },
 
     applyGroupChatPMOnlyMode(enabled) {
+        if (typeof this._scheduleSidebarTypingSync === 'function') this._scheduleSidebarTypingSync();
         if (enabled) {
             if (typeof this.stopGeoRelayKeepAlive === 'function') this.stopGeoRelayKeepAlive();
             if (this.useRelayProxy) {

@@ -1506,7 +1506,8 @@ TRANSFER TO PUBKEY
                 itemId: ctx.itemId,
                 item: ctx.item,
                 isGift: !!extra.recipientPubkey,
-                receipt: null
+                receipt: null,
+                createdAt: Date.now()
             };
             this.currentZapInvoice = { pr: data.pr };
             this._addPendingPurchase({ kind: 'shop', invoiceId: data.invoiceId, itemId: ctx.itemId, isGift: !!extra.recipientPubkey });
@@ -1514,9 +1515,8 @@ TRANSFER TO PUBKEY
             // LUD-21 verify URL, else worker confirmation via the bot wallet (NWC), else the NIP-57 receipt.
             if (data.verify) {
                 this.checkShopPayment(data.verify);
-            } else if (data.serverVerify) {
-                this.checkShopPaymentViaServer();
             } else {
+                if (data.serverVerify) this.checkShopPaymentViaServer();
                 this._listenForShopReceipt();
             }
         } catch (error) {
@@ -1743,7 +1743,7 @@ TRANSFER TO PUBKEY
                 tags: [
                     ['p', this.verifiedBot.pubkey],
                     ['amount', String(parseInt(amountSats, 10) * 1000)],
-                    ['relays', ...this.defaultRelays.slice(0, 5)]
+                    ['relays', ...this._zapReceiptRelays()]
                 ],
                 content: this._shopPurchaseComment(this.currentPurchaseContext),
                 pubkey: this.pubkey
@@ -1765,18 +1765,18 @@ TRANSFER TO PUBKEY
         const subId = 'shopreceipt-' + Math.random().toString(36).slice(2, 9);
         const wait = { subId, pr: inv.pr, timer: null };
         this._shopReceiptWait = wait;
-        this.sendToRelay(['REQ', subId, {
+        this._keepPoolSub(subId, {
             kinds: [9735],
             '#p': [this.verifiedBot.pubkey],
-            since: Math.floor(Date.now() / 1000) - 60,
+            since: Math.floor((inv.createdAt || Date.now()) / 1000) - 60,
             limit: 25
-        }]);
+        });
         wait.timer = setTimeout(() => {
             if (this._shopReceiptWait === wait) {
                 this.sendToRelay(['CLOSE', subId]);
                 this._shopReceiptWait = null;
                 const el = document.getElementById('zapStatus');
-                if (el) {
+                if (el && !this.shopPaymentCheckInterval) {
                     el.style.display = 'block';
                     el.className = 'zap-status';
                     el.innerHTML = 'Payment not detected yet — if you paid, reopen the shop shortly.';

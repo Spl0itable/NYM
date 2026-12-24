@@ -186,6 +186,20 @@
             pv.className = 'row-preview';
             wrap.appendChild(pv);
         }
+        var ty = wrap.querySelector(':scope > .row-typing');
+        if (!ty) {
+            ty = document.createElement('span');
+            ty.className = 'row-typing';
+            var dots = document.createElement('span');
+            dots.className = 'typing-indicator-dots';
+            dots.setAttribute('aria-hidden', 'true');
+            for (var d = 0; d < 3; d++) dots.appendChild(document.createElement('span'));
+            ty.appendChild(dots);
+            var tyText = document.createElement('span');
+            tyText.className = 'row-typing-text';
+            ty.appendChild(tyText);
+            wrap.appendChild(ty);
+        }
         var badges = item.querySelector('.channel-badges');
         var tm = badges ? badges.querySelector(':scope > .row-time') : null;
         if (badges && !tm) {
@@ -193,7 +207,116 @@
             tm.className = 'row-time';
             badges.insertBefore(tm, badges.firstChild);
         }
-        return { pv: pv, tm: tm };
+        return { pv: pv, tm: tm, ty: ty };
+    }
+
+    function rowTypingKey(conv, item) {
+        if (conv.kind !== 'channel') return conv.key;
+        var k = item.dataset.geohash || item.dataset.channel || '';
+        return k ? 'channel-' + k : '';
+    }
+
+    function rowTypers(n, key) {
+        var map = key && n.typingUsers ? n.typingUsers.get(key) : null;
+        if (!map || !map.size) return null;
+        var now = Date.now();
+        var out = [];
+        map.forEach(function (e, pk) {
+            if (!e || pk === n.pubkey) return;
+            if (now - (e.timestamp || 0) > (e.ttlMs || n._typingExpireMs || 15000)) return;
+            if (typeof n.isPersonHidden === 'function' && n.isPersonHidden(pk, e.nym)) return;
+            out.push([pk, e]);
+        });
+        return out.length ? out : null;
+    }
+
+    function typerHtml(n, nym) {
+        var s = String(nym || '');
+        var m = s.match(/#([0-9a-f]{4})$/i);
+        if (!m || !window.NymSuffix) return n.escapeHtml(s);
+        return window.NymSuffix.sqHtml(s.slice(0, -5), m[1]);
+    }
+
+    function paintTyping(n, item, conv, ty, locked, ui, env) {
+        var key = rowTypingKey(conv, item);
+        if (key && typingRowByKey) typingRowByKey.set(key, item);
+        var typers = locked ? null : rowTypers(n, key);
+        var sig = typers ? env + '\u0002' + typers.map(function (t) {
+            return t[0] + '\u0000' + (t[1].nym || '') + '\u0000' + (t[1].activity || '');
+        }).join('\u0001') : '';
+        if (key) {
+            if (typers) shownTyping.add(key);
+            else shownTyping.delete(key);
+        }
+        if (ty._lySig === sig) return;
+        ty._lySig = sig;
+        var text = ty.querySelector('.row-typing-text');
+        item.classList.toggle('has-typing', !!typers);
+        if (!typers) {
+            if (text) text.textContent = '';
+            return;
+        }
+        var UA = window.NymUploadActivity;
+        var tpl = UA ? UA.label(typers.map(function (t) {
+            return { activity: t[1].activity || null, bot: typers.length === 1 && typeof n.isVerifiedBot === 'function' && n.isVerifiedBot(t[0]) };
+        })) : (typers.length === 1 ? '{nym} is typing' : typers.length === 2 ? '{nym} and {other} are typing' : '{n} people are typing');
+        var shown = ui(tpl);
+        if (text) {
+            text.innerHTML = String(shown).split(/(\{nym\}|\{other\}|\{n\})/).map(function (part) {
+                if (part === '{nym}') return typerHtml(n, typers[0][1].nym);
+                if (part === '{other}') return typers[1] ? typerHtml(n, typers[1][1].nym) : '';
+                if (part === '{n}') return String(typers.length);
+                return n.escapeHtml(part);
+            }).join('');
+        }
+    }
+
+    function paintTypingRow(n, item, ui, env) {
+        var conv = rowConversation(n, item);
+        if (!conv) return;
+        var els = ensurePreviewEls(item);
+        if (!els || !els.ty) return;
+        paintTyping(n, item, conv, els.ty, rowLocked(n, item), ui, env);
+    }
+
+    var typingTimer = null;
+    var typingRowByKey = typeof Map === 'function' ? new Map() : null;
+    var shownTyping = typeof Set === 'function' ? new Set() : null;
+
+    function sweepTyping() {
+        typingTimer = null;
+        var n = window.nym;
+        if (!n || !typingRowByKey || !shownTyping || typeof document === 'undefined') return;
+        var keys = new Set(shownTyping);
+        if (n.typingUsers) n.typingUsers.forEach(function (m, k) { if (m && m.size) keys.add(k); });
+        if (!keys.size) return;
+        var ui = function (s) { return typeof n.uiText === 'function' ? n.uiText(s) : s; };
+        var env = sweepEnv(n);
+        keys.forEach(function (k) {
+            var row = typingRowByKey.get(k);
+            if (!row || !row.isConnected) {
+                shownTyping.delete(k);
+                return;
+            }
+            try { paintTypingRow(n, row, ui, env); } catch (_) { }
+        });
+    }
+
+    function scheduleTyping() {
+        if (typingTimer) return;
+        typingTimer = setTimeout(sweepTyping, 60);
+    }
+
+    function wrapTyping() {
+        if (typeof NYM === 'undefined' || !NYM.prototype || typeof NYM.prototype.renderTypingIndicator !== 'function' || NYM.prototype.renderTypingIndicator._lyWrapped) return;
+        var orig = NYM.prototype.renderTypingIndicator;
+        var wrapped = function () {
+            var r = orig.apply(this, arguments);
+            scheduleTyping();
+            return r;
+        };
+        wrapped._lyWrapped = true;
+        NYM.prototype.renderTypingIndicator = wrapped;
     }
 
     function fillDimmed(el, text, dim, from, to) {
@@ -299,6 +422,7 @@
             item.classList.toggle('has-preview', !!text);
             els.pv._lyRowSig = sig;
         }
+        if (els.ty) paintTyping(n, item, conv, els.ty, locked, ui, env);
         var ts = m ? (m._ms || (m.created_at ? m.created_at * 1000 : (m.timestamp instanceof Date ? m.timestamp.getTime() : 0))) : 0;
         var when = ts ? LM().relativeTime(now, ts, ui) : '';
         if (els.tm) {
@@ -327,6 +451,7 @@
         if (all) {
             if (dirtyRows) dirtyRows.clear();
             if (rowByKey) rowByKey.clear();
+            if (typingRowByKey) typingRowByKey.clear();
             rows = document.querySelectorAll('#channelList .channel-item, #pmList .pm-item');
         } else {
             rows = [];
@@ -388,6 +513,7 @@
     function bootPreviews() {
         wrapPersist('persistChannelMessages');
         wrapPersist('persistPMMessages');
+        wrapTyping();
         var watch = function (id) {
             var el = document.getElementById(id);
             if (!el || el._lyObserved || typeof MutationObserver === 'undefined') return;
@@ -397,7 +523,7 @@
                 for (var i = 0; i < records.length; i++) {
                     var r = records[i];
                     var t = r.target;
-                    if (t && t.classList && (t.classList.contains('row-preview') || t.classList.contains('row-time'))) continue;
+                    if (t && t.classList && (t.classList.contains('row-preview') || t.classList.contains('row-time') || t.classList.contains('row-typing-text'))) continue;
                     if (t === el) {
                         for (var j = 0; j < r.addedNodes.length; j++) if (markRow(r.addedNodes[j])) any = true;
                         continue;

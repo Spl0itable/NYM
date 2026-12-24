@@ -8,7 +8,7 @@
         '#newPMModal', '#pollModal', '#p2pTransfersModal', '#relayStatsModal', '#nickEditModal',
         '#accountSwitcherModal', '#eventDetailsModal', '#settingsModal', '#zapModal', '#shareModal',
         '#aboutModal', '#notificationsModal', '#reportModal', '#devNsecModal', '#botModelModal',
-        '#botRunsModal', '#botAnonModal', '#shopModal', '#giftShopModal', '#transferModal',
+        '#botAnonModal', '#shopModal', '#giftShopModal', '#transferModal',
         '#geohashExplorerModal', '#clPromptModal', '.ct-modal', '[data-sheet]'
     ].join(',');
     var PANELS = '.modal-content, .shop-content, .geohash-explorer-content, .cv-tabs-sheet';

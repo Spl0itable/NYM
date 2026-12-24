@@ -2848,6 +2848,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
     _noteChannelsChanged() {
         this._channelsRev = (this._channelsRev || 0) + 1;
+        if (typeof this._scheduleSidebarTypingSync === 'function') this._scheduleSidebarTypingSync();
     },
 
     _channelJoinRanks() {

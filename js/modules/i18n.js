@@ -12,7 +12,7 @@ const NYM_I18N_SKIP_SELECTOR = [
     '[class*="member-name"]', '.group-ctx-member', '.group-info-member',
     '[class*="reader"]', '[class*="reactor"]',
     // Transient status strings that interpolate nicknames inline.
-    '#typingIndicator', '.typing-indicator', '.typing-indicator-text', '.cv-typing',
+    '#typingIndicator', '.typing-indicator', '.typing-indicator-text', '.cv-typing', '.row-typing-text',
     '.notification-item-author', '.file-offer-name', '.shop-item-name',
     '.messages-container', '.messages-list', '.message[data-message-id]',
     '.cv-col-title', '.cv-tab-title', '.cv-picker-row-label',

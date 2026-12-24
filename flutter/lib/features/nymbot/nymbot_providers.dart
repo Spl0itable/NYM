@@ -12,6 +12,7 @@ import '../../core/constants/event_kinds.dart';
 import '../shop/shop_purchase_policy.dart';
 import '../../core/crypto/key_format.dart' show normalizePubkeyInput;
 import '../../core/crypto/gift_wrap.dart' as giftwrap;
+import '../../core/crypto/pq.dart' as pq;
 import '../../core/crypto/schnorr.dart' as schnorr;
 import '../../core/utils/nym_utils.dart';
 import '../../models/message.dart';
@@ -479,14 +480,11 @@ class BotChatController extends StateNotifier<BotChatState> {
     await runsEngine.poll();
   }
 
-  bool runsSheetOpen = false;
-
   bool? _remoteLane;
 
   bool get runsPollWanted {
     final lane = anon.enabled;
-    return runsSheetOpen ||
-        runsEngine.runs.values.any((r) => r.anon == lane) ||
+    return runsEngine.runs.values.any((r) => r.anon == lane) ||
         (runsEngine.remote.isNotEmpty && _remoteLane == lane) ||
         runsEngine.watchingSteers;
   }
@@ -1204,6 +1202,7 @@ class BotChatController extends StateNotifier<BotChatState> {
     }
     final leadIds = <String>[];
     final leadWraps = <Map<String, dynamic>>[];
+    var leadPq = true;
     if (selfPubkey.isNotEmpty) {
       UnsignedEvent partRumor(String text, int index, int total) => PmLogic.buildPmRumor(
             selfPubkey: anonSender?.pk ?? selfPubkey,
@@ -1226,6 +1225,7 @@ class BotChatController extends StateNotifier<BotChatState> {
           }
           leadIds.add(w.id);
           leadWraps.add(w.toJson());
+          leadPq = leadPq && _wrapIsPq(w);
           final sw = anonSender != null
               ? await _wrapRumor(r, anonSender.pk, sender: anonSender, recipientKem: anon.kemFor(anonSender)?.publicKey)
               : await _wrapRumor(r, selfPubkey);
@@ -1289,6 +1289,7 @@ class BotChatController extends StateNotifier<BotChatState> {
       deliveryStatus:
           botWrap != null ? DeliveryStatus.sent : DeliveryStatus.failed,
     )..anonLane = anonSender != null;
+    _markPq(msg, botWrap != null && leadPq && _wrapIsPq(botWrap));
     _handledIds.add(msg.id);
     _app.ingestPMMessage(msg);
     if (pieces != null && botWrap != null) {
@@ -1472,16 +1473,34 @@ class BotChatController extends StateNotifier<BotChatState> {
     ];
   }
 
-  Future<({Map<String, dynamic> rumor, bool verified})?> Function(
+  Future<({Map<String, dynamic> rumor, bool verified, bool isPq})?> Function(
       NostrEvent wrap, List<giftwrap.UnwrapCandidate> candidates)? openReplyForTest;
 
-  static Future<({Map<String, dynamic> rumor, bool verified})?> _openBotReply(
+  static Future<({Map<String, dynamic> rumor, bool verified, bool isPq})?> _openBotReply(
       NostrEvent wrap, List<giftwrap.UnwrapCandidate> candidates) async {
     final unwrapped = await giftwrap.unwrapGiftWrap(wrap, candidates);
     if (unwrapped == null) return null;
     final rumor = unwrapped.rumor;
     if (!fromBot(unwrapped.seal, rumor)) return null;
-    return (rumor: rumor, verified: unwrapped.seal.pubkey == (rumor['pubkey'] ?? ''));
+    return (
+      rumor: rumor,
+      verified: unwrapped.seal.pubkey == (rumor['pubkey'] ?? ''),
+      isPq: unwrapped.isPq,
+    );
+  }
+
+  static bool _wrapIsPq(NostrEvent wrap) =>
+      pq.isPq2Payload(wrap.content) || pq.isPqPayload(wrap.content);
+
+  void _markPq(Message m, bool isPq) {
+    m.pqEncrypted = isPq;
+    m.pqRoot = false;
+    if (!isPq || m.anonLane) return;
+    try {
+      final ctl = _ref.read(nostrControllerProvider);
+      m.pqRoot = ctl.pqSealRootVerdict(kNymbotPubkey) == true;
+      if (!m.pqRoot) ctl.resolvePqRootVerdictLater(kNymbotPubkey, m.nymMessageId);
+    } catch (_) {}
   }
 
   /// Unwraps the worker's reply into the thread, splitting any leading `<think>`; undecryptable wraps arrive via relay echo.
@@ -1527,6 +1546,7 @@ class BotChatController extends StateNotifier<BotChatState> {
       msg.isBot = true;
       msg.anonLane = laneCandidates.isNotEmpty;
       msg.replyTo ??= replyTo;
+      _markPq(msg, opened.isPq);
       _handledIds.add(msg.id);
       _app.ingestPMMessage(msg);
     } catch (_) {

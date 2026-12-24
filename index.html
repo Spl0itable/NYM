@@ -904,11 +904,6 @@
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
                     <span class="bot-ctrl-label">Stop</span>
                 </button>
-                <button class="bot-ctrl-btn bot-runs-btn" type="button" id="botRunsBtn" data-action="openBotRunsSheet">
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                    <span class="bot-ctrl-label">Running now</span>
-                    <span class="bot-runs-count nm-hidden" id="botRunsCount" data-no-i18n>0</span>
-                </button>
                 <button class="bot-ctrl-btn bot-ctrl-buy" type="button" id="botBuyBtn" data-action="openBotCreditsModal" data-tip="Buy Nymbot credits">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
                     <span class="bot-ctrl-label">Buy</span>
@@ -2870,30 +2865,6 @@
             <p class="bot-model-sub">Pick a frontier model to power every reply in this chat. Pro replies use separate Pro credits (100 sats each); standard routing picks the best model per task and uses standard credits.</p>
             <input type="search" class="bot-model-search" id="botModelSearch" placeholder="Search models…" autocomplete="off" spellcheck="false" aria-label="Search models">
             <div class="bot-model-list" id="botModelList"></div>
-        </div>
-    </div>
-
-    <div class="modal" id="botRunsModal">
-        <div class="modal-content bot-runs-modal-content">
-            <button class="modal-close" data-action="closeModal" data-modal-id="botRunsModal" aria-label="Close">✕</button>
-            <div class="modal-header">Running now</div>
-            <div class="form-group">
-                <label class="form-label" for="botMaxRunsSelect">Requests at once</label>
-                <select class="form-select" id="botMaxRunsSelect" data-on-change="botMaxRunsChange">
-                    <option value="1">1</option>
-                    <option value="2">2</option>
-                    <option value="3">3</option>
-                    <option value="4">4</option>
-                    <option value="5">5</option>
-                    <option value="6">6</option>
-                    <option value="7">7</option>
-                    <option value="8">8</option>
-                    <option value="9">9</option>
-                    <option value="10">10</option>
-                </select>
-                <div class="form-hint">How many requests can run at the same time across your chats. Each running request holds its credits until it finishes.</div>
-            </div>
-            <div class="bot-runs-list" id="botRunsList"></div>
         </div>
     </div>
 

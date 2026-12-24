@@ -1790,6 +1790,26 @@ class NostrService {
     return sub;
   }
 
+  Subscription? _sidebarTypingSub;
+
+  void subscribeSidebarTyping(bool on) {
+    final cached = _sidebarTypingSub;
+    if (on && cached != null && !cached.isClosed) return;
+    _sidebarTypingSub?.close();
+    _sidebarTypingSub = null;
+    if (!on) return;
+    final sub = pool.subscribe([
+      NostrFilter(
+        kinds: [EventKind.channelTyping],
+        since: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      ),
+    ]);
+    final s = sub.events.listen((e) => _handlers?.onEvent?.call(e));
+    markLiveSubscription(sub);
+    _sidebarTypingSub = sub;
+    s.onError((_) {});
+  }
+
   Future<NostrEvent?> publishChannelPresence(String type, String id,
       {Future<bool> Function()? beforeSend}) async {
     final sig = signer;
@@ -3841,6 +3861,8 @@ class NostrService {
     _geoChannelListen = null;
     await geoSub?.close();
     await _channelTypingSub?.close();
+    await _sidebarTypingSub?.close();
+    _sidebarTypingSub = null;
     for (final sub in _wrapCatchUpSubs.toList()) {
       await sub.close();
     }

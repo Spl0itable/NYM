@@ -16,6 +16,7 @@ import '../../features/i18n/i18n.dart';
 import '../../features/mesh/mesh_channel.dart';
 import '../nym_icons.dart';
 import 'row_preview.dart';
+import 'row_typing.dart';
 import 'sidebar_chrome.dart';
 import 'sidebar_row_gestures.dart';
 import 'sidebar_row_menu_button.dart';
@@ -112,27 +113,33 @@ class ChannelListItem extends ConsumerWidget {
           )
         else
           nameText,
-        if (preview.text.isNotEmpty)
-          rowPreviewLine(context, preview.text, 'channel', preview.dim,
-              preview.sender, preview.bodyAt, null, textSize)
-        else if (bluetooth)
-          Text(
-            tr('Bluetooth mesh'),
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: c.textDim,
-              fontSize: textSize - 3,
-              height: math.max(kSidebarSubLine, (textSize - 3) * 1.3) /
-                  (textSize - 3),
-            ),
-          )
-        else if (!entry.isGeohash)
-          _ChannelLocationLine(
-            geohash: entry.geohashKey,
-            textSize: textSize,
-          ),
+        SidebarRowSubLine(
+          storageKey: '#${entry.key}',
+          textSize: textSize,
+          child: preview.text.isNotEmpty
+              ? rowPreviewLine(context, preview.text, 'channel', preview.dim,
+                  preview.sender, preview.bodyAt, null, textSize)
+              : bluetooth
+                  ? Text(
+                      tr('Bluetooth mesh'),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.textDim,
+                        fontSize: textSize - 3,
+                        height:
+                            math.max(kSidebarSubLine, (textSize - 3) * 1.3) /
+                                (textSize - 3),
+                      ),
+                    )
+                  : !entry.isGeohash
+                      ? _ChannelLocationLine(
+                          geohash: entry.geohashKey,
+                          textSize: textSize,
+                        )
+                      : null,
+        ),
       ],
     );
 

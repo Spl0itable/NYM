@@ -23,7 +23,7 @@
         ? window.NymMenuDotsIcon.svg({ size: 16 })
         : svg('<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>'));
     const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const KEEP_CLASSES = ['active', 'has-unread', 'has-preview', 'pinned', 'chat-pinned'];
+    const KEEP_CLASSES = ['active', 'has-unread', 'has-preview', 'has-typing', 'pinned', 'chat-pinned'];
 
     Object.assign(NYM.prototype, {
 

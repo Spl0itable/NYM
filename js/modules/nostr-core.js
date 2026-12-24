@@ -2043,6 +2043,11 @@ Object.assign(NYM.prototype, {
         this._sendChannelTypingEvent('stop', targetGeohash, undefined, claim);
     },
 
+    _typingChannelShown(key) {
+        if (key === this.currentGeohash || key === this.currentChannel) return true;
+        return !!(this.channels && this.channels.has(key));
+    },
+
     handleChannelTypingEvent(event) {
         if (!event || event.pubkey === this.pubkey) return;
         if (!this.isTypingIndicatorAllowedFor('channel')) return;
@@ -2058,6 +2063,7 @@ Object.assign(NYM.prototype, {
             else if (tag[0] === 'n') rawNym = tag[1];
         }
         if (!status || !geohash) return;
+        if (!this._typingChannelShown(geohash)) return;
         const UA = window.NymUploadActivity;
         const decoded = UA ? UA.decode(event.tags) : null;
         const activity = decoded ? decoded.activity : null;

@@ -1590,6 +1590,7 @@ Object.assign(NYM.prototype, {
         relay.historySubId = null;
         for (const [id, part] of this._mainReqParts(subId, filters)) this._sendRelayReq(relay, relayUrl, id, part);
         this._sendPresenceSubToRelay(relay);
+        this._sbTypingToRelay(relay);
     },
 
     _sendRelayReq(relay, relayUrl, subId, filters) {
@@ -1792,7 +1793,9 @@ Object.assign(NYM.prototype, {
     },
 
     _poolTypingOnEntry(p) {
-        if (!p || !p.ws || p.ws.readyState !== WebSocket.OPEN || p._closing || !this._channelTypingSubs) return;
+        if (!p || !p.ws || p.ws.readyState !== WebSocket.OPEN || p._closing) return;
+        this._sbTypingToEntry(p);
+        if (!this._channelTypingSubs) return;
         if (!p._typingIds) p._typingIds = new Set();
         const sinceNow = Math.floor(Date.now() / 1000);
         for (const [key, subId] of this._channelTypingSubs) {
@@ -1808,6 +1811,95 @@ Object.assign(NYM.prototype, {
             this._poolTypingOnEntry(p);
             if (p && p._next) this._poolTypingOnEntry(p._next);
         }
+    },
+
+    _sbTypingWanted() {
+        if (this.settings && this.settings.groupChatPMOnlyMode) return false;
+        return typeof this.isTypingIndicatorAllowedFor !== 'function' || this.isTypingIndicatorAllowedFor('channel');
+    },
+
+    _sbTypingPayload() {
+        const id = this._sbTypingSubId;
+        if (!id) return null;
+        return ['REQ', id, { kinds: [24420], since: Math.floor(Date.now() / 1000) }];
+    },
+
+    _scheduleSidebarTypingSync() {
+        if (this._sbTypingTimer) return;
+        this._sbTypingTimer = setTimeout(() => {
+            this._sbTypingTimer = null;
+            this._syncSidebarTypingSub();
+        }, 250);
+    },
+
+    _syncSidebarTypingSub() {
+        if (!this._sbTypingWanted()) {
+            this._closeSidebarTypingSub();
+            return;
+        }
+        if (!this._sbTypingSubId) this._sbTypingSubId = 'sbt' + Math.random().toString(36).substring(2);
+        this._sbTypingResend();
+    },
+
+    _sbTypingResend() {
+        if (!this._sbTypingSubId) return;
+        if (this.useRelayProxy && this._isAnyPoolOpen()) {
+            for (const p of this.poolSockets || []) {
+                if (!p) continue;
+                this._sbTypingToEntry(p);
+                if (p._next) this._sbTypingToEntry(p._next);
+            }
+            return;
+        }
+        if (!this.relayPool) return;
+        this.relayPool.forEach((relay, url) => {
+            if (this.writeOnlyRelays && this.writeOnlyRelays.has(url)) return;
+            this._sbTypingToRelay(relay);
+        });
+    },
+
+    _sbTypingToRelay(relay) {
+        if (!relay || !relay.ws || relay.ws.readyState !== WebSocket.OPEN) return;
+        const id = this._sbTypingSubId;
+        if (!id) return;
+        if (!relay.subscriptions) relay.subscriptions = new Set();
+        if (relay.subscriptions.has(id)) return;
+        const req = this._sbTypingPayload();
+        if (!req) return;
+        relay.subscriptions.add(id);
+        this._safeWsSend(relay.ws, JSON.stringify(this._normalizeReqPayload(req)), { critical: true });
+    },
+
+    _sbTypingToEntry(p) {
+        if (!p || !p.ws || p.ws.readyState !== WebSocket.OPEN || p._closing) return;
+        const id = this._sbTypingSubId;
+        if (!id) return;
+        if (!p._typingIds) p._typingIds = new Set();
+        if (p._typingIds.has(id)) return;
+        const req = this._sbTypingPayload();
+        if (!req) return;
+        p._typingIds.add(id);
+        this._safeWsSend(p.ws, JSON.stringify(this._normalizeReqPayload(req)), { critical: true });
+    },
+
+    _closeSidebarTypingSub() {
+        const id = this._sbTypingSubId;
+        this._sbTypingSubId = null;
+        if (!id) return;
+        const closeMsg = JSON.stringify(['CLOSE', id]);
+        for (const p of this.poolSockets || []) {
+            for (const k of [p, p && p._next]) {
+                if (!k || !k._typingIds || !k._typingIds.has(id)) continue;
+                k._typingIds.delete(id);
+                if (k.ws && k.ws.readyState === WebSocket.OPEN) this._safeWsSend(k.ws, closeMsg, { critical: true });
+            }
+        }
+        if (!this.relayPool) return;
+        this.relayPool.forEach((relay) => {
+            if (!relay || !relay.subscriptions || !relay.subscriptions.has(id)) return;
+            relay.subscriptions.delete(id);
+            if (relay.ws && relay.ws.readyState === WebSocket.OPEN) this._safeWsSend(relay.ws, closeMsg, { critical: true });
+        });
     },
 
     // Kind 20000 is ephemeral and not stored, so only open a typing sub for the viewed channel.
@@ -3154,7 +3246,7 @@ Object.assign(NYM.prototype, {
     _liveSubClosed(subId, reason, relayUrl) {
         if (typeof subId !== 'string' || !subId || !this._liveSubRetryable(reason)) return;
         const parent = subId.split('~')[0];
-        const typing = !!(parent && this._channelTypingSubs && [...this._channelTypingSubs.values()].includes(parent));
+        const typing = !!(parent && ((this._channelTypingSubs && [...this._channelTypingSubs.values()].includes(parent)) || parent === this._sbTypingSubId));
         let target;
         if (this.useRelayProxy) {
             if (typing) target = 'pool-typing';
@@ -3969,6 +4061,7 @@ Object.assign(NYM.prototype, {
 
     _poolSubscribeOnEntry(p) {
         if (!p || !p.ws || p.ws.readyState !== WebSocket.OPEN) return;
+        this._keptPoolSubsOnEntry(p);
         // Re-subscribe only this socket with the live sub ids, so one shard recycle doesn't re-REQ the pool.
         if (!this._lastPoolSubId || !this._lastPoolFilters) {
             this._poolSubscribe();
@@ -4202,6 +4295,7 @@ Object.assign(NYM.prototype, {
 
     _poolSubscribe(opts) {
         if (!this._isAnyPoolOpen()) return;
+        for (const p of this.poolSockets) this._keptPoolSubsOnEntry(p);
         if (opts && opts.onReturn && this._poolReturnCovered()) {
             this._lastPoolFilters = this._poolBuildFilters();
             this._sendPresenceSubToPool();
@@ -6175,6 +6269,7 @@ Object.assign(NYM.prototype, {
     },
 
     sendToRelay(message) {
+        if (this._keptPoolSubs && Array.isArray(message) && message[0] === 'CLOSE') this._keptPoolSubs.delete(message[1]);
         if (this.useRelayProxy && this._isAnyPoolOpen()) {
             // Route EVENTs through broadcastEvent so geohash-tagged events use GEO_EVENT.
             if (Array.isArray(message) && message[0] === 'EVENT') {
@@ -6198,6 +6293,20 @@ Object.assign(NYM.prototype, {
             });
             const critical = Array.isArray(message) && message[0] === 'CLOSE';
             this._broadcastAsync(targets, msg, { critical });
+        }
+    },
+
+    _keepPoolSub(subId, filter) {
+        if (!this._keptPoolSubs) this._keptPoolSubs = new Map();
+        this._keptPoolSubs.set(subId, filter);
+        this.sendToRelay(["REQ", subId, filter]);
+    },
+
+    _keptPoolSubsOnEntry(p) {
+        if (!this._keptPoolSubs || !this._keptPoolSubs.size) return;
+        if (!p || !p.ws || p.ws.readyState !== WebSocket.OPEN || p._closing) return;
+        for (const [id, filter] of this._keptPoolSubs) {
+            this._safeWsSend(p.ws, JSON.stringify(this._normalizeReqPayload(["REQ", id, filter])), { critical: true });
         }
     },
 

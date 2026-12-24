@@ -181,12 +181,15 @@ async function botGenerateInvoice(env, sats, zapRequest, comment) {
   var addresses = botLightningAddresses(env);
   if (!addresses.length) return { error: "Bot Lightning address misconfigured.", status: 500 };
   var lastError = null;
+  var best = null;
+  var rank = { lud21: 0, nip57: 1, nwc: 2 };
   for (var ai = 0; ai < addresses.length; ai++) {
     var attempt = await botInvoiceFromAddress(env, addresses[ai], sats, zapRequest, comment);
-    if (!attempt.error) return attempt;
-    lastError = attempt;
+    if (attempt.error) { lastError = attempt; continue; }
+    if (attempt.verifyMethod === "lud21") return attempt;
+    if (!best || rank[attempt.verifyMethod] < rank[best.verifyMethod]) best = attempt;
   }
-  return lastError;
+  return best || lastError;
 }
 
 async function botInvoiceFromAddress(env, address, sats, zapRequest, comment) {

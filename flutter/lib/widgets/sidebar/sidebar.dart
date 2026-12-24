@@ -66,6 +66,7 @@ import 'conversation_avatar.dart';
 import 'pm_context_menu.dart';
 import 'pm_list_item.dart';
 import 'row_preview.dart';
+import 'row_typing.dart';
 import 'sidebar_row_gestures.dart';
 import 'sidebar_row_menu_button.dart';
 import 'sidebar_rows.dart';
@@ -2812,10 +2813,15 @@ class _GroupListItem extends ConsumerWidget {
                         ],
                       ),
                     ),
-                    if (preview.text.isNotEmpty)
-                      rowPreviewLine(context, preview.text, 'group',
-                          preview.dim, preview.sender, preview.bodyAt,
-                          senderColor, textSize),
+                    SidebarRowSubLine(
+                      storageKey: 'group-${group.id}',
+                      textSize: textSize,
+                      child: preview.text.isNotEmpty
+                          ? rowPreviewLine(context, preview.text, 'group',
+                              preview.dim, preview.sender, preview.bodyAt,
+                              senderColor, textSize)
+                          : null,
+                    ),
                     ],
                     ),
                   ),

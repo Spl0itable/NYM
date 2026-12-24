@@ -1996,62 +1996,6 @@ body.chat-bubbles .read-more-btn {
     background: transparent;
 }
 
-.bot-runs-count {
-    min-width: 16px;
-    padding: 0 5px;
-    border-radius: 8px;
-    background: var(--primary);
-    color: var(--bg, #000);
-    font-size: 11px;
-    font-weight: 600;
-    text-align: center;
-}
-
-.bot-runs-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    max-height: 60vh;
-    overflow-y: auto;
-}
-
-.bot-runs-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px solid var(--glass-border);
-    border-radius: 8px;
-}
-
-.bot-runs-row-main {
-    min-width: 0;
-    flex: 1 1 200px;
-}
-
-.bot-runs-row-label {
-    color: var(--text);
-    font-size: 13px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.bot-runs-row-progress,
-.bot-runs-row-meta {
-    color: var(--text-dim);
-    font-size: 12px;
-}
-
-.bot-runs-empty {
-    color: var(--text-dim);
-    font-size: 13px;
-    padding: 12px 0;
-    text-align: center;
-}
-
 .bot-modal-intro {
     color: var(--text-dim);
     font-size: 12.5px;

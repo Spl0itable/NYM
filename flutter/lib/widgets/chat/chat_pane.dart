@@ -153,7 +153,7 @@ class ChatPane extends ConsumerWidget {
           Expanded(
             // Tap-outside dismisses the soft keyboard; interactive children still win the gesture arena.
             child: _ToastRegion(
-              child: ComposerOverhangInset(child: bot
+              child: ComposerOverhangInset(child: bot && !useColumns
                   ? BotChatScreen(onOpenSidebar: onOpenSidebar)
                   : GestureDetector(
               behavior: HitTestBehavior.translucent,
@@ -170,9 +170,19 @@ class ChatPane extends ConsumerWidget {
                   if (threadOpen && !useColumns) {
                     return ThreadView(key: ValueKey(at), thread: at);
                   }
-                  return useColumns
-                      ? const ColumnsDeck()
-                      : const MessagesList();
+                  if (!useColumns) return const MessagesList();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (bot)
+                        BotChatScreen(
+                            onOpenSidebar: onOpenSidebar, barOnly: true),
+                      const Expanded(
+                        key: ValueKey('columnsDeckSlot'),
+                        child: ColumnsDeck(),
+                      ),
+                    ],
+                  );
                 }),
               ),
             )),

@@ -5208,6 +5208,8 @@ class NostrController {
               PqPolicy.enabled(privkey: _identity?.privkey, mode: _pqMode));
       m.pqEncrypted = layered;
       m.pqRoot = layered && pqSealRootVerdict(peer) == true;
+      final ownId = m.nymMessageId;
+      if (!layered && ownId != null && isVerifiedBot(peer)) _pqOwnLater(peer, ownId);
     }
     // The announcement may still be in flight; fill the verdict in later.
     if (m.pqEncrypted && !blockedSender && !m.anonLane) {
@@ -8026,6 +8028,36 @@ class NostrController {
       if (verdict == null) _pqWhenRootSettles(peerPubkey, nymMessageId);
     }));
   }
+
+  final Map<String, Set<String>> _pqOwnOwed = {};
+
+  void _pqOwnLater(String peerPubkey, String nymMessageId) {
+    final owed = _pqOwnOwed[peerPubkey];
+    if (owed != null) {
+      owed.add(nymMessageId);
+      return;
+    }
+    _pqOwnOwed[peerPubkey] = {nymMessageId};
+    unawaited(Future<void>(() async {
+      try {
+        await ensurePqAnnouncement(peerPubkey);
+      } catch (_) {}
+      final ids = _pqOwnOwed.remove(peerPubkey);
+      if (ids == null || ids.isEmpty) return;
+      final pqOn = PqPolicy.enabled(privkey: _identity?.privkey, mode: _pqMode);
+      if (!_pqRegistry.acceptsLayered(peerPubkey,
+          nowSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          enabled: pqOn)) {
+        return;
+      }
+      _ref.read(appStateProvider.notifier).upgradeOwnPq(
+          PmLogic.pmStorageKey(peerPubkey), ids,
+          root: pqSealRootVerdict(peerPubkey) == true);
+    }));
+  }
+
+  void resolvePqRootVerdictLater(String peerPubkey, String? nymMessageId) =>
+      _resolvePqRootVerdict(peerPubkey, nymMessageId);
 
   void _restorePqVerdicts(String pubkey) {
     final notifier = _ref.read(appStateProvider.notifier);
@@ -12630,7 +12662,9 @@ class NostrController {
     if (status == null || geohash == null || !isValidChannelTag(geohash)) {
       return;
     }
-    final storageKey = '#${geohash.toLowerCase()}';
+    final channelKey = geohash.toLowerCase();
+    if (!_typingChannelShown(channelKey)) return;
+    final storageKey = '#$channelKey';
     final signal = UploadActivity.decode(event.tags);
     if (isVerifiedBot(event.pubkey)) {
       final askers = botAskerOf(event);
@@ -12654,6 +12688,15 @@ class NostrController {
       activity: signal?.activity,
       threadRoot: TypingThread.rootOf(event.tags, channel: true),
     );
+  }
+
+  bool _typingChannelShown(String key) {
+    final view = _ref.read(appStateProvider).view;
+    if (view.kind == ViewKind.channel && view.id.toLowerCase() == key) {
+      return true;
+    }
+    final appState = _ref.read(appStateProvider.notifier);
+    return appState.hasChannel(key) && !appState.isDiscoveredChannel(key);
   }
 
   /// Routes an inbound channel read receipt, skipping own and stale (>5 min) ones.
@@ -13601,6 +13644,22 @@ class NostrController {
             !appState.isDiscoveredChannel(c.key))
           c.key,
     });
+    _syncSidebarTyping();
+  }
+
+  ProviderSubscription<bool>? _sidebarTypingScopeSub;
+
+  void _syncSidebarTyping() {
+    _sidebarTypingScopeSub ??= _ref.listen<bool>(
+      settingsProvider.select((s) =>
+          _indicatorScopeAllows(s.typingIndicatorsScope, 'channel') &&
+          !s.groupChatPMOnlyMode),
+      (_, _) => _syncSidebarTyping(),
+    );
+    final settings = _ref.read(settingsProvider);
+    _service?.subscribeSidebarTyping(
+        _indicatorScopeAllows(settings.typingIndicatorsScope, 'channel') &&
+            !settings.groupChatPMOnlyMode);
   }
 
   bool _pruneGeoRelays() {
@@ -21152,6 +21211,8 @@ class NostrController {
     _geoPresenceViewSub = null;
     _presenceSettingsSub?.close();
     _presenceSettingsSub = null;
+    _sidebarTypingScopeSub?.close();
+    _sidebarTypingScopeSub = null;
     _flushTimer?.cancel();
     _chatNavTimer?.cancel();
     _chatNavTimer = null;

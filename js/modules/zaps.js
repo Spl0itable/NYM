@@ -170,7 +170,12 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    PROJECT_LIGHTNING_ADDRESSES: ['69420@wallet.yakihonne.com', '69420@cake.cash'],
+    _zapReceiptRelays() {
+        const writeOnly = this.writeOnlyRelays || new Set();
+        return this.defaultRelays.filter(r => !writeOnly.has(r)).slice(0, 5);
+    },
+
+    PROJECT_LIGHTNING_ADDRESSES: ['69420@cake.cash', '69420@wallet.yakihonne.com'],
 
     lightningAddressesForPubkey(pubkey) {
         if (!pubkey) return [];
@@ -747,18 +752,16 @@ Object.assign(NYM.prototype, {
             if (!data || data.error || !data.pr) {
                 throw new Error((data && data.error) || 'Failed to generate invoice');
             }
-            const invoice = { pr: data.pr, verify: data.verify, serverVerify: !!data.serverVerify, amount, invoiceId: data.invoiceId, anon: anonBuy };
+            const invoice = { pr: data.pr, verify: data.verify, serverVerify: !!data.serverVerify, amount, invoiceId: data.invoiceId, anon: anonBuy, createdAt: Date.now() };
             this.currentZapInvoice = invoice;
             this._addPendingPurchase({ kind: 'credit', invoiceId: invoice.invoiceId, amount, recipientNym: giftNym || null, anon: anonBuy });
             this.displayZapInvoice(invoice);
             if (invoice.verify) {
                 // LUD-21: poll the verify URL.
                 this.checkZapPayment(invoice);
-            } else if (invoice.serverVerify) {
-                // No LUD-21 verify URL: the worker confirms payment via the bot wallet (NWC).
-                this.checkBotCreditPaymentViaServer(invoice);
             } else {
-                // Last resort: wait for the NIP-57 zap receipt.
+                // No LUD-21 verify URL: the worker confirms payment via the bot wallet (NWC).
+                if (invoice.serverVerify) this.checkBotCreditPaymentViaServer(invoice);
                 this._listenForBotCreditReceipt(invoice);
             }
         } catch (error) {
@@ -769,31 +772,36 @@ Object.assign(NYM.prototype, {
 
     // No LUD-21 verify URL: match the kind 9735 receipt by bolt11 (handleZapReceipt).
     _listenForBotCreditReceipt(invoice) {
-        if (this._botCreditReceiptWait && this._botCreditReceiptWait.subId) {
-            this.sendToRelay(["CLOSE", this._botCreditReceiptWait.subId]);
-            if (this._botCreditReceiptWait.timer) clearTimeout(this._botCreditReceiptWait.timer);
-        }
+        this._clearBotCreditReceiptWait();
         const subId = 'botcredit-' + Math.random().toString(36).slice(2, 9);
         const wait = { subId, pr: invoice.pr, amount: invoice.amount, timer: null };
         this._botCreditReceiptWait = wait;
-        this.sendToRelay(["REQ", subId, {
+        this._keepPoolSub(subId, {
             kinds: [9735],
             "#p": [this.verifiedBot.pubkey],
-            since: Math.floor(Date.now() / 1000) - 60,
+            since: Math.floor((invoice.createdAt || Date.now()) / 1000) - 60,
             limit: 25
-        }]);
+        });
         wait.timer = setTimeout(() => {
             if (this._botCreditReceiptWait === wait) {
                 this.sendToRelay(["CLOSE", subId]);
                 this._botCreditReceiptWait = null;
                 const el = document.getElementById('zapStatus');
-                if (el) {
+                if (el && !this._botCreditServerPoll) {
                     el.style.display = 'block';
                     el.className = 'zap-status';
                     el.innerHTML = 'Payment not detected yet — if you paid, run ?balance shortly.';
                 }
             }
         }, 180000);
+    },
+
+    _clearBotCreditReceiptWait() {
+        const wait = this._botCreditReceiptWait;
+        if (!wait) return;
+        this._botCreditReceiptWait = null;
+        if (wait.timer) clearTimeout(wait.timer);
+        if (wait.subId) this.sendToRelay(["CLOSE", wait.subId]);
     },
 
     // Confirms via the bot wallet (NWC) even without a LUD-21 verify URL or NIP-57 receipt.
@@ -847,11 +855,13 @@ Object.assign(NYM.prototype, {
         }
         try {
             if (this.currentShopInvoice && this.currentShopInvoice.invoiceId) {
+                if (!this.currentShopInvoice.verify) this._listenForShopReceipt();
                 const paid = await this._checkShopInvoicePaid(this.currentShopInvoice.invoiceId);
                 if (settled()) return;
                 if (paid) { await this.handleShopPaymentSuccess(); return; }
             } else if (this.currentZapInvoice && this.currentZapInvoice.invoiceId &&
                 this.currentZapTarget && this.currentZapTarget.isBotCreditPurchase) {
+                if (!this.currentZapInvoice.verify) this._listenForBotCreditReceipt(this.currentZapInvoice);
                 const paid = await this._checkBotInvoicePaid(this.currentZapInvoice.invoiceId, this.currentZapInvoice.anon);
                 if (settled()) return;
                 if (paid) { this.handleZapPaymentSuccess(this.currentZapInvoice.amount); return; }
@@ -944,7 +954,7 @@ Object.assign(NYM.prototype, {
                 tags: [
                     ['p', this.currentZapTarget.recipientPubkey],
                     ['amount', (parseInt(amountSats) * 1000).toString()], // Amount in millisats
-                    ['relays', ...this.defaultRelays.slice(0, 5)] // Limit to 5 relays
+                    ['relays', ...this._zapReceiptRelays()] // Limit to 5 relays
                 ],
                 content: comment || '',
                 pubkey: zapClaim ? zapClaim.pubkey : this.pubkey
@@ -1175,12 +1185,12 @@ Object.assign(NYM.prototype, {
         };
 
         // Filter by recipient (always p-tagged) so profile zaps resolve too; bolt11 disambiguates.
-        this.sendToRelay(["REQ", subId, {
+        this._keepPoolSub(subId, {
             kinds: [9735],
             "#p": [target.recipientPubkey],
             since: Math.floor(Date.now() / 1000) - 60,
             limit: 25
-        }]);
+        });
 
         this._zapReceiptWait.timer = setTimeout(() => {
             if (this.zapReceiptSubId === subId) {
@@ -1235,6 +1245,7 @@ Object.assign(NYM.prototype, {
             clearInterval(this._botCreditServerPoll);
             this._botCreditServerPoll = null;
         }
+        this._clearBotCreditReceiptWait();
 
         document.getElementById('zapInvoiceDisplay').style.display = 'none';
         const paidBtn = document.getElementById('zapPaidBtn');
@@ -1971,6 +1982,7 @@ Object.assign(NYM.prototype, {
             clearInterval(this._botCreditServerPoll);
             this._botCreditServerPoll = null;
         }
+        this._clearBotCreditReceiptWait();
 
         if (this.zapReceiptSubId) {
             this.sendToRelay(["CLOSE", this.zapReceiptSubId]);

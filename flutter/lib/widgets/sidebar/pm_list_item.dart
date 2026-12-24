@@ -20,6 +20,7 @@ import '../../features/chat_nav/chat_nav_ui.dart';
 import '../nym_icons.dart';
 import 'pm_context_menu.dart';
 import 'row_preview.dart';
+import 'row_typing.dart';
 import 'sidebar_chrome.dart';
 import 'sidebar_row_gestures.dart';
 import 'sidebar_row_menu_button.dart';
@@ -187,10 +188,16 @@ class PMListItem extends ConsumerWidget {
                           ),
                       ],
                     ),
-                    if (preview.text.isNotEmpty)
-                      rowPreviewLine(context, preview.text, 'pm',
-                          preview.dim, preview.sender, preview.bodyAt, null,
-                          textSize),
+                    if (pubkey.isNotEmpty)
+                      SidebarRowSubLine(
+                        storageKey: 'pm-${pubkey.toLowerCase()}',
+                        textSize: textSize,
+                        child: preview.text.isNotEmpty
+                            ? rowPreviewLine(context, preview.text, 'pm',
+                                preview.dim, preview.sender, preview.bodyAt,
+                                null, textSize)
+                            : null,
+                      ),
                     ],
                     ),
                   ),

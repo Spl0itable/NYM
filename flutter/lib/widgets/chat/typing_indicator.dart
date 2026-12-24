@@ -292,6 +292,14 @@ List<String> _splitTemplate(String tpl) {
   return out;
 }
 
+class TypingDots extends StatelessWidget {
+  const TypingDots({super.key, required this.color});
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => _TypingDots(color: color);
+}
+
 class _TypingDots extends StatefulWidget {
   const _TypingDots({required this.color});
   final Color color;

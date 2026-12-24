@@ -2583,6 +2583,7 @@ function settingIndicatorScope(kind, raw) {
     nym.settings[kind + 'Enabled'] = scope !== 'disabled';
     localStorage.setItem(kind === 'readReceipts' ? 'nym_read_receipts_scope' : 'nym_typing_indicators_scope', scope);
     localStorage.setItem(kind === 'readReceipts' ? 'nym_read_receipts_enabled' : 'nym_typing_indicators_enabled', String(scope !== 'disabled'));
+    if (kind === 'typingIndicators' && typeof nym._scheduleSidebarTypingSync === 'function') nym._scheduleSidebarTypingSync();
 }
 
 const SETTING_FIELDS = {
@@ -4971,7 +4972,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1179;
+const NYMCHAT_BUILD = 1180;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -7228,6 +7229,7 @@ async function applyNostrSettings(s, opts) {
         lsSave('nym_typing_indicators_scope', scope);
         lsSave('nym_typing_indicators_enabled', String(s.typingIndicatorsEnabled));
     }
+    if (typeof nym._scheduleSidebarTypingSync === 'function') nym._scheduleSidebarTypingSync();
 
     if (typeof s.showStatus === 'boolean' || s.showStatus === 'friends') {
         nym.settings.showStatus = s.showStatus;

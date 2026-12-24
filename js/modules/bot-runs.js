@@ -178,13 +178,6 @@ Object.assign(NYM.prototype, {
             if (typeof this.notePrefChanged === 'function') this.notePrefChanged('botMaxRuns');
             else if (typeof this._debouncedNostrSettingsSave === 'function') this._debouncedNostrSettingsSave(1500, { wanted: true });
         }
-        this._botRunsSyncLimitSelect();
-    },
-
-    _botRunsSyncLimitSelect() {
-        if (typeof document === 'undefined' || !document.getElementById) return;
-        const sel = document.getElementById('botMaxRunsSelect');
-        if (sel) sel.value = String(this.botEffectiveMaxRuns());
     },
 
     botSendGuardTake(key) {
@@ -789,7 +782,6 @@ Object.assign(NYM.prototype, {
     _botRunsPollWanted(lane) {
         if (!this.pubkey) return false;
         if (typeof lane !== 'boolean') return this._botRunsPollWanted(false) || this._botRunsPollWanted(true);
-        if (this._botRunsSheetOpen && lane === this._botRunsToggleLane()) return true;
         if (!this._botChatOpen()) return false;
         return this._botRunsLaneLive(lane);
     },
@@ -841,11 +833,6 @@ Object.assign(NYM.prototype, {
             if (!ids.has(id)) box.remove();
         });
         for (const id of ids) this._botRunRender(id);
-    },
-
-    _botRunAge(startedAt) {
-        const min = Math.floor(Math.max(0, this._botRunNow() - (Number(startedAt) || 0)) / 60000);
-        return min < 1 ? 'Started just now' : `Started ${min} min ago`;
     },
 
     _botRunEsc(s) {
@@ -950,85 +937,11 @@ Object.assign(NYM.prototype, {
             this._botRunPaint(el, id);
         });
         this._botRunPaintReplies(id);
-        if (this._botRunsSheetOpen) this._botRunsRenderSheet();
     },
 
     _botRunsRenderIndicator() {
         if (typeof document === 'undefined' || !document.getElementById) return;
-        const n = this.botRunsList().length;
-        const count = document.getElementById('botRunsCount');
-        if (count) {
-            count.textContent = String(n);
-            count.classList.toggle('nm-hidden', n === 0);
-        }
         const stopAll = document.getElementById('botStopAllBtn');
-        if (stopAll) stopAll.classList.toggle('nm-hidden', n === 0);
-        if (this._botRunsSheetOpen) this._botRunsRenderSheet();
-    },
-
-    openBotRunsSheet() {
-        const modal = typeof document !== 'undefined' ? document.getElementById('botRunsModal') : null;
-        if (!modal) return;
-        this._botRunsSheetOpen = true;
-        this._botRunsSyncLimitSelect();
-        this._botRunsRenderSheet();
-        modal.classList.add('active');
-        if (!modal._botRunsWatch && typeof MutationObserver === 'function') {
-            modal._botRunsWatch = new MutationObserver(() => {
-                if (!modal.classList.contains('active')) {
-                    this._botRunsSheetOpen = false;
-                    this._botRunsRenderIndicator();
-                }
-            });
-            modal._botRunsWatch.observe(modal, { attributes: true, attributeFilter: ['class'] });
-        }
-        const lane = this._botRunsToggleLane();
-        this._botRunsPoll(lane).then(() => this._botRunsSchedulePoll(false, lane)).catch(() => { });
-    },
-
-    _botRunsRenderSheet() {
-        const list = typeof document !== 'undefined' ? document.getElementById('botRunsList') : null;
-        if (!list) return;
-        const rows = this.botRunsList();
-        if (!rows.length) {
-            list.innerHTML = '<div class="bot-runs-empty">Nothing is running right now.</div>';
-            return;
-        }
-        const esc = (s) => this._botRunEsc(s);
-        list.innerHTML = rows.map((r) => {
-            const state = r.state === 'waiting' ? 'Waiting for a free slot'
-                : r.state === 'claiming' ? 'Still working on that one…'
-                    : r.state === 'capped' ? 'Waiting for a free slot' : '';
-            const meta = [r.remote ? 'On another device' : '', this._botRunAge(r.startedAt)].filter(Boolean).map((p) => `<span>${p}</span>`).join(' · ');
-            const steer = r.state === 'running' || r.state === 'claiming'
-                ? `<button type="button" class="bot-run-btn" data-action="botRunSteer" data-run-id="${r.id}">Add instructions</button>` : '';
-            return `<div class="bot-runs-row">
-                <div class="bot-runs-row-main">
-                    <div class="bot-runs-row-label" data-no-i18n>${esc(r.label)}</div>
-                    ${r.progress ? `<div class="bot-runs-row-progress" data-no-i18n>${esc(r.progress)}</div>` : ''}
-                    ${state ? `<div class="bot-runs-row-progress">${state}</div>` : ''}
-                    <div class="bot-runs-row-meta">${meta}</div>
-                </div>
-                <div class="bot-run-actions">
-                    <button type="button" class="bot-run-btn" data-action="botRunOpen" data-run-id="${r.id}">Open</button>
-                    ${steer}
-                    <button type="button" class="bot-run-btn danger" data-action="botRunStop" data-run-id="${r.id}">Stop</button>
-                </div>
-            </div>`;
-        }).join('');
-        if (typeof this.i18nApplyNow === 'function') this.i18nApplyNow(list);
-    },
-
-    botRunOpen(id) {
-        const key = String(id || '').toLowerCase();
-        if (typeof window.closeModal === 'function') window.closeModal('botRunsModal');
-        if (!this.verifiedBot) return;
-        if (!this._botChatOpen() && typeof this.openPM === 'function') {
-            this.openPM(this.parseNymFromDisplay(this.getNymFromPubkey(this.verifiedBot.pubkey)), this.verifiedBot.pubkey);
-        }
-        setTimeout(() => {
-            const el = document.querySelector(`.message[data-message-id="${key}"]`);
-            if (el) this._readerJumpTo(el);
-        }, 150);
+        if (stopAll) stopAll.classList.toggle('nm-hidden', this.botRunsList().length === 0);
     }
 });

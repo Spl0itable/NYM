@@ -6745,6 +6745,8 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   bool _hasChannel(String key) => _channelIndex().containsKey(key);
 
+  bool hasChannel(String key) => _channelIndex().containsKey(key);
+
   void _addChannelEntry(ChannelEntry entry) {
     final index = _channelIndex();
     state.channels.add(entry);
@@ -7869,6 +7871,26 @@ class AppStateNotifier extends StateNotifier<AppState> {
       list[idx].rumorId = rumorId;
       return;
     }
+  }
+
+  int upgradeOwnPq(String storageKey, Set<String> nymMessageIds,
+      {required bool root}) {
+    final list = state.messages[storageKey];
+    if (list == null || nymMessageIds.isEmpty) return 0;
+    var n = 0;
+    for (final m in list) {
+      if (!m.isOwn || m.pqEncrypted) continue;
+      final id = m.nymMessageId;
+      if (id == null || !nymMessageIds.contains(id)) continue;
+      m.pqEncrypted = true;
+      m.pqRoot = root && !m.anonLane;
+      n++;
+    }
+    if (n > 0) {
+      onPmMessageIngested?.call(storageKey);
+      _scheduleEmit();
+    }
+    return n;
   }
 
   void markOwnMessagePq(String nymMessageId,

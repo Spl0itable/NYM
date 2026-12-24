@@ -1826,8 +1826,51 @@ html.nym-acct-frozen .acct-switch-overlay {
 }
 
 .channel-item.has-preview .channel-name:not(.channel-name-geo) > .channel-sub,
-.sb-frow.has-preview .channel-name:not(.channel-name-geo) > .channel-sub {
+.sb-frow.has-preview .channel-name:not(.channel-name-geo) > .channel-sub,
+.channel-item.has-typing .channel-name:not(.channel-name-geo) > .channel-sub,
+.sb-frow.has-typing .channel-name:not(.channel-name-geo) > .channel-sub {
     display: none;
+}
+
+.row-typing {
+    display: none;
+    margin-top: 1px;
+    gap: 6px;
+    align-items: center;
+    font-size: calc(var(--user-text-size) - 3px);
+    line-height: max(var(--sb-sub-lh), 1.3em);
+    color: var(--primary);
+    white-space: nowrap;
+    overflow: hidden;
+    min-width: 0;
+}
+
+.has-typing .row-typing {
+    display: flex;
+}
+
+.has-typing .row-preview {
+    display: none;
+}
+
+.row-typing .typing-indicator-dots {
+    flex: none;
+}
+
+.row-typing .typing-indicator-dots span {
+    background: var(--primary);
+}
+
+.row-typing-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.row-typing .nym-suffix {
+    line-height: 1;
 }
 
 .row-time {

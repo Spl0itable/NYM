@@ -417,7 +417,7 @@
                     tags: [
                         ['p', recipientPubkey],
                         ['amount', (parseInt(amountSats, 10) * 1000).toString()],
-                        ['relays', ...this.defaultRelays.slice(0, 5)],
+                        ['relays', ...this._zapReceiptRelays()],
                         ['k', '0']
                     ],
                     content: comment || ''
