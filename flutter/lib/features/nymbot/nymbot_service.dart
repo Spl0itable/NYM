@@ -45,6 +45,11 @@ class NymbotService {
     _apiSocketRequest = request;
   }
 
+  static const Set<String> _httpRetryOnServerError = {
+    'create-invoice',
+    'check-invoice',
+  };
+
   /// WS-first over the authed socket, else signed HTTP; [auth] is only built for the HTTP leg. Resolves `{status, data}`.
   Future<({int status, Map<String, dynamic> data})> _botRequest(
     String action,
@@ -60,7 +65,10 @@ class NymbotService {
     if (ws != null) {
       // The socket is authed once, so frames omit pubkey/auth; null falls back to HTTP.
       final res = await ws(action, extra, timeout: timeout);
-      if (res != null) return res;
+      if (res != null &&
+          !(_httpRetryOnServerError.contains(action) && res.status >= 500)) {
+        return res;
+      }
     }
     final body = <String, dynamic>{
       'action': action,

@@ -185,7 +185,8 @@ Object.assign(NYM.prototype, {
         if (this.pubkey && !as) {
             try {
                 await this._ensureApiSocket();
-                return await this._apiSocketSend(action, extra, { raw: true, timeout: opts && opts.timeout });
+                const res = await this._apiSocketSend(action, extra, { raw: true, timeout: opts && opts.timeout });
+                if (!((action === 'create-invoice' || action === 'check-invoice') && res && res.status >= 500)) return res;
             } catch (_) { /* fall back to HTTP */ }
         }
         const body = Object.assign({ action, pubkey: as ? as.pubkey : this.pubkey }, extra || {});
