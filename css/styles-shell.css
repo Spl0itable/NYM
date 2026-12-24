@@ -1839,7 +1839,7 @@ html.nym-acct-frozen .acct-switch-overlay {
     align-items: center;
     font-size: calc(var(--user-text-size) - 3px);
     line-height: max(var(--sb-sub-lh), 1.3em);
-    color: var(--primary);
+    color: var(--text-dim);
     white-space: nowrap;
     overflow: hidden;
     min-width: 0;
@@ -1858,7 +1858,7 @@ html.nym-acct-frozen .acct-switch-overlay {
 }
 
 .row-typing .typing-indicator-dots span {
-    background: var(--primary);
+    background: var(--text-dim);
 }
 
 .row-typing-text {

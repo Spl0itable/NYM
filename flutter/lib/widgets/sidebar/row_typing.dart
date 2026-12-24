@@ -107,7 +107,7 @@ class SidebarRowSubLine extends ConsumerWidget {
     final c = context.nym;
     final size = textSize - 3;
     final style = TextStyle(
-        color: c.primary,
+        color: c.textDim,
         fontSize: size,
         height: math.max(kSidebarSubLine, size * 1.3) / size);
     final suffix = nymSuffixStyle(style, contrast: context.highContrast);
@@ -151,7 +151,7 @@ class SidebarRowSubLine extends ConsumerWidget {
       padding: const EdgeInsets.only(top: 1),
       child: Row(
         children: [
-          TypingDots(color: c.primary),
+          TypingDots(color: c.textDim),
           const SizedBox(width: 6),
           Expanded(
             child: Text.rich(
