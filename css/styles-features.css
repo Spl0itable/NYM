@@ -647,7 +647,7 @@ html.info-docked body:has(> .modal.active, > .shop-modal.active, > .image-modal.
     z-index: -1;
 }
 
-.message.style-satoshi .message-content>*:not(.truncated-inner):not(.read-more-btn):not(.msg-hover-buttons):not(.bubble-time-inner) {
+.message.style-satoshi .message-content>*:not(.nym-suffix):not(.truncated-inner):not(.read-more-btn):not(.msg-hover-buttons):not(.bubble-time-inner) {
     position: relative;
     z-index: 1;
     color: #f7931a;
@@ -659,7 +659,7 @@ html.info-docked body:has(> .modal.active, > .shop-modal.active, > .image-modal.
     z-index: 1;
 }
 
-.message.style-satoshi .message-content>.truncated-inner>* {
+.message.style-satoshi .message-content>.truncated-inner>*:not(.nym-suffix) {
     color: #f7931a;
     font-weight: bold;
 }

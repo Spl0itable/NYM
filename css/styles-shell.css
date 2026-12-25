@@ -720,6 +720,10 @@ body.a11y-targets .sidebar-newfolder-btn {
     white-space: nowrap;
 }
 
+.channel-name {
+    color: var(--primary);
+}
+
 .channel-name.channel-name-geo {
     display: flex;
     align-items: baseline;

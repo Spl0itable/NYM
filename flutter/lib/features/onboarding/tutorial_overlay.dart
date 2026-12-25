@@ -90,26 +90,46 @@ class TutorialStep {
   final TutorialSidebarAction sidebar;
 }
 
-/// The five steps with the PWA's text, targets and sidebar actions.
+/// The steps with the PWA's text, targets and sidebar actions.
 const List<TutorialStep> kTutorialSteps = [
   TutorialStep(
     title: 'Nymchat Tutorial',
-    body: 'A quick look at the basics in five short steps. You can skip '
-        'anytime.',
+    body: 'A quick look around. You can skip anytime, and ask @Nymbot or use '
+        '/help in any channel to learn more.',
   ),
   TutorialStep(
     title: 'Save your keys',
     body: 'There is no email or password reset, so lost keys cannot be '
-        'recovered. Tap your name in the menu to see these again. In an '
-        'emergency, hold your name for 2 seconds to wipe everything and log '
-        'out.',
+        'recovered. Tap your name in the menu to see these again.',
     keys: true,
   ),
   TutorialStep(
+    title: 'Your Nym',
+    body: 'Tap here to edit your nickname, avatar, bio and Bitcoin lightning '
+        'address, see your keys, or log out. In an emergency, hold it for 2 '
+        'seconds to wipe everything and log out.',
+    target: TutorialTarget.nymDisplay,
+    sidebar: TutorialSidebarAction.open,
+  ),
+  TutorialStep(
+    title: 'Main Menu',
+    body: 'Get message styles and nickname flair in the Shop, and change the '
+        'theme, privacy and much more in Settings.',
+    target: TutorialTarget.mainMenu,
+    sidebar: TutorialSidebarAction.open,
+  ),
+  TutorialStep(
     title: 'Channels',
-    body: 'Public chats, by topic or by place. Search to find one, or tap the '
-        'globe to explore the map.',
+    body: 'Public chats, by topic or by place. Search to find one, or '
+        'long-press one to favorite it to the top or hide it.',
     target: TutorialTarget.channelList,
+    sidebar: TutorialSidebarAction.open,
+  ),
+  TutorialStep(
+    title: 'Explore Geohash',
+    body: 'Tap the globe to find location channels on a world map and see '
+        'where people are chatting.',
+    target: TutorialTarget.discoverIcon,
     sidebar: TutorialSidebarAction.open,
   ),
   TutorialStep(
@@ -120,9 +140,23 @@ const List<TutorialStep> kTutorialSteps = [
     sidebar: TutorialSidebarAction.open,
   ),
   TutorialStep(
+    title: 'Active Nyms',
+    body: 'See who is around right now. Tap a nym to message them and more.',
+    target: TutorialTarget.userList,
+    sidebar: TutorialSidebarAction.open,
+  ),
+  TutorialStep(
+    title: 'Messages',
+    body: 'Long-press a message to react, reply, translate and more, or to '
+        'edit and delete your own. Tap a nickname to message, mention, zap or '
+        'block someone.',
+    target: TutorialTarget.messagesContainer,
+    sidebar: TutorialSidebarAction.close,
+  ),
+  TutorialStep(
     title: 'Say something',
-    body: 'Type your message here, or /help to see every command. Long-press a '
-        'message to react, reply and more.',
+    body: 'Type your message here, add photos, GIFs or emoji, or type /help to '
+        'see every command.',
     target: TutorialTarget.composer,
     sidebar: TutorialSidebarAction.close,
   ),
@@ -195,6 +229,8 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
   /// Re-measure once a frame settles (sidebar slide, etc.).
   bool _measureScheduled = false;
 
+  Timer? _follow;
+
   @override
   void initState() {
     super.initState();
@@ -207,6 +243,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
   @override
   void dispose() {
     _codeWait?.cancel();
+    _follow?.cancel();
     final sidebar = widget.sidebar;
     if (sidebar != null) {
       // The tree is locked during dispose, so the drawer goes back once this frame is done.
@@ -237,6 +274,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
 
   /// Runs the sidebar action, scrolls the target into view, then measures.
   Future<void> _enterStep(int index) async {
+    _follow?.cancel();
     final step = kTutorialSteps[index];
     final sidebar = widget.sidebar;
     if (sidebar != null && _narrow(context)) {
@@ -248,8 +286,31 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
     }
     if (!mounted) return;
     await _ensureTargetVisible(step);
-    if (!mounted) return;
+    if (!mounted || _index != index) return;
     _remeasure();
+    _followTarget(step);
+  }
+
+  void _followTarget(TutorialStep step) {
+    _follow?.cancel();
+    if (step.target == null) return;
+    _follow = Timer.periodic(const Duration(milliseconds: 200), (timer) {
+      if (timer.tick >= 20) timer.cancel();
+      final ctx = TutorialTargets.contextOf(step.target!);
+      if (ctx == null || _inView(step.target!)) return;
+      final position = Scrollable.maybeOf(ctx)?.position;
+      if (position == null || position.isScrollingNotifier.value) return;
+      _ensureTargetVisible(step);
+    });
+  }
+
+  bool _inView(TutorialTarget target) {
+    final rect = TutorialTargets.rectOf(target);
+    if (rect == null || rect.isEmpty) return true;
+    final m = MediaQuery.of(context);
+    final shown = math.min(rect.bottom, m.size.height - m.padding.bottom) -
+        math.max(rect.top, m.padding.top);
+    return shown >= math.min(rect.height, 48);
   }
 
   /// Scrolls the target fully into view, aligned toward its top so a list's first row stays under the spotlight.
@@ -327,7 +388,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
   /// Steps without a target are always reachable.
   bool _reachable(int index) {
     final step = kTutorialSteps[index];
-    if (step.target == null) return true;
+    if (step.target == null || step.target == TutorialTarget.mainMenu) return true;
     final rect = TutorialTargets.rectOf(step.target!);
     return rect != null && !rect.isEmpty;
   }

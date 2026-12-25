@@ -89,7 +89,7 @@ class ChannelListItem extends ConsumerWidget {
       softWrap: false,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: c.text,
+        color: c.primary,
         fontSize: textSize,
         fontWeight: FontWeight.w400,
         height: 1.3,

@@ -29,19 +29,37 @@
         state.steps = [
             {
                 title: 'Nymchat Tutorial',
-                body: 'A quick look at the basics in five short steps. You can skip anytime.',
+                body: 'A quick look around. You can skip anytime, and ask @Nymbot or use /help in any channel to learn more.',
                 selector: null
             },
             {
                 title: 'Save your keys',
-                body: 'There is no email or password reset, so lost keys cannot be recovered. Tap your name in the menu to see these again. In an emergency, hold your name for 2 seconds to wipe everything and log out.',
+                body: 'There is no email or password reset, so lost keys cannot be recovered. Tap your name in the menu to see these again.',
                 selector: null,
                 keys: true
             },
             {
+                title: 'Your Nym',
+                body: 'Tap here to edit your nickname, avatar, bio and Bitcoin lightning address, see your keys, or log out. In an emergency, hold it for 2 seconds to wipe everything and log out.',
+                selector: '.nym-display',
+                onBefore: ensureSidebarOpenOnMobile
+            },
+            {
+                title: 'Main Menu',
+                body: 'Get message styles and nickname flair in the Shop, and change the theme, privacy and much more in Settings.',
+                selector: (window.innerWidth > 1024 ? '.header-actions' : '.sidebar-actions'),
+                onBefore: ensureSidebarOpenOnMobile
+            },
+            {
                 title: 'Channels',
-                body: 'Public chats, by topic or by place. Search to find one, or tap the globe to explore the map.',
+                body: 'Public chats, by topic or by place. Search to find one, or long-press one to favorite it to the top or hide it.',
                 selector: '#channelList',
+                onBefore: ensureSidebarOpenOnMobile
+            },
+            {
+                title: 'Explore Geohash',
+                body: 'Tap the globe to find location channels on a world map and see where people are chatting.',
+                selector: '.discover-icon',
                 onBefore: ensureSidebarOpenOnMobile
             },
             {
@@ -51,8 +69,20 @@
                 onBefore: ensureSidebarOpenOnMobile
             },
             {
+                title: 'Active Nyms',
+                body: 'See who is around right now. Tap a nym to message them and more.',
+                selector: '#userList',
+                onBefore: ensureSidebarOpenOnMobile
+            },
+            {
+                title: 'Messages',
+                body: 'Long-press a message to react, reply, translate and more, or to edit and delete your own. Tap a nickname to message, mention, zap or block someone.',
+                selector: '#messagesContainer',
+                onBefore: ensureSidebarClosedOnMobile
+            },
+            {
                 title: 'Say something',
-                body: 'Type your message here, or /help to see every command. Long-press a message to react, reply and more.',
+                body: 'Type your message here, add photos, GIFs or emoji, or type /help to see every command.',
                 selector: '.input-container',
                 onBefore: ensureSidebarClosedOnMobile,
                 final: true
@@ -4964,7 +4994,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1183;
+const NYMCHAT_BUILD = 1184;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
