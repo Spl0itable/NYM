@@ -1303,11 +1303,6 @@ body.chat-bubbles .message:not([class*="style-"]).cosmetic-bubble-hologram .mess
     font-weight: 700;
 }
 
-.message-author:has(.flair-genesis) .nym-suffix,
-.message-author.has-genesis-flair .nym-suffix {
-    font-weight: 400;
-}
-
 .style-preview-eclipse {
     position: relative;
     display: inline-block;

@@ -886,7 +886,7 @@ body:not(.chat-bubbles) .author-clickable .supporter-badge-text {
 .nym-suffix {
     opacity: 0.9;
     font-size: 0.9em;
-    font-weight: 400;
+    font-weight: 300;
     color: inherit;
     white-space: nowrap;
     unicode-bidi: isolate;

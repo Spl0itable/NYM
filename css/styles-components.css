@@ -5444,6 +5444,10 @@ body.a11y-contrast .nym-suffix {
     opacity: 1;
 }
 
+body.a11y-contrast .nym-suffix {
+    font-weight: 400;
+}
+
 body.a11y-contrast:not(.light-mode) .notification-count-badge {
     background: color-mix(in srgb, var(--danger) 72%, #000);
     color: #fff;
