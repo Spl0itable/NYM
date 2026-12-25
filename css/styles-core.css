@@ -75,7 +75,7 @@
     --avatar-ring: #808080;
     --bg-secondary: rgba(15, 15, 25, 0.85);
     --bg-tertiary: rgba(20, 20, 35, 0.9);
-    --text: #00ff00;
+    --text: #e8e8e8;
     --text-dim: #8a8a9a;
     --msg-text: #cccccc;
     --text-bright: #00ffaa;
@@ -132,6 +132,14 @@ select,
 .message-author,
 .sb-frow {
     touch-action: manipulation;
+}
+
+button,
+input,
+select,
+textarea,
+optgroup {
+    font-family: inherit;
 }
 
 body {

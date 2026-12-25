@@ -859,6 +859,8 @@ Object.assign(NYM.prototype, {
         this.activeShopTab = tab;
 
         document.querySelectorAll('.shop-tab').forEach(btn => btn.classList.remove('active'));
+        const recovery = document.querySelector('#shopModal .shop-recovery');
+        if (recovery) recovery.classList.toggle('nm-hidden', tab !== 'inventory');
         const btn = document.querySelector(`.shop-tab[data-shop-tab="${tab}"]`);
         if (btn) btn.classList.add('active');
         const activeTab = document.querySelector('.shop-tab.active');
@@ -879,13 +881,19 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _shopSats(n) {
+        return String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+    },
+
     _shopItemActionsHtml(item, isPurchased) {
         if (isPurchased) return '';
         return `
         <div class="shop-item-price">
-            <span class="shop-price-amount">⚡ ${item.price} sats</span>
-            <button class="shop-buy-btn" data-action="purchaseItem" data-item-id="${item.id}">BUY</button>
-            <button class="shop-buy-btn shop-gift-btn" data-action="promptGiftShopItem" data-item-id="${item.id}">GIFT</button>
+            <span class="shop-price-amount">⚡ ${this._shopSats(item.price)} sats</span>
+            <div class="shop-item-buttons">
+                <button class="shop-buy-btn" data-action="purchaseItem" data-item-id="${item.id}">BUY</button>
+                <button class="shop-buy-btn shop-gift-btn" data-action="promptGiftShopItem" data-item-id="${item.id}">GIFT</button>
+            </div>
         </div>`;
     },
 
@@ -893,7 +901,7 @@ Object.assign(NYM.prototype, {
     _shopItemOwnedHtml(item, allowGift) {
         return `
         <div class="shop-item-price">
-            <span class="shop-price-amount">⚡ ${item.price} sats</span>
+            <span class="shop-price-amount">⚡ ${this._shopSats(item.price)} sats</span>
             ${allowGift ? `<button class="shop-buy-btn shop-gift-btn" data-action="promptGiftShopItem" data-item-id="${item.id}">GIFT</button>` : ''}
         </div>`;
     },
@@ -1113,7 +1121,7 @@ Object.assign(NYM.prototype, {
         }, 0);
         const savePct = sum > item.price ? Math.round((1 - item.price / sum) * 100) : 0;
         const save = savePct > 0
-            ? `<div class="shop-supply-badge shop-supply-available">Save ${savePct}% · ${sum} sats value</div>` : '';
+            ? `<div class="shop-supply-badge shop-supply-available">Save ${savePct}% · ${this._shopSats(sum)} sats value</div>` : '';
         return `
     <div class="shop-item ${item.tier === 'legendary' ? 'shop-item-legendary' : ''}">
         ${this._legendaryRibbon(item)}
@@ -1452,7 +1460,7 @@ TRANSFER TO PUBKEY
         if (recipientInfo) {
             recipientInfo.innerHTML = `
 <div>${recipientPubkey ? 'Gifting' : 'Purchasing'}: <strong>${item.name}</strong></div>
-<div class="nm-shop-9">Price: ${amount} sats${recipientPubkey ? ' — gift to ' + recipientPubkey.substring(0, 8) + '...' : ''}</div>
+<div class="nm-shop-9">Price: ${this._shopSats(amount)} sats${recipientPubkey ? ' — gift to ' + recipientPubkey.substring(0, 8) + '...' : ''}</div>
 `;
         }
 
@@ -1904,7 +1912,7 @@ ${bundleCodes || (code ? `
         <div class="nm-shop-19">
             <span>${this._shopItemIconHtml(item)}</span>
             <strong>${item.name}</strong>
-            <span class="nm-shop-20">${item.price} sats</span>
+            <span class="nm-shop-20">${this._shopSats(item.price)} sats</span>
         </div>
         <p class="nm-shop-21">
             Enter the recipient's public key — an npub or a 64-character hex pubkey. You pay for the item and it lands directly in their inventory.

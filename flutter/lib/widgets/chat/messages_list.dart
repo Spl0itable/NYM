@@ -13,11 +13,13 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../core/theme/nym_metrics.dart';
+import '../../features/channels/channel_share.dart';
 import '../../features/chat_nav/chat_nav.dart';
 import '../../features/layout/info_dock.dart';
 import '../../features/chat_nav/chat_nav_ui.dart';
 import '../../features/day_separators/day_labels.dart';
 import '../../features/day_separators/day_separator.dart';
+import '../../features/globe/geohash_explorer.dart';
 import '../../features/i18n/i18n.dart';
 import '../../features/layout/pointer_input.dart';
 import '../../features/messages/message_announcer.dart';
@@ -30,6 +32,7 @@ import '../../models/settings.dart';
 import '../../models/poll.dart';
 import '../../features/mesh/mesh_diagnostics.dart';
 import '../../state/app_state.dart';
+import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../common/focus_rebuild_boundary.dart';
 import '../common/nym_tooltip.dart';
@@ -893,6 +896,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
               // Keyed on the view so re-entering reruns the shimmer-then-settle grace period.
               child: _EmptyOrLoading(
                 key: ValueKey(view),
+                view: view,
                 useBubbles: settings.useBubbles,
                 // A read suffices: an arriving message bumps the display revision and re-renders this branch.
                 emptyNote: _emptyNoteText(ref.read(appStateProvider)),
@@ -1239,23 +1243,27 @@ class _MessagesListState extends ConsumerState<MessagesList> {
 }
 
 /// Shimmer skeleton while history may still load, settling to the empty note after about 3s, like the PWA.
-class _EmptyOrLoading extends StatefulWidget {
+class _EmptyOrLoading extends ConsumerStatefulWidget {
   const _EmptyOrLoading({
     super.key,
+    required this.view,
     required this.useBubbles,
     required this.emptyNote,
   });
+
+  final ChatView view;
 
   final bool useBubbles;
 
   final String emptyNote;
 
   @override
-  State<_EmptyOrLoading> createState() => _EmptyOrLoadingState();
+  ConsumerState<_EmptyOrLoading> createState() => _EmptyOrLoadingState();
 }
 
-class _EmptyOrLoadingState extends State<_EmptyOrLoading> {
+class _EmptyOrLoadingState extends ConsumerState<_EmptyOrLoading> {
   static const _settle = Duration(seconds: 3);
+  static const _settleAgain = Duration(milliseconds: 400);
 
   Timer? _timer;
   bool _settled = false;
@@ -1263,8 +1271,12 @@ class _EmptyOrLoadingState extends State<_EmptyOrLoading> {
   @override
   void initState() {
     super.initState();
-    _timer = Timer(_settle, () {
-      if (mounted) setState(() => _settled = true);
+    final seen = ref.read(_emptyFeedsSeenProvider);
+    final wait = seen.contains(widget.view) ? _settleAgain : _settle;
+    _timer = Timer(wait, () {
+      if (!mounted) return;
+      seen.add(widget.view);
+      setState(() => _settled = true);
     });
   }
 
@@ -1283,15 +1295,87 @@ class _EmptyOrLoadingState extends State<_EmptyOrLoading> {
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        child: Text(
-          widget.emptyNote,
-          textAlign: TextAlign.center,
-          style: TextStyle(color: c.textDim, fontSize: 13),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.emptyNote,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.textDim, fontSize: 13),
+              ),
+              if (widget.view.kind == ViewKind.channel) ...[
+                const SizedBox(height: 14),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _action(c, 'sayHi', tr('Say hi'), _sayHi, main: true),
+                    _action(c, 'invite', tr('Invite people'), _invite),
+                    _action(c, 'explore', tr('Explore channels'), _explore),
+                  ],
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
   }
+
+  void _sayHi() => ComposerShortcutHooks.focus?.requestFocus();
+
+  void _invite() =>
+      unawaited(ShareChannelModal.open(context, widget.view.id));
+
+  Future<void> _explore() async {
+    final gh = await Navigator.of(context)
+        .push<String>(GeohashExplorer.route());
+    if (gh == null || gh.isEmpty || !mounted) return;
+    ref.read(nostrControllerProvider).switchChannel(gh, geohash: gh);
+  }
+
+  Widget _action(NymColors c, String id, String label, VoidCallback onTap,
+          {bool main = false}) =>
+      Semantics(
+        button: true,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: ValueKey('emptyAction-$id'),
+            onTap: onTap,
+            borderRadius: NymRadius.rsm,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: NymRadius.rsm,
+                border: Border.all(color: main ? c.primary : c.glassBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        color: main ? c.primary : c.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
 }
+
+final _emptyFeedsSeenProvider = Provider<Set<ChatView>>((ref) => {});
 
 /// The pill marking the start of stored channel history.
 class _ChannelHistoryEdgeNotice extends StatelessWidget {

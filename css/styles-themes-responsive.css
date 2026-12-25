@@ -92,11 +92,6 @@ body.light-mode .verified-badge::before {
         max-width: 350px;
     }
 
-    .shop-recovery {
-        display: grid !important;
-        margin-left: 15px !important;
-    }
-
     .tutorial-card {
         max-width: 94vw;
         padding: 14px;

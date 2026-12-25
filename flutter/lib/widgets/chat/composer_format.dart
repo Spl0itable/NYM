@@ -16,6 +16,7 @@ import '../../features/messages/inline_network_image.dart'
 import '../../features/shortcuts/shortcuts.dart'
     show keycapTooltip, shortcutsUseMac;
 import '../nym_icons.dart' show NymSvgIcon;
+import '../../features/layout/pointer_input.dart';
 import '../common/nym_tooltip.dart';
 
 enum FormatToolKind { wrap, linePrefix, codeBlock, picker }
@@ -406,6 +407,10 @@ FormatEdit removeComposerMedia(String value, int index,
   return FormatEdit(out, start, start);
 }
 
+Size get formatToolSize => PointerInput.instance.mouse
+    ? const Size(28, 26)
+    : const Size(44, 44);
+
 class FormatToolbarIconButton extends StatefulWidget {
   const FormatToolbarIconButton({
     super.key,
@@ -452,8 +457,8 @@ class _FormatToolbarIconButtonState extends State<FormatToolbarIconButton> {
             onTap: widget.enabled ? widget.onTap : null,
             behavior: HitTestBehavior.opaque,
             child: Container(
-              width: 28,
-              height: 26,
+              width: formatToolSize.width,
+              height: formatToolSize.height,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: _hover && widget.enabled
@@ -629,8 +634,8 @@ class _FormatToolButtonState extends State<_FormatToolButton> {
         onTap: widget.onTap,
         behavior: HitTestBehavior.opaque,
         child: Container(
-          width: 28,
-          height: 26,
+          width: formatToolSize.width,
+          height: formatToolSize.height,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: _hover

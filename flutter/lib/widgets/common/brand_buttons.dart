@@ -105,6 +105,21 @@ class BrandButton extends StatelessWidget {
   }
 }
 
+/// White on dark themes and near-black on light ones, so Google and passkey sit level with Apple.
+({Color background, Color foreground, Color border}) _plainBrandLook(
+        NymColors c) =>
+    c.isLight
+        ? (
+            background: const Color(0xFF131314),
+            foreground: const Color(0xFFE3E3E3),
+            border: const Color(0xFF8E918F),
+          )
+        : (
+            background: const Color(0xFFFFFFFF),
+            foreground: const Color(0xFF1F1F1F),
+            border: const Color(0xFF747775),
+          );
+
 class AppleButton extends StatelessWidget {
   const AppleButton({super.key, required this.onPressed, this.busy = false});
 
@@ -136,14 +151,14 @@ class GoogleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = !context.nym.isLight;
+    final look = _plainBrandLook(context.nym);
     return BrandButton(
       label: tr('Continue with Google'),
       icon: const GoogleMark(),
       onPressed: onPressed,
-      background: dark ? const Color(0xFF131314) : const Color(0xFFFFFFFF),
-      foreground: dark ? const Color(0xFFE3E3E3) : const Color(0xFF1F1F1F),
-      border: dark ? const Color(0xFF8E918F) : const Color(0xFF747775),
+      background: look.background,
+      foreground: look.foreground,
+      border: look.border,
       busy: busy,
     );
   }
@@ -163,14 +178,14 @@ class PasskeyButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.nym;
+    final look = _plainBrandLook(context.nym);
     return BrandButton(
       label: label,
-      icon: PasskeyMark(color: c.inputText),
+      icon: PasskeyMark(color: look.foreground),
       onPressed: onPressed,
-      background: c.bgSecondary,
-      foreground: c.inputText,
-      border: c.textDim.withValues(alpha: 0.6),
+      background: look.background,
+      foreground: look.foreground,
+      border: look.border,
       busy: busy,
     );
   }

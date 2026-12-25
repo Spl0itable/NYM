@@ -884,9 +884,9 @@ body:not(.chat-bubbles) .author-clickable .supporter-badge-text {
 }
 
 .nym-suffix {
-    opacity: 0.7;
+    opacity: 0.9;
     font-size: 0.9em;
-    font-weight: 100;
+    font-weight: 400;
     color: inherit;
     white-space: nowrap;
     unicode-bidi: isolate;
@@ -1034,8 +1034,12 @@ body:not(.chat-bubbles) .author-clickable .supporter-badge-text {
     max-width: calc(85 * 0.55em);
     word-wrap: break-word;
     word-break: break-word;
-    color: var(--text);
+    color: var(--text-tint, var(--text));
     overflow-wrap: anywhere;
+}
+
+body.theme-bitchat {
+    --text-tint: var(--primary);
 }
 
 .truncated-inner {
@@ -1370,7 +1374,7 @@ body.chat-bubbles .read-more-btn {
 
 .message-content em {
     font-style: italic;
-    color: var(--text);
+    color: var(--text-tint, var(--text));
 }
 
 .message-content a strong,
@@ -2620,6 +2624,10 @@ div.message-input:empty::before {
     text-overflow: ellipsis;
 }
 
+div.message-input[data-hint-short]:empty::before {
+    content: attr(data-hint-short);
+}
+
 div.message-input .custom-emoji {
     cursor: text;
     width: 1.4em;
@@ -3114,6 +3122,13 @@ body.light-mode .input-container.composer-pill .message-input:focus {
     color: var(--text-dim);
     cursor: pointer;
     transition: color 0.15s, background 0.15s;
+}
+
+@media (pointer: coarse) {
+    .format-tool {
+        width: 44px;
+        height: 44px;
+    }
 }
 
 .format-tool:hover {
@@ -3664,6 +3679,44 @@ body.chat-bubbles .msg-skeleton .message-group-stack .message:last-child { margi
     color: var(--text-dim);
     font-size: 13px;
     padding: 24px 16px;
+}
+
+.msg-empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 14px;
+}
+
+.msg-empty-action {
+    min-height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.msg-empty-action.primary {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
+.msg-empty-action:hover,
+.msg-empty-action:focus-visible {
+    border-color: var(--primary);
+    background: rgb(from var(--primary) r g b / 0.1);
+    outline: none;
+}
+
+@media (pointer: coarse) {
+    .msg-empty-action {
+        min-height: 44px;
+    }
 }
 
 .msg-history-note {

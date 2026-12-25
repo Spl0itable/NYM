@@ -23,8 +23,8 @@ class _Accents {
 
 const Map<NymThemeKey, _Accents> _themeAccents = {
   NymThemeKey.bitchat: _Accents(
-    ['#00ff00', '#00ffff', '#00ff00', '#cccccc', '#00ffaa', '#f7931a'],
-    ['#007a00', '#007a7a', '#006600', '#666666', '#004d00', '#c47a15'],
+    ['#00ff00', '#00ffff', '#e8e8e8', '#cccccc', '#00ffaa', '#f7931a'],
+    ['#007a00', '#007a7a', '#222222', '#666666', '#004d00', '#c47a15'],
   ),
   NymThemeKey.matrix: _Accents(
     ['#00ff00', '#00ffff', '#00ff00', '#00BD00', '#00ffaa', '#f7931a'],

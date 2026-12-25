@@ -391,7 +391,7 @@ class _ChannelLocationLineState extends ConsumerState<_ChannelLocationLine>
     final c = context.nym;
     final gh = widget.geohash;
     final text = gh.isEmpty
-        ? 'Not a geohash'
+        ? tr('Public channel')
         : (_place ?? _region ?? geohashLocationLabel(gh));
     if (text.isEmpty) return const SizedBox.shrink();
     final size = widget.textSize - 3;

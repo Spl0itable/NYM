@@ -102,6 +102,7 @@
             if (wrap.style.getPropertyValue('--pill-l') !== l) wrap.style.setProperty('--pill-l', l);
             if (wrap.style.getPropertyValue('--pill-r') !== r) wrap.style.setProperty('--pill-r', r);
             this._syncComposerTextStart(box, input);
+            this._fitComposerPlaceholder(input);
         },
 
         _syncComposerTextStart(box, input) {
@@ -145,6 +146,32 @@
             input.dataset.composerPlaceholder = want;
             input.setAttribute('data-placeholder', want);
             if (typeof this._i18nComposerPlaceholder === 'function') this._i18nComposerPlaceholder(input);
+            this._fitComposerPlaceholder(input);
+        },
+
+        _composerHintSteps(text) {
+            const full = String(text || '');
+            return [...full.matchAll(/\s*[,，、،፣]\s*|\s+[–—]\s+/g)]
+                .map((m) => full.slice(0, m.index).trim()).filter(Boolean)
+                .map((head) => head + '...').reverse();
+        },
+
+        _fitComposerPlaceholder(input) {
+            if (!input || !(input.clientWidth > 0) || typeof getComputedStyle !== 'function') return;
+            const full = input.getAttribute('data-placeholder') || '';
+            const cs = getComputedStyle(input);
+            const room = input.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+            const font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+            const key = [full, Math.round(room), font].join('|');
+            if (this._placeholderFitKey === key || !(room > 0)) return;
+            this._placeholderFitKey = key;
+            if (!this._placeholderPen) this._placeholderPen = document.createElement('canvas').getContext('2d');
+            this._placeholderPen.font = font;
+            const fits = (t) => this._placeholderPen.measureText(t).width <= room;
+            const steps = fits(full) ? [] : this._composerHintSteps(full);
+            const short = steps.find(fits) || steps[steps.length - 1] || '';
+            if (short) input.setAttribute('data-hint-short', short);
+            else input.removeAttribute('data-hint-short');
         },
 
         _composerScheduleRefresh() {
@@ -608,6 +635,8 @@
             if (input) input.addEventListener('input', () => this.refreshComposerPrimary());
             const container = document.querySelector('.input-container');
             if (container && typeof MutationObserver === 'function') {
+                const box = document.getElementById('messageInput');
+                if (box) new MutationObserver(() => this._fitComposerPlaceholder(box)).observe(box, { attributes: true, attributeFilter: ['data-placeholder'] });
                 new MutationObserver(() => this._composerScheduleRefresh()).observe(container, {
                     subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'],
                 });

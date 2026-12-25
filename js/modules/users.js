@@ -2154,7 +2154,7 @@ Object.assign(NYM.prototype, {
         });
         this._channelOnlineCount = n;
         const meta = typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('channelMeta') : null;
-        if (meta) meta.textContent = `${this.abbreviateNumber(n)} online nyms`;
+        if (meta) meta.textContent = `${this.abbreviateNumber(n)} online ${n === 1 ? 'nym' : 'nyms'}`;
     },
 
     _pmOnlyPubkeys() {
@@ -2420,7 +2420,7 @@ Object.assign(NYM.prototype, {
 
         if (!this.inPMMode) {
             const meta = document.getElementById('channelMeta');
-            if (meta) meta.textContent = `${this.abbreviateNumber(channelUserCount)} online nyms`;
+            if (meta) meta.textContent = `${this.abbreviateNumber(channelUserCount)} online ${channelUserCount === 1 ? 'nym' : 'nyms'}`;
             this._channelOnlineCount = channelUserCount;
         }
 

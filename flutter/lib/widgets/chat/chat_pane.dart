@@ -597,7 +597,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
         );
         final gh = ch.isGeohash ? ch.geohashKey : view.id;
         if (!isValidGeohash(gh)) {
-          return (text: tr('Not a geohash'), dist: '', geohash: null);
+          return (text: tr('Public channel'), dist: '', geohash: null);
         }
         // Place name when cached, "Loading location..." while in flight, coordinates only as fallback.
         final ghKey = gh.toLowerCase();
@@ -1031,8 +1031,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
                           ? subLine(sub)
                           : _ChannelOnlineLine(
                               channel: onlineIn,
-                              line: (count) => subLine(tr('{count} online nyms',
-                                  {'count': _abbreviateCount(count)}))),
+                              line: (count) => subLine(_onlineNyms(count))),
                     ),
                   ],
                 ),
@@ -1217,7 +1216,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
             .channelOnlineCount(key, nowMs: now, from: app);
         return (
           svg: null,
-          text: tr('{count} online nyms', {'count': _abbreviateCount(count)})
+          text: _onlineNyms(count)
         );
       case ViewKind.pm:
         // Bot PM meta shows live credits; watching the bot controller keeps it current.
@@ -1268,6 +1267,10 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
   }
 
   /// Port of the PWA `abbreviateNumber`: <1000 raw, then "N.Nk", then "N.NM".
+  String _onlineNyms(int n) => n == 1
+      ? tr('{count} online nym', {'count': '1'})
+      : tr('{count} online nyms', {'count': _abbreviateCount(n)});
+
   String _abbreviateCount(int n) {
     if (n < 1000) return '$n';
     if (n < 1000000) {

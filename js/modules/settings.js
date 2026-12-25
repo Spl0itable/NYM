@@ -2570,7 +2570,7 @@ Object.assign(NYM.prototype, {
                 dark: {
                     primary: '#00ff00',
                     secondary: '#00ffff',
-                    text: '#00ff00',
+                    text: '#e8e8e8',
                     textDim: '#cccccc',
                     textBright: '#00ffaa',
                     lightning: '#f7931a'
@@ -2578,7 +2578,7 @@ Object.assign(NYM.prototype, {
                 light: {
                     primary: '#007a00',
                     secondary: '#007a7a',
-                    text: '#006600',
+                    text: '#222222',
                     textDim: '#666666',
                     textBright: '#004d00',
                     lightning: '#c47a15'

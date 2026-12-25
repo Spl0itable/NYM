@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/utils/secret_screen.dart';
+import '../duo/duo_rail.dart';
 import '../i18n/i18n.dart';
 import '../toasts/toast_center.dart';
 
@@ -73,10 +74,14 @@ class TutorialStep {
     required this.body,
     this.target,
     this.sidebar = TutorialSidebarAction.none,
+    this.keys = false,
   });
 
   final String title;
   final String body;
+
+  /// Shows the nsec and recovery code.
+  final bool keys;
 
   /// Spotlighted element, or null for a centered card.
   final TutorialTarget? target;
@@ -85,125 +90,41 @@ class TutorialStep {
   final TutorialSidebarAction sidebar;
 }
 
-/// The 12 steps with the PWA's text, targets and sidebar actions.
+/// The five steps with the PWA's text, targets and sidebar actions.
 const List<TutorialStep> kTutorialSteps = [
   TutorialStep(
     title: 'Nymchat Tutorial',
-    body:
-        'Take a quick tour so you know where important functionality is across '
-        'the app. You can skip anytime. And use our helpful chat bot @Nymbot or '
-        'the /help command in any channel to learn more.',
+    body: 'A quick look at the basics in five short steps. You can skip '
+        'anytime.',
   ),
   TutorialStep(
-    title: 'Your Nym',
-    body: 'Tap here to edit the nickname, avatar, banner, bio, and Bitcoin '
-        'lightning address for your Nym in this session. View the private key '
-        '(nsec) of the Nym and save it if you would like to reuse this same Nym '
-        'identity to login with it across devices. Beside it you will find your '
-        'post-quantum recovery code, the nympq1… code that makes your private '
-        'messages quantum-resistant. Save that one too and keep it with your '
-        'nsec: another device needs it to read those messages, and if every '
-        'device holding it is lost they cannot be recovered. '
-        'Long-pressing this area for '
-        '2 seconds will engage Panic Mode, which will encrypt all data with '
-        'multiple throwaway Nyms, overwrite all data with junk, and logout '
-        'immediately to make it difficult for anyone to access the data if you '
-        'need to quickly hide and protect yourself. If your identity is '
-        'encrypted, holding the Nymchat wordmark on the unlock screen for 2 '
-        'seconds does the same before you unlock.',
-    target: TutorialTarget.nymDisplay,
-    sidebar: TutorialSidebarAction.open,
-  ),
-  TutorialStep(
-    title: 'Connection',
-    body: 'The current relay connection status. Tap here to view network stats '
-        'such as the average latency, number of received events, and bandwidth '
-        'usage.',
-    target: TutorialTarget.statusIndicator,
-    sidebar: TutorialSidebarAction.open,
-  ),
-  TutorialStep(
-    title: 'Main Menu',
-    body: 'Get flair addon packs to change the styling of your messages and '
-        'nickname. Edit settings such as changing the app\'s theme, manage '
-        'blocked users and keywords, sorting geohash channels by proximity, and '
-        'much more. Logout to terminate the current session and start fresh '
-        'with a new identity.',
-    target: TutorialTarget.mainMenu,
-    sidebar: TutorialSidebarAction.open,
+    title: 'Save your keys',
+    body: 'There is no email or password reset, so lost keys cannot be '
+        'recovered. Tap your name in the menu to see these again. In an '
+        'emergency, hold your name for 2 seconds to wipe everything and log '
+        'out.',
+    keys: true,
   ),
   TutorialStep(
     title: 'Channels',
-    body: 'Browse and switch geohash or non-geohash channels. Use the search '
-        'feature to find and join geohash or non-geohash channels. Geohash is '
-        'for location-based chat using geohash codes (e.g., #w1, #dr5r). These '
-        'are bridged with Bitchat and can be sorted by proximity to your '
-        'location. Long-press a channel to favorite it to the top of the list '
-        'for easy access, or to hide/block it from the list if you don\'t want '
-        'to see it.',
+    body: 'Public chats, by topic or by place. Search to find one, or tap the '
+        'globe to explore the map.',
     target: TutorialTarget.channelList,
     sidebar: TutorialSidebarAction.open,
   ),
   TutorialStep(
-    title: 'Explore Geohash',
-    body: 'Tap the globe to explore geohash-only channels on a world map. Find '
-        'interesting channels to join based on location, see where other users '
-        'are active, and view heatmap, day/night, and geohash grid layers '
-        'showing where the most popular geohash channels are located around the '
-        'world.',
-    target: TutorialTarget.discoverIcon,
-    sidebar: TutorialSidebarAction.open,
-  ),
-  TutorialStep(
     title: 'Private Messages',
-    body: 'Your end-to-end encrypted one-on-one and group chat messages live '
-        'here. Tap the + symbol to start a new PM or group chat. Long-press an '
-        'existing PM or group chat to view options such as blocking the user, '
-        'or to close the conversation if you want to hide it from the list.',
+    body: 'End-to-end encrypted chats with one person or a group. Tap + to '
+        'start one.',
     target: TutorialTarget.pmList,
     sidebar: TutorialSidebarAction.open,
   ),
   TutorialStep(
-    title: 'Active Nyms',
-    body:
-        'See who is currently active. Tap a nym to PM them and more. This list '
-        'is based on recent activity and relay presence, not just who you '
-        'follow. It\'s a great way to discover and connect with active people '
-        'on the app!',
-    target: TutorialTarget.userList,
-    sidebar: TutorialSidebarAction.open,
-  ),
-  TutorialStep(
-    title: 'Messages',
-    body: 'Channel messages appear here. Long-press a message or click on a '
-        'nym\'s nickname for quick actions such as to react with emoji, '
-        'edit/delete your own message, zap a Bitcoin tip, start a PM, mention, '
-        'block and much more from the context menu.',
-    target: TutorialTarget.messagesContainer,
-    sidebar: TutorialSidebarAction.close,
-  ),
-  TutorialStep(
-    title: 'Compose',
-    body:
-        'Type your message, translate it in a different language, add emoji or '
-        'GIFs, or upload images/videos, share files via P2P, and more. Markdown '
-        'is supported. You can also type commands for other actions, such as '
-        'creating an away message and many more. Check out all of the available '
-        'commands by typing ?help to have our chat bot @Nymbot assist you or '
-        'the /help command in any channel.',
+    title: 'Say something',
+    body: 'Type your message here, or /help to see every command. Long-press a '
+        'message to react, reply and more.',
     target: TutorialTarget.composer,
-  ),
-  TutorialStep(
-    title: 'Share',
-    body: 'Invite others to a channel with a shareable link.',
-    target: TutorialTarget.shareButton,
-  ),
-  TutorialStep(
-    title: 'All set!',
-    body:
-        'That\'s it. Enjoy Nymchat! Check out all of the available commands by '
-        'typing ?help to have our chat bot @Nymbot assist you or the /help '
-        'command in any channel.',
+    sidebar: TutorialSidebarAction.close,
   ),
 ];
 
@@ -264,7 +185,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
   bool _nsecShown = false;
   bool _codeShown = false;
 
-  /// A fresh account mints its root while the tour is up, so the first step keeps checking briefly.
+  /// A fresh account mints its root while the tour is up, so the keys step keeps checking briefly.
   Timer? _codeWait;
   int _codeTries = 0;
 
@@ -286,7 +207,13 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
   @override
   void dispose() {
     _codeWait?.cancel();
-    widget.sidebar?.restore();
+    final sidebar = widget.sidebar;
+    if (sidebar != null) {
+      // The tree is locked during dispose, so the drawer goes back once this frame is done.
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) => sidebar.restore())
+        ..ensureVisualUpdate();
+    }
     _focus.dispose();
     super.dispose();
   }
@@ -373,6 +300,19 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
     });
   }
 
+  bool? _wasNarrow;
+
+  /// Folding or unfolding swaps the drawer for a fixed sidebar, so the step sets itself up again.
+  void _followFold(BuildContext context) {
+    final narrow = _narrow(context);
+    final before = _wasNarrow;
+    _wasNarrow = narrow;
+    if (before == null || before == narrow) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _enterStep(_index);
+    });
+  }
+
   EdgeInsets _safeInsets(BuildContext context) {
     final m = MediaQuery.of(context);
     return EdgeInsets.fromLTRB(
@@ -387,7 +327,9 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
   /// Steps without a target are always reachable.
   bool _reachable(int index) {
     final step = kTutorialSteps[index];
-    return step.target == null || TutorialTargets.rectOf(step.target!) != null;
+    if (step.target == null) return true;
+    final rect = TutorialTargets.rectOf(step.target!);
+    return rect != null && !rect.isEmpty;
   }
 
   void _next() {
@@ -443,6 +385,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
     final screen = MediaQuery.of(context).size;
 
     _scheduleMeasure();
+    _followFold(context);
 
     // Inflate the rect by 8px and clamp into the viewport.
     Rect? ring;
@@ -457,7 +400,19 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
       }
     }
 
-    return Focus(
+    // The Duo rail sits outside this overlay, so its buttons give way to Skip while the tour is up.
+    return DuoRailItems(
+      active: DuoScope.railOf(context),
+      priority: kDuoSheetPriority,
+      items: [
+        DuoRailItem(
+          id: 'tutorial-skip',
+          label: tr('Skip'),
+          icon: Icons.close,
+          onTap: widget.onDismiss,
+        ),
+      ],
+      child: Focus(
       focusNode: _focus,
       onKeyEvent: _onKey,
       child: Stack(
@@ -491,6 +446,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
                             : c.secondary.withValues(alpha: 0.3),
                         blurRadius: 30,
                         spreadRadius: 0,
+                        blurStyle: BlurStyle.outer,
                       ),
                     ],
                   ),
@@ -500,7 +456,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
           _positionedCard(c, ring, screen),
         ],
       ),
-    );
+    ));
   }
 
   /// Places the measured card below the ring if it fits, else above, else clamped on-screen near the bottom.
@@ -572,7 +528,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
               tr(step.body),
               style: TextStyle(color: c.text, fontSize: 13, height: 1.4),
             ),
-            if (_index == 0) ..._keysPanel(c),
+            if (step.keys) ..._keysPanel(c),
                   ],
                 ),
               ),
@@ -587,14 +543,16 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                _ghostPill(
-                  c,
-                  tr('Back'),
-                  key: const Key('tutorialPrevBtn'),
-                  enabled: _index != 0,
-                  onTap: _back,
-                ),
-                const SizedBox(width: 8),
+                if (_index != 0) ...[
+                  _ghostPill(
+                    c,
+                    tr('Back'),
+                    key: const Key('tutorialPrevBtn'),
+                    enabled: true,
+                    onTap: _back,
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 _ghostPill(
                   c,
                   _isFinal ? tr('Done') : tr('Next'),
@@ -610,7 +568,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
     );
   }
 
-  /// The nsec and recovery code on the first step, so they're saved first; signer logins get only the code.
+  /// The nsec and recovery code on the keys step; signer logins get only the code.
   List<Widget> _keysPanel(NymColors c) {
     final nsec = _nsec;
     final code = _code;

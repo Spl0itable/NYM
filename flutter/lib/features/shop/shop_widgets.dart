@@ -25,6 +25,10 @@ import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/nym_svg_bytes.dart';
 import 'avatar_ring.dart';
 
+final RegExp _thousands = RegExp(r'(?<=\d)(?=(\d{3})+$)');
+
+String shopSats(int sats) => '$sats'.replaceAll(_thousands, ',');
+
 /// Renders a catalog item's inline SVG tinted to [color] via `currentColor`.
 class ShopSvgIcon extends StatelessWidget {
   const ShopSvgIcon({
@@ -1060,7 +1064,7 @@ class ShopBundlePreview extends StatelessWidget {
               availability: ShopAvailability(
                 ShopAvailabilityState.available,
                 tr('Save {pct}% · {value} sats value',
-                    {'pct': savePct, 'value': value}),
+                    {'pct': savePct, 'value': shopSats(value)}),
               ),
             ),
           ),

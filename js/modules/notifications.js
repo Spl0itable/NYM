@@ -1140,6 +1140,7 @@ Object.assign(NYM.prototype, {
 
     _markConversationNotificationsSeen(convKey, tsSec) {
         if (!convKey) return;
+        this._closeSeenEventToasts();
         const V = typeof self !== 'undefined' ? self.NymNotifyView : null;
         const view = this._notifView();
         if (view.focused && view.thread && view.thread.key === convKey) {
@@ -1271,7 +1272,19 @@ Object.assign(NYM.prototype, {
         this._sendAppBadge(0);
     },
 
+    _closeSeenEventToasts() {
+        const open = this._etState && this._etState.toasts;
+        if (!(open && open.length) && !(this._etHeld && this._etHeld.length)) return;
+        if (this._etPruneQueued || typeof this._etPruneHidden !== 'function') return;
+        this._etPruneQueued = true;
+        this._frameOrTimer(() => {
+            this._etPruneQueued = false;
+            this._etPruneHidden();
+        });
+    },
+
     _doUpdateNotificationBadge() {
+        this._closeSeenEventToasts();
         if (typeof this._refreshThreadNewMarks === 'function') this._refreshThreadNewMarks();
         this._renderBellCount(this._appBadgeCount());
     },

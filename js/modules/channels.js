@@ -1380,7 +1380,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             locWrap.className = 'channel-location';
             const notGeo = document.createElement('span');
             notGeo.className = 'loc-country';
-            notGeo.textContent = 'Not a geohash';
+            notGeo.textContent = 'Public channel';
             locWrap.appendChild(notGeo);
             nodes.push(locWrap);
         }
@@ -2312,7 +2312,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
             const known = isGeo ? this._geoPlaceKnown(geoKey) : null;
             const cachedPlace = known && known.place;
-            const subText = bluetooth ? this.uiText('Bluetooth mesh') : (isGeo ? this._geoPlaceLabel(geoKey) : 'Not a geohash');
+            const subText = bluetooth ? this.uiText('Bluetooth mesh') : (isGeo ? this._geoPlaceLabel(geoKey) : 'Public channel');
             const tile = bluetooth ? window.NymMeshChannel.glyphSvg(10) : this._channelGlyphSvg(isGeo, 10);
             const rowName = bluetooth ? this.escapeHtml(window.NymMeshChannel.LABEL) : displayName;
 

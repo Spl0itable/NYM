@@ -6282,7 +6282,7 @@ Color channelBodyColor(NymColors c,
   if (!colorful && !flair) return c.messageText;
   final hue =
       own || !bitchatTheme ? null : bitchatUserColor(pubkey, isLight: c.isLight, contrast: contrast);
-  return hue ?? c.text;
+  return hue ?? (bitchatTheme ? c.primary : c.text);
 }
 
 Color channelBodyTextColor(NymColors c,

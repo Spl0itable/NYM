@@ -1,4 +1,10 @@
 (function () {
+    const meta = document.querySelector('meta[name="viewport"]');
+    const apple = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (meta && apple) meta.content += ', maximum-scale=1';
+})();
+
+(function () {
     const state = {
         steps: [],
         idx: 0,
@@ -23,72 +29,32 @@
         state.steps = [
             {
                 title: 'Nymchat Tutorial',
-                body: 'Take a quick tour so you know where important functionality is across the app. You can skip anytime. And use our helpful chat bot @Nymbot or the /help command in any channel to learn more.',
+                body: 'A quick look at the basics in five short steps. You can skip anytime.',
+                selector: null
+            },
+            {
+                title: 'Save your keys',
+                body: 'There is no email or password reset, so lost keys cannot be recovered. Tap your name in the menu to see these again. In an emergency, hold your name for 2 seconds to wipe everything and log out.',
                 selector: null,
                 keys: true
             },
             {
-                title: 'Your Nym',
-                body: 'Tap here to edit the nickname, avatar, banner, bio, and Bitcoin lightning address for your Nym in this session. View the private key (nsec) of the Nym and save it if you would like to reuse this same Nym identity to login with it across devices. Beside it you will find your post-quantum recovery code, the nympq1… code that makes your private messages quantum-resistant. Save that one too and keep it with your nsec: another device needs it to read those messages, and if every device holding it is lost they cannot be recovered. Long-pressing this area for 2 seconds will engage Panic Mode, which will encrypt all data with multiple throwaway Nyms, overwrite all data with junk, and logout immediately to make it difficult for anyone to access the data if you need to quickly hide and protect yourself. If your identity is encrypted, holding the Nymchat wordmark on the unlock screen for 2 seconds does the same before you unlock.',
-                selector: '.nym-display',
-                onBefore: ensureSidebarOpenOnMobile
-            },
-            {
-                title: 'Connection',
-                body: 'The current relay connection status. Tap here to view network stats such as the average latency, number of received events, and bandwidth usage.',
-                selector: '.status-indicator',
-                onBefore: ensureSidebarOpenOnMobile
-            },
-            {
-                title: 'Main Menu',
-                body: 'Get flair addon packs to change the styling of your messages and nickname. Edit settings such as changing the app\'s theme, manage blocked users and keywords, sorting geohash channels by proximity, and much more. Logout to terminate the current session and start fresh with a new identity.',
-                selector: (window.innerWidth > 1024 ? '.header-actions' : '.sidebar-actions'),
-                onBefore: () => { if (window.innerWidth <= 1024) return ensureSidebarOpenOnMobile(); }
-            },
-            {
                 title: 'Channels',
-                body: 'Browse and switch geohash or non-geohash channels. Use the search feature to find and join geohash or non-geohash channels. Geohash is for location-based chat using geohash codes (e.g., #w1, #dr5r). These are bridged with Bitchat and can be sorted by proximity to your location. Long-press a channel to favorite it to the top of the list for easy access, or to hide/block it from the list if you don\'t want to see it.',
+                body: 'Public chats, by topic or by place. Search to find one, or tap the globe to explore the map.',
                 selector: '#channelList',
                 onBefore: ensureSidebarOpenOnMobile
             },
             {
-                title: 'Explore Geohash',
-                body: 'Tap the globe to explore geohash-only channels on a world map. Find interesting channels to join based on location, see where other users are active, and view heatmap, day/night, and geohash grid layers showing where the most popular geohash channels are located around the world.',
-                selector: '.discover-icon',
-                onBefore: ensureSidebarOpenOnMobile
-            },
-            {
                 title: 'Private Messages',
-                body: 'Your end-to-end encrypted one‑on‑one and group chat messages live here. Tap the + symbol to start a new PM or group chat. Long-press an existing PM or group chat to view options such as blocking the user, or to close the conversation if you want to hide it from the list.',
+                body: 'End-to-end encrypted chats with one person or a group. Tap + to start one.',
                 selector: '#pmList',
                 onBefore: ensureSidebarOpenOnMobile
             },
             {
-                title: 'Active Nyms',
-                body: 'See who is currently active. Tap a nym to PM them and more. This list is based on recent activity and relay presence, not just who you follow. It\'s a great way to discover and connect with active people on the app!',
-                selector: '#userList',
-                onBefore: ensureSidebarOpenOnMobile
-            },
-            {
-                title: 'Messages',
-                body: 'Channel messages appear here. Long-press a message or click on a nym\'s nickname for quick actions such as to react with emoji, edit/delete your own message, zap a Bitcoin tip, start a PM, mention, block and much more from the context menu.',
-                selector: '#messagesContainer',
-                onBefore: ensureSidebarClosedOnMobile
-            },
-            {
-                title: 'Compose',
-                body: 'Type your message, translate it in a different language, add emoji or GIFs, or upload images/videos, share files via P2P, and more. Markdown is supported. You can also type commands for other actions, such as creating an away message and many more. Check out all of the available commands by typing ?help to have our chat bot @Nymbot assist you or the /help command in any channel.',
-                selector: '.input-container'
-            },
-            {
-                title: 'Share',
-                body: 'Invite others to a channel with a shareable link.',
-                selector: '#shareChannelBtn'
-            },
-            {
-                title: 'All set!',
-                body: 'That\'s it. Enjoy Nymchat! Check out all of the available commands by typing ?help to have our chat bot @Nymbot assist you or the /help command in any channel.',
-                selector: null,
+                title: 'Say something',
+                body: 'Type your message here, or /help to see every command. Long-press a message to react, reply and more.',
+                selector: '.input-container',
+                onBefore: ensureSidebarClosedOnMobile,
                 final: true
             }
         ];
@@ -194,6 +160,12 @@
         return $(step.selector) || null;
     }
 
+    function targetShown(target) {
+        if (!target || !target.getBoundingClientRect) return false;
+        const rect = target.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    }
+
     function positionStep() {
         const step = state.steps[state.idx];
         const target = getTargetEl(step);
@@ -201,6 +173,7 @@
         const card = state.card;
 
         highlight.style.display = 'none';
+        card.parentElement?.classList.toggle('no-target', !target);
         const ov = card.parentElement ? getComputedStyle(card.parentElement) : null;
         const inset = (k) => (ov ? parseFloat(ov[k]) || 0 : 0);
         const minTop = 12 + inset('paddingTop');
@@ -273,7 +246,7 @@
         }
     }
 
-    // The nsec and nympq1 code on the first step; signer logins only have a recovery code to show.
+    // The nsec and nympq1 code on the keys step; signer logins only have a recovery code to show.
     function renderKeys(show) {
         const panel = document.getElementById('tutorialKeys');
         if (!panel) return;
@@ -410,7 +383,7 @@
         while (guard++ < state.steps.length) {
             const step = state.steps[state.idx];
             const target = getTargetEl(step);
-            if (!step.selector || (target && target.getBoundingClientRect)) break;
+            if (!step.selector || targetShown(target)) break;
             if (state.idx >= state.steps.length - 1) break;
             state.idx++;
         }
@@ -422,7 +395,7 @@
         while (guard++ < state.steps.length) {
             const step = state.steps[state.idx];
             const target = getTargetEl(step);
-            if (!step.selector || (target && target.getBoundingClientRect)) break;
+            if (!step.selector || targetShown(target)) break;
             if (state.idx <= 0) break;
             state.idx--;
         }
@@ -431,9 +404,11 @@
 
     function startTutorial() {
         if (state.started) return;
-        // Don't start while the initial setup modal is open.
-        const setupActive = document.getElementById('setupModal')?.classList.contains('active');
-        if (setupActive) return;
+        if (tourSeen() && !state.forced) return;
+        if (!screenClear()) {
+            startWhenClear();
+            return;
+        }
 
         buildSteps();
 
@@ -529,16 +504,33 @@
         } catch (_) { return []; }
     };
 
-    window.maybeStartTutorial = function (force = false) {
+    function tourSeen() {
         try {
-            if (!force) {
-                const seen = (window.NymAccounts && typeof window.NymAccounts.tutorialSeen === 'function' ? window.NymAccounts.tutorialSeen((k) => localStorage.getItem(k)) : localStorage.getItem('nym_tutorial_seen') === 'true');
-                if (seen) return;
-            }
-            setTimeout(() => startTutorial(), 300);
-        } catch (_) {
-            setTimeout(() => startTutorial(), 300);
-        }
+            return !!(window.NymAccounts && typeof window.NymAccounts.tutorialSeen === 'function' ? window.NymAccounts.tutorialSeen((k) => localStorage.getItem(k)) : localStorage.getItem('nym_tutorial_seen') === 'true');
+        } catch (_) { return false; }
+    }
+
+    function screenClear() {
+        if (document.hidden) return false;
+        if (document.getElementById('setupModal')?.classList.contains('active')) return false;
+        try {
+            if (window.nym && typeof nym._etTopDialog === 'function' && nym._etTopDialog()) return false;
+            if (window.nym && typeof nym._pqComposerBusy === 'function' && nym._pqComposerBusy()) return false;
+        } catch (_) { }
+        return true;
+    }
+
+    function startWhenClear() {
+        clearTimeout(state._clearTimer);
+        state._clearTimer = setTimeout(() => startTutorial(), 700);
+    }
+
+    window.maybeStartTutorial = function (force = false) {
+        if (state.started) return;
+        state.forced = !!force;
+        if (!force && tourSeen()) return;
+        clearTimeout(state._clearTimer);
+        state._clearTimer = setTimeout(() => startTutorial(), 300);
     };
 })();
 
@@ -4972,7 +4964,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1182;
+const NYMCHAT_BUILD = 1183;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -5317,7 +5309,7 @@ async function checkSavedConnection() {
             }
 
             // Wait for synced settings so a returning user isn't re-prompted.
-            startOnboardingWhenHydrated();
+            startOnboardingWhenHydrated(!!(resume && resume.fresh));
 
             restoreBootView(bootView);
 
@@ -5670,7 +5662,7 @@ async function initializeNym() {
         if (typeof nym._notifTapsReady === 'function') nym._notifTapsReady();
 
         // Wait for synced settings so a returning user isn't re-prompted.
-        startOnboardingWhenHydrated();
+        startOnboardingWhenHydrated(!nostrLoginActive && !isDeveloperLogin);
 
     } catch (error) {
         enterBtn.disabled = false;
@@ -6667,7 +6659,8 @@ function nostrLogout() {
 
 
 // Defer the tutorial and Nymbot welcome until synced settings load; each self-gates on its flag.
-function startOnboardingWhenHydrated() {
+function startOnboardingWhenHydrated(brandNew = false) {
+    if (brandNew) window.maybeStartTutorial(false);
     const run = () => {
         window.maybeStartTutorial(false);
         if (nym && typeof nym._maybeSendBotWelcomePM === 'function') nym._maybeSendBotWelcomePM();

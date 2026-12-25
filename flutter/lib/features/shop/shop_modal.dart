@@ -131,6 +131,12 @@ class _ShopModalState extends ConsumerState<ShopModal> {
             children: [
               _header(c),
               _tabs(c),
+              if (_tab == ShopTab.inventory)
+                Padding(
+                  key: const ValueKey('shopRecovery'),
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                  child: _recoveryRow(c),
+                ),
               _body(c),
             ],
           ),
@@ -180,7 +186,7 @@ class _ShopModalState extends ConsumerState<ShopModal> {
   }
 
   Widget _header(NymColors c) {
-    // Header is a column: title block above a full-width recovery row; the close chip floats separately.
+    // Header is a column: title block and subtitle; the close chip floats separately.
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(24),
@@ -243,8 +249,6 @@ class _ShopModalState extends ConsumerState<ShopModal> {
               ),
             ),
           ),
-          const SizedBox(height: 15),
-          _recoveryRow(c),
         ],
       ),
     );
@@ -1004,18 +1008,13 @@ class _ShopItemCard extends StatelessWidget {
               decoration: BoxDecoration(
                 border: Border(top: BorderSide(color: c.glassBorder)),
               ),
-              child: MediaQuery.textScalerOf(context).scale(10) > 15
-                  ? Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _footerChildren(c, wrap: true),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: _footerChildren(c),
-                    ),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: _footerChildren(c),
+              ),
             ),
         ],
       ),
@@ -1038,13 +1037,13 @@ class _ShopItemCard extends StatelessWidget {
   }
 
   /// Footer order: price, BUY, GIFT.
-  List<Widget> _footerChildren(NymColors c, {bool wrap = false}) {
+  List<Widget> _footerChildren(NymColors c) {
     // Scales down so a long price never overflows.
-    final priceText = FittedBox(
+    final Widget price = FittedBox(
       fit: BoxFit.scaleDown,
       alignment: Alignment.centerLeft,
       child: Text(
-        tr('⚡ {price} sats', {'price': item.price}),
+        tr('⚡ {price} sats', {'price': shopSats(item.price)}),
         style: const TextStyle(
           color: Color(0xFFF7931A),
           fontWeight: FontWeight.bold,
@@ -1052,7 +1051,6 @@ class _ShopItemCard extends StatelessWidget {
         ),
       ),
     );
-    final Widget price = wrap ? priceText : Flexible(child: priceText);
     // Owned wins over the availability label.
     if (owned && !_isBundle) {
       // Regular owned items can be gifted; limited owned items can't.
@@ -1080,8 +1078,14 @@ class _ShopItemCard extends StatelessWidget {
     if (purchasesDisabled) return [price];
     return [
       price,
-      _OrangePillButton(label: tr('BUY'), onTap: onBuy),
-      _OrangePillButton(label: tr('GIFT'), onTap: onGift),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          _OrangePillButton(label: tr('BUY'), onTap: onBuy),
+          _OrangePillButton(label: tr('GIFT'), onTap: onGift),
+        ],
+      ),
     ];
   }
 
@@ -1580,7 +1584,7 @@ class _RecipientPubkeyDialogState extends State<_RecipientPubkeyDialog> {
             ),
             if (widget.showPrice)
               Text(
-                tr('{price} sats', {'price': widget.item.price}),
+                tr('{price} sats', {'price': shopSats(widget.item.price)}),
                 style: const TextStyle(
                   color: Color(0xFFF7931A),
                   fontWeight: FontWeight.w600,
@@ -1972,11 +1976,11 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
           Text(
             recipient != null
                 ? tr('Price: {price} sats — gift to {pk}...', {
-                    'price': widget.item.price,
+                    'price': shopSats(widget.item.price),
                     'pk': recipient.substring(0, 8),
                   })
                 : tr('Price: {price} sats',
-                    {'price': widget.item.price}),
+                    {'price': shopSats(widget.item.price)}),
             style: TextStyle(color: c.warning, fontSize: 12),
           ),
           const SizedBox(height: 16),

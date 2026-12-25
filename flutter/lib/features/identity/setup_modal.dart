@@ -35,6 +35,7 @@ import 'key_backup/key_backup_ui.dart';
 import 'key_backup/passkey_backup_service.dart';
 import 'modal_chrome.dart';
 import 'nip46_service.dart';
+import 'setup_backdrop.dart';
 import '../../widgets/common/nym_field.dart';
 import '../media_notes/profile_image.dart';
 import '../messages/avif.dart' show avifUploadRefusal;
@@ -50,10 +51,13 @@ TapGestureRecognizer _linkTap(String url) {
 
 /// First-run setup: optional profile then Enter for an ephemeral identity, or Nostr login; images upload at pick time.
 class SetupModal extends ConsumerStatefulWidget {
-  const SetupModal({super.key, required this.onComplete});
+  const SetupModal({super.key, required this.onComplete, this.onCreated});
 
   /// Called after identity creation or login starts so the gate advances.
   final VoidCallback onComplete;
+
+  /// Called just before [onComplete] when the identity was made here.
+  final VoidCallback? onCreated;
 
   @override
   ConsumerState<SetupModal> createState() => _SetupModalState();
@@ -247,6 +251,7 @@ class _SetupModalState extends ConsumerState<SetupModal> {
     );
 
     if (!mounted) return;
+    if (nym.isEmpty || !isReservedNick(nym)) widget.onCreated?.call();
     _complete();
   }
 
@@ -396,7 +401,7 @@ class _SetupModalState extends ConsumerState<SetupModal> {
     // Borderless, full-screen, with the inner column capped at 500 or 90% width.
     return Material(
       color: c.bg,
-      child: SafeArea(
+      child: SetupBackdrop(child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -430,7 +435,7 @@ class _SetupModalState extends ConsumerState<SetupModal> {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 
@@ -504,20 +509,11 @@ class _SetupModalState extends ConsumerState<SetupModal> {
       const SizedBox(height: NymSpace.s4),
       KeyedSubtree(
         key: const Key('setupEnterBtn'),
-        child: ModalChrome.sendButton(
+        child: ModalChrome.launchButton(
           c,
           tr('Enter Nymchat'),
           _busy ? null : _enter,
-          fullWidth: true,
-          large: true,
-          child: _busy
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: c.primary),
-                )
-              : null,
+          busy: _busy,
         ),
       ),
       const SizedBox(height: NymSpace.s3),

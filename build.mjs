@@ -182,7 +182,8 @@ async function run() {
   for (const file of await walk(path.join(root, 'css'))) {
     if (!file.endsWith('.css')) continue;
     const rel = toPosix(path.relative(root, file));
-    const src = await fs.readFile(file, 'utf8');
+    let src = await fs.readFile(file, 'utf8');
+    for (const [orig, hashed] of assetMap) src = src.split('/' + orig).join('/' + hashed);
     const { code, warnings } = await transform(src, { loader: 'css', minify: true, legalComments: 'none' });
     if (warnings.length) {
       const w = warnings[0];

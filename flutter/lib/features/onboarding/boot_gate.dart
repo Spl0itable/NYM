@@ -20,6 +20,7 @@ import '../i18n/localization_service.dart';
 import '../identity/setup_modal.dart';
 import '../identity/vault_settings_modal.dart';
 import '../notifications/background_catch_up.dart';
+import '../toasts/event_toast_center.dart';
 import 'composer_quiet.dart';
 import 'tutorial_overlay.dart';
 
@@ -52,6 +53,7 @@ class _BootGateState extends ConsumerState<BootGate> {
       !hasChosenIdentity(ref.read(keyValueStoreProvider));
 
   bool _firstIdentity = false;
+  bool _brandNew = false;
 
   bool _noOtherIdentity() => !AccountLogic.hasOtherIdentity(
       ref.read(accountsProvider)?.changes.value);
@@ -93,7 +95,10 @@ class _BootGateState extends ConsumerState<BootGate> {
               child: Consumer(
                 builder: (context, ref, _) {
                   ref.watch(i18nVersionProvider);
-                  return SetupModal(onComplete: _onSetupComplete);
+                  return SetupModal(
+                    onComplete: _onSetupComplete,
+                    onCreated: () => _brandNew = true,
+                  );
                 },
               ),
             ),
@@ -125,12 +130,14 @@ class _BootGateState extends ConsumerState<BootGate> {
         ),
       );
     }
-    return const _ShellWithTutorial();
+    return _ShellWithTutorial(brandNew: _brandNew);
   }
 }
 
 class _ShellWithTutorial extends ConsumerStatefulWidget {
-  const _ShellWithTutorial();
+  const _ShellWithTutorial({this.brandNew = false});
+
+  final bool brandNew;
 
   @override
   ConsumerState<_ShellWithTutorial> createState() => _ShellWithTutorialState();
@@ -142,7 +149,8 @@ class _ShellWithTutorialState extends ConsumerState<_ShellWithTutorial> {
   @override
   void initState() {
     super.initState();
-    // Wait for synced settings so a tutorial already seen on another device isn't shown again; the controller falls back after 10s.
+    // A new identity has nothing synced to wait for; any other waits so a tutorial seen on another device isn't shown again.
+    if (widget.brandNew && !_tutorialSeen()) _startTutorial();
     unawaited(_startOnboardingWhenHydrated());
   }
 
@@ -170,23 +178,45 @@ class _ShellWithTutorialState extends ConsumerState<_ShellWithTutorial> {
     _startTutorialAndPrompts();
   }
 
+  bool _tourStarted = false;
+
+  bool _tutorialSeen() {
+    final kv = ref.read(keyValueStoreProvider);
+    return kv.getString(StorageKeys.tutorialSeen) == 'true' ||
+        kv.getBool(StorageKeys.tutorialSeen, defaultValue: false) ||
+        AccountLogic.hasOtherIdentity(
+            ref.read(accountsProvider)?.changes.value);
+  }
+
+  void _startTutorial() {
+    if (_tourStarted) return;
+    _tourStarted = true;
+    // Pre-translate the whole tutorial; the static overlay only re-renders via the i18n watch.
+    LocalizationService.instance.prime(tutorialStringsForPretranslate());
+    _tutorialDelay = Timer(const Duration(milliseconds: 300), _openWhenClear);
+  }
+
+  bool _screenClear() =>
+      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      !EventToastCenter.instance.observer.anyOpen &&
+      !composerHoldsDraft();
+
+  void _openWhenClear() {
+    if (!mounted || _tutorialSeen()) return;
+    if (!_screenClear()) {
+      _tutorialDelay =
+          Timer(const Duration(milliseconds: 700), _openWhenClear);
+      return;
+    }
+    setState(() => _showTutorial = true);
+  }
+
   /// Runs after settings hydrate: the tutorial-seen gate and the deferred encrypt-at-rest prompt.
   void _startTutorialAndPrompts() {
     if (!mounted) return;
     // Skip if seen, including a flag just restored from remote settings.
-    final kv = ref.read(keyValueStoreProvider);
-    final seen = kv.getString(StorageKeys.tutorialSeen) == 'true' ||
-        kv.getBool(StorageKeys.tutorialSeen, defaultValue: false) ||
-        AccountLogic.hasOtherIdentity(
-            ref.read(accountsProvider)?.changes.value);
-    if (!seen) {
-      // Pre-translate the whole tutorial; the static overlay only re-renders via the i18n watch.
-      LocalizationService.instance.prime(tutorialStringsForPretranslate());
-      // 300ms settle delay before starting.
-      _tutorialDelay = Timer(const Duration(milliseconds: 300), () {
-        if (mounted) setState(() => _showTutorial = true);
-      });
-    }
+    final seen = !_tourStarted && _tutorialSeen();
+    if (!seen) _startTutorial();
     // Encrypt-at-rest offer, 2.5s after hydration so the synced flag has landed; never over the tutorial.
     _encryptPromptDelay = Timer(const Duration(milliseconds: 2500), () {
       if (mounted) unawaited(_maybePromptEncryptAtRest());

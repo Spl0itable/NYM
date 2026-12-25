@@ -212,8 +212,10 @@
 
 .shop-item-price {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: 10px 12px;
     margin-top: 10px;
     padding-top: 10px;
     border-top: 1px solid var(--glass-border);
@@ -223,6 +225,12 @@
     color: var(--lightning);
     font-size: 16px;
     font-weight: bold;
+    white-space: nowrap;
+}
+
+.shop-item-buttons {
+    display: flex;
+    gap: 10px;
 }
 
 .shop-buy-btn {
@@ -1608,11 +1616,18 @@ body:not(.chat-bubbles) .message.supporter-style {
 }
 
 .shop-recovery {
-    width: 100%;
-    margin-left: 0 !important;
+    display: flex;
+    gap: 10px;
+    padding: 16px 20px 0;
+}
+
+.shop-recovery.nm-hidden {
+    display: none;
 }
 
 .shop-recovery input {
+    flex: 1;
+    min-width: 0;
     padding: 7px 12px;
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid var(--glass-border);

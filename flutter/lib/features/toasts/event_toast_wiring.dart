@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -17,6 +19,7 @@ import 'event_toasts.dart';
 import 'toast_center.dart';
 
 PointerRoute? _pointerHook;
+List<ProviderSubscription<Object?>> _seenSubs = const [];
 KeyEventCallback? _keyHook;
 
 void installEventToasts(
@@ -45,6 +48,16 @@ void installEventToasts(
 
   _keyHook = onKey;
   HardwareKeyboard.instance.addHandler(onKey);
+  for (final s in _seenSubs) {
+    s.close();
+  }
+  void onSeenChanged(Object? _, Object? _) => scheduleMicrotask(et.pruneHidden);
+  _seenSubs = [
+    c.listen<Object?>(
+        appStateProvider.select((s) => s.view), onSeenChanged),
+    c.listen<Object?>(activeThreadProvider, onSeenChanged),
+    c.listen<Object?>(notificationHistoryProvider, onSeenChanged),
+  ];
   et.viewOf = () {
     final ctl = c.read(nostrControllerProvider);
     var call = false;

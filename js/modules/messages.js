@@ -5027,7 +5027,7 @@ Object.assign(NYM.prototype, {
 
         if (filteredMessages.length === 0) {
             // Shimmer first; if nothing loads, settle into a note that clears when a message arrives.
-            this._showMessageSkeleton(container, () => this._appendEmptyNote(container, this._channelEmptyText(displayName)));
+            this._showMessageSkeleton(container, () => this._appendEmptyNote(container, this._channelEmptyText(displayName), true), storageKey);
             this.renderChannelPolls();
             return;
         }
@@ -5205,20 +5205,23 @@ Object.assign(NYM.prototype, {
     },
 
     // settleFn runs once after a grace period if no real message arrived; a message clears everything sooner.
-    _showMessageSkeleton(container, settleFn) {
+    _showMessageSkeleton(container, settleFn, key) {
         if (!container) return;
         if (container.querySelector('.message[data-message-id]')) return;
         this._clearMessageSkeleton(container);
         container.appendChild(this._buildMessageSkeleton());
+        if (!this._emptyFeedsSeen) this._emptyFeedsSeen = new Set();
+        const again = !!key && this._emptyFeedsSeen.has(key);
         container._skelTimer = setTimeout(() => {
             container._skelTimer = null;
             const hadReal = !!container.querySelector('.message[data-message-id]');
             const sk = container.querySelector(':scope > .msg-skeleton');
             if (sk) sk.remove();
+            if (key) this._emptyFeedsSeen[hadReal ? 'delete' : 'add'](key);
             if (!hadReal && typeof settleFn === 'function') {
                 try { settleFn(); } catch (_) { }
             }
-        }, this._msgSkeletonSettleMs || 3000);
+        }, again ? 400 : (this._msgSkeletonSettleMs || 3000));
     },
 
     _clearMessageSkeleton(container) {
@@ -5261,20 +5264,44 @@ Object.assign(NYM.prototype, {
         const container = document.getElementById('messagesContainer');
         if (!container) return;
         if (container._emptyNote) {
-            container._emptyNote.textContent = this._channelEmptyText(this.currentGeohash ? `#${this.currentGeohash}` : `#${this.currentChannel}`);
+            container._emptyNote.querySelector('.msg-empty-text').textContent = this._channelEmptyText(this.currentGeohash ? `#${this.currentGeohash}` : `#${this.currentChannel}`);
             return;
         }
         this._applyDirectHistoryNote(container);
     },
 
+    _emptyChannelActions() {
+        const row = document.createElement('div');
+        row.className = 'msg-empty-actions';
+        const add = (label, run, main) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'msg-empty-action' + (main ? ' primary' : '');
+            b.textContent = this.uiText(label);
+            b.addEventListener('click', run);
+            row.appendChild(b);
+        };
+        add('Say hi', () => {
+            const input = document.getElementById('messageInput');
+            if (input) input.focus();
+        }, true);
+        add('Invite people', () => this.shareChannel());
+        add('Explore channels', () => this.showGeohashExplorer());
+        return row;
+    },
+
     // Tracked so displayMessage can drop it when a message arrives.
-    _appendEmptyNote(container, text) {
+    _appendEmptyNote(container, text, actions = false) {
         if (!container) return;
         if (container.querySelector('.message[data-message-id]')) return;
         if (container._emptyNote) container._emptyNote.remove();
         const note = document.createElement('div');
         note.className = 'msg-empty-note';
-        note.textContent = text;
+        const line = document.createElement('div');
+        line.className = 'msg-empty-text';
+        line.textContent = text;
+        note.appendChild(line);
+        if (actions) note.appendChild(this._emptyChannelActions());
         container.appendChild(note);
         container._emptyNote = note;
     },
@@ -5295,7 +5322,7 @@ Object.assign(NYM.prototype, {
 
         if (messages.length === 0) {
             // Columns render through here while still empty; shimmer, then settle into a note.
-            this._showMessageSkeleton(container, () => this._appendEmptyNote(container, 'No recent messages'));
+            this._showMessageSkeleton(container, () => this._appendEmptyNote(container, 'No recent messages'), storageKey);
             return;
         }
 

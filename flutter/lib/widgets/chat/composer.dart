@@ -150,6 +150,17 @@ String composerHint(ChatView view, ActiveThread? thread,
   return tr('Message, / for commands, ? for Nymbot...');
 }
 
+final RegExp _hintBreak = RegExp(r'\s*[,，、،፣]\s*|\s+[–—]\s+');
+
+/// The full hint, then ever shorter cuts of it at its own punctuation.
+List<String> composerHintSteps(String hint) => [
+      hint,
+      for (final cut in _hintBreak.allMatches(hint).toList().reversed)
+        if (hint.substring(0, cut.start).trim() case final head
+            when head.isNotEmpty)
+          '$head...',
+    ];
+
 class ComposerOverhangInset extends ConsumerWidget {
   const ComposerOverhangInset({super.key, required this.child});
 
@@ -2281,7 +2292,8 @@ class _ComposerState extends ConsumerState<Composer>
   bool _rowPhone = false;
   double _rowGap = 10;
   double _pillT = 0;
-  double _textStart = 37;
+  // Where the text lands under the second toolbar glyph, before the real glyph is measured.
+  double _textStart = 37 + (formatToolSize.width - 28) * 1.5;
   bool _textStartQueued = false;
   final _translateGlyphKey = GlobalKey();
 
@@ -2654,6 +2666,41 @@ class _ComposerState extends ConsumerState<Composer>
     return _lineHeight;
   }
 
+  double? _hintRoom;
+  bool _hintRoomQueued = false;
+
+  void _queueHintRoom(double pad) {
+    if (_hintRoomQueued || _controller.text.isNotEmpty) return;
+    _hintRoomQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _hintRoomQueued = false;
+      if (!mounted || _controller.text.isNotEmpty) return;
+      final box = _liveBox(_fieldKey);
+      if (box == null || !box.hasSize) return;
+      final room = box.size.width - pad;
+      if (_hintRoom != null && (_hintRoom! - room).abs() < 0.5) return;
+      setState(() => _hintRoom = room);
+    });
+  }
+
+  String _fittedHint(String hint, TextStyle style, TextScaler scaler) {
+    final room = _hintRoom;
+    if (room == null || room <= 0) return hint;
+    final steps = composerHintSteps(hint);
+    for (final step in steps) {
+      final painter = TextPainter(
+        text: TextSpan(text: step, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      if (width <= room) return step;
+    }
+    return steps.last;
+  }
+
   Widget _textField(
       BuildContext context, bool inputEnabled, double topRadius) {
     final c = context.nym;
@@ -2712,6 +2759,14 @@ class _ComposerState extends ConsumerState<Composer>
         conn: conn);
     final meshCue = conn.startsWith('mesh') &&
         hint == tr(ComposerConnStrings.cueFor(conn));
+    final hintPad =
+        (_pillOn ? _pillTextPad : 16.0) + (_pillWanted ? 16.0 : 38.0);
+    _queueHintRoom(hintPad + (meshCue ? 16 : 0));
+    final shownHint = _fittedHint(
+        hint,
+        (Theme.of(context).textTheme.bodyLarge ?? const TextStyle())
+            .copyWith(fontSize: fontSize),
+        mq.textScaler);
     final field = ImagePasteScope(
       limit: _maxUploadBytes,
       onImage: _pasteImage,
@@ -2770,7 +2825,7 @@ class _ComposerState extends ConsumerState<Composer>
         isDense: true,
         visualDensity: VisualDensity.standard,
         // Inside an open thread the composer replies into it, so the placeholder says so.
-        hintText: meshCue ? null : hint,
+        hintText: meshCue ? null : shownHint,
         hint: meshCue
             ? Row(
                 key: const ValueKey('composerConnCue'),
@@ -2781,7 +2836,7 @@ class _ComposerState extends ConsumerState<Composer>
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
-                      hint,
+                      shownHint,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -2856,12 +2911,32 @@ class _ComposerState extends ConsumerState<Composer>
               offset: const Offset(0, 8)),
         ],
       ),
-      child: Scrollbar(
-        controller: _fieldScroll,
-        thumbVisibility: true,
-        child: stack,
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: _keepDraftEnd,
+        child: Scrollbar(
+          controller: _fieldScroll,
+          thumbVisibility: true,
+          child: stack,
+        ),
       ),
     );
+  }
+
+  double _draftExtent = 0;
+
+  bool _keepDraftEnd(ScrollMetricsNotification n) {
+    final m = n.metrics;
+    final before = _draftExtent;
+    _draftExtent = m.maxScrollExtent;
+    final sel = _controller.selection;
+    if (before > 0 &&
+        m.maxScrollExtent > before &&
+        m.pixels >= before - 1 &&
+        sel.isCollapsed &&
+        sel.end == _controller.text.length) {
+      _fieldScroll.jumpTo(m.maxScrollExtent);
+    }
+    return false;
   }
 
   Widget _translateButton(BuildContext context) {
@@ -4522,8 +4597,8 @@ class _TranslateInputButtonState extends State<_TranslateInputButton>
             // Opaque is load-bearing: nothing else here hit-tests, so taps fell through.
             behavior: HitTestBehavior.opaque,
             child: Container(
-              width: 28,
-              height: 26,
+              width: formatToolSize.width,
+              height: formatToolSize.height,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: _hover && widget.enabled

@@ -273,7 +273,7 @@
         _etPruneHidden() {
             const gone = (tok) => {
                 const n = this._etEntries && this._etEntries.get(tok);
-                return !n || this._etEntryHidden(n);
+                return !n || n.viewed || this._etEntryHidden(n) || this._etSees(n);
             };
             if (Array.isArray(this._etHeld) && this._etHeld.length) {
                 this._etHeld = this._etHeld.filter((e) => {

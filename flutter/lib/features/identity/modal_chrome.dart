@@ -131,29 +131,29 @@ class ModalChrome {
     VoidCallback? onTap, {
     bool danger = false,
     bool fullWidth = false,
-    bool large = false,
     Widget? child,
   }) {
-    if (!large) {
-      return DialogButton(
-        label: label,
-        onTap: onTap,
-        role: danger ? DialogButtonRole.danger : DialogButtonRole.primary,
-        fullWidth: fullWidth,
-        child: child,
-      );
-    }
-    final btn = HitSlop(
-      child: _SendButton(
-        c: c,
-        label: label,
-        onTap: onTap,
-        danger: danger,
-        large: large,
-        child: child,
-      ),
+    return DialogButton(
+      label: label,
+      onTap: onTap,
+      role: danger ? DialogButtonRole.danger : DialogButtonRole.primary,
+      fullWidth: fullWidth,
+      child: child,
     );
-    return fullWidth ? SizedBox(width: double.infinity, child: btn) : btn;
+  }
+
+  /// The homepage's green-to-cyan launch pill, full width.
+  static Widget launchButton(
+    NymColors c,
+    String label,
+    VoidCallback? onTap, {
+    bool busy = false,
+  }) {
+    return SizedBox(
+      width: double.infinity,
+      child: _LaunchButton(
+          light: c.isLight, label: label, onTap: onTap, busy: busy),
+    );
   }
 
   static Widget iconButton(NymColors c, String label, VoidCallback? onTap) {
@@ -238,43 +238,40 @@ class _FocusRingState extends State<_FocusRing> {
   }
 }
 
-class _SendButton extends StatefulWidget {
-  const _SendButton({
-    required this.c,
+class _LaunchButton extends StatefulWidget {
+  const _LaunchButton({
+    required this.light,
     required this.label,
     required this.onTap,
-    required this.danger,
-    this.large = false,
-    this.child,
+    required this.busy,
   });
 
-  final NymColors c;
+  final bool light;
   final String label;
   final VoidCallback? onTap;
-  final bool danger;
-  final bool large;
-  final Widget? child;
+  final bool busy;
 
   @override
-  State<_SendButton> createState() => _SendButtonState();
+  State<_LaunchButton> createState() => _LaunchButtonState();
 }
 
-class _SendButtonState extends State<_SendButton> {
+class _LaunchButtonState extends State<_LaunchButton> {
   bool _hover = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.c;
-    final danger = widget.danger;
+    final light = widget.light;
     final enabled = widget.onTap != null;
     final hovered = _hover && enabled;
-    final fill = danger
-        ? c.danger.withValues(alpha: hovered ? 0.18 : 0.1)
-        : c.primaryA(hovered ? 0.18 : 0.1);
-    final border = danger ? c.danger.withValues(alpha: 0.35) : c.primaryA(0.3);
-    final fg = danger ? c.danger : c.primary;
-    return Opacity(
-      opacity: enabled ? 1 : 0.35,
+    final still = MediaQuery.of(context).disableAnimations;
+    final lifted = hovered && !_pressed && !still;
+    final duration = still ? Duration.zero : NymMotion.transition;
+    final fg = light ? Colors.white : const Color(0xFF021A0E);
+    final glow = light ? const Color(0x47008C46) : const Color(0x5900FF88);
+    return Semantics(
+      button: true,
+      enabled: enabled,
       child: MouseRegion(
         cursor:
             enabled ? SystemMouseCursors.click : SystemMouseCursors.forbidden,
@@ -282,39 +279,92 @@ class _SendButtonState extends State<_SendButton> {
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: NymThemeSwap.motion(context, NymMotion.transition),
-            curve: NymMotion.curve,
-            height: widget.large ? 52 : 42,
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: widget.large ? NymRadius.rmd : NymRadius.rsm,
-              border: Border.all(color: border),
-              boxShadow: hovered
-                  ? [
-                      BoxShadow(
-                        color: danger
-                            ? c.danger.withValues(alpha: 0.15)
-                            : c.primaryA(0.1),
-                        blurRadius: 15,
-                      ),
-                    ]
-                  : null,
-            ),
-            // Center with widthFactor keeps the pill shrink-wrapped instead of filling the row.
-            child: Center(
-              widthFactor: 1,
-              child: widget.child ??
-                  Text(
-                    widget.label.toUpperCase(),
-                    style: TextStyle(
-                      color: fg,
-                      fontSize: widget.large ? NymType.lg : 12,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: widget.large ? 2 : 1.5,
-                    ),
+          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          child: Opacity(
+            opacity: enabled ? 1 : 0.7,
+            child: AnimatedContainer(
+              duration: NymThemeSwap.motion(
+                  context, still ? Duration.zero : NymMotion.transition),
+              curve: NymMotion.curve,
+              constraints: const BoxConstraints(minHeight: 52),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
+              transform: Matrix4.translationValues(0, lifted ? -2 : 0, 0),
+              decoration: BoxDecoration(
+                borderRadius: const BorderRadius.all(Radius.circular(999)),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  stops: const [0, 0.55, 1],
+                  colors: light
+                      ? const [
+                          Color(0xFF00A347),
+                          Color(0xFF00916F),
+                          Color(0xFF0077A8),
+                        ]
+                      : const [
+                          Color(0xFF2BFF88),
+                          Color(0xFF00F0B0),
+                          Color(0xFF00D4FF),
+                        ],
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: glow,
+                    blurRadius: hovered ? 40 : 30,
+                    spreadRadius: -10,
+                    offset: Offset(0, hovered ? 16 : 10),
                   ),
+                  BoxShadow(
+                    color: Color(hovered ? 0x6600FF8C : 0x4000FF8C),
+                    spreadRadius: 1,
+                  ),
+                ],
+              ),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: widget.busy
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child:
+                            CircularProgressIndicator(strokeWidth: 2, color: fg),
+                      )
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              widget.label,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: fg,
+                                fontSize: 19,
+                                fontWeight: FontWeight.w700,
+                                height: 1.2,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          AnimatedSlide(
+                            duration: duration,
+                            curve: NymMotion.curve,
+                            offset: Offset(
+                                lifted
+                                    ? (Directionality.of(context) ==
+                                            TextDirection.rtl
+                                        ? -0.15
+                                        : 0.15)
+                                    : 0,
+                                0),
+                            child: Icon(Icons.arrow_forward_rounded,
+                                size: 20, color: fg),
+                          ),
+                        ],
+                      ),
+              ),
             ),
           ),
         ),

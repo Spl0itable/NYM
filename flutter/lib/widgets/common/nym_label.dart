@@ -11,9 +11,9 @@ TextStyle nymSuffixStyle(TextStyle base,
     {bool contrast = false, bool genesis = false}) {
   final color = base.color ?? const Color(0xFFFFFFFF);
   return base.copyWith(
-    color: color.withValues(alpha: color.a * (contrast ? 1 : 0.7)),
+    color: color.withValues(alpha: color.a * (contrast ? 1 : 0.9)),
     fontSize: (base.fontSize ?? 14) * 0.9,
-    fontWeight: genesis ? FontWeight.w400 : FontWeight.w100,
+    fontWeight: FontWeight.w400,
   );
 }
 

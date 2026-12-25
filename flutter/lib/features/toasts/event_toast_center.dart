@@ -143,8 +143,15 @@ class EventToastCenter extends ChangeNotifier {
   }
 
   void pruneHidden() {
-    final hidden = hiddenOf;
-    if (hidden == null) return;
+    final gone = hiddenOf;
+    if (gone == null) return;
+    bool hidden(String token) {
+      if (gone(token)) return true;
+      final target = _targets[token];
+      return target != null &&
+          (!(stillUnread?.call(token) ?? true) || sees(target));
+    }
+
     var heldChanged = false;
     if (_held.isNotEmpty) {
       final keep = <EventToastEvent>[];

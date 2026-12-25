@@ -4718,7 +4718,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
             };
             // Bots greet immediately; other empty chats shimmer first.
             if (isBot) renderEmpty();
-            else this._showMessageSkeleton(container, renderEmpty);
+            else this._showMessageSkeleton(container, renderEmpty, conversationKey);
             return;
         }
 
