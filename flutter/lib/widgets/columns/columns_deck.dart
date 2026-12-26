@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
+import '../chat/nick_tint.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../features/sync/set_stamps.dart' show ColStamps;
 import '../../features/sync/synced_stores.dart' show columnsLayoutRevisionProvider;
@@ -49,6 +50,7 @@ import '../../features/threads/thread_view.dart' show ThreadView;
 import '../chat/list_anchor.dart';
 import '../chat/messages_list.dart' show messageListScrollerProvider;
 import '../chat/message_skeleton.dart';
+import '../../features/layout/info_dock.dart';
 import '../chat/typing_indicator.dart';
 import '../common/key_resizer.dart';
 import '../common/nym_avatar.dart';
@@ -839,12 +841,12 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
       final pos = _stripScroll.position;
       final left = _CvDimens.padding + idx * (_CvDimens.column + _CvDimens.gap);
       final right = left + _CvDimens.column;
+      final shown = pos.viewportDimension - InfoDockInset.peekEndOf(context);
       double? target;
       if (left < pos.pixels) {
         target = left - 12;
-      } else if (right > pos.pixels + pos.viewportDimension) {
-        target =
-            right - pos.viewportDimension + 12;
+      } else if (right > pos.pixels + shown) {
+        target = right - shown + 12;
       }
       if (target == null) return;
       _stripScroll.animateTo(
@@ -1124,6 +1126,7 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
             seed: d.pubkey,
             size: 20,
             imageUrl: app.users[d.pubkey]?.profile?.picture,
+            ring: c.avatarRing,
             ringId: ref.watch(
                 userCosmeticsProvider(d.pubkey).select((x) => x.ringId)),
           ),
@@ -1136,6 +1139,7 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
             seed: _columnTitle(context, d),
             size: 20,
             imageUrl: avatar,
+            ring: c.avatarRing,
           );
         }
         return Text('◧',
@@ -1290,7 +1294,10 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(
-          child: NymLabel(base, suffix: suffix, style: style),
+          child: NymLabel(base,
+              suffix: suffix,
+              style: style.copyWith(
+                  color: nickTint(context, ref, d.pubkey))),
         ),
         CosmeticNymBadges(
           cosmetics: cosmetics,
@@ -1325,6 +1332,7 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
             seed: d.pubkey,
             size: size,
             imageUrl: u?.profile?.picture,
+            ring: context.nym.avatarRing,
             ringId: ref.watch(
                 userCosmeticsProvider(d.pubkey).select((x) => x.ringId)),
           ),
@@ -1337,6 +1345,7 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
             seed: _columnTitle(context, d),
             size: size,
             imageUrl: avatar,
+            ring: context.nym.avatarRing,
           );
         }
         return SizedBox(
@@ -1446,10 +1455,12 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_columns.length > 1)
-          _Pager(
-            count: _columns.length,
-            active: _focused,
-            onTap: _openTabsView,
+          InfoDockClear(
+            child: _Pager(
+              count: _columns.length,
+              active: _focused,
+              onTap: _openTabsView,
+            ),
           ),
         Expanded(
           child: Padding(
@@ -1482,8 +1493,9 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
                     key: _stripKey,
                     controller: _stripScroll,
                     scrollDirection: Axis.horizontal,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: _CvDimens.padding),
+                    padding: const EdgeInsets.symmetric(
+                            horizontal: _CvDimens.padding) +
+                        InfoDockInset.of(context),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [

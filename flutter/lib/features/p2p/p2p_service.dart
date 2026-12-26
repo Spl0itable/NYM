@@ -7,6 +7,9 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../i18n/i18n.dart';
+import '../../services/tor/tor_route.dart';
+import '../calls/call_ip_notice.dart';
 import '../../core/utils/peer_connection_release.dart';
 import '../share/share_origin.dart';
 import 'p2p_models.dart';
@@ -143,6 +146,10 @@ class P2PService extends ChangeNotifier {
       return;
     }
     if (peerHidden?.call(offer.seederPubkey) == true) return;
+    if (TorRoute.enabled) {
+      _system(tr(kTorNoTransfers));
+      return;
+    }
     if (_unseeded.contains(offerId)) {
       _system('This file is no longer being seeded by the owner');
       return;
@@ -588,6 +595,7 @@ class P2PService extends ChangeNotifier {
     final offerId = data['offerId']?.toString() ?? '';
     final transferId = data['transferId']?.toString() ?? '';
     if (!_pendingFiles.containsKey(offerId)) return; // we don't have this file
+    if (TorRoute.enabled) return;
     final fileOffer = _offers[offerId];
     if (fileOffer == null || fileOffer.seederPubkey != _transport.selfPubkey) {
       return;

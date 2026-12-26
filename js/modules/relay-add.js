@@ -22,7 +22,8 @@
         private: '{host} is a private network address. Only public relays can be added.',
         local: '{host} is a local network name. Only public relays can be added.',
         ip: "Enter the relay's domain name, like relay.example.com. IP addresses can't be added.",
-        onion: "Tor and I2P relays can't be added.",
+        onion: "That isn't a Tor relay address. Tor relay addresses have 56 characters before .onion, and I2P relays can't be added.",
+        torOff: "Tor relays need direct mode, with Tor turned on in the app or Nymchat opened in Tor Browser.",
         excluded: "{relay} can't be added: Nymchat never connects to it.",
         default: '{relay} is already one of the default relays.',
         added: 'You already added {relay}.',
@@ -42,6 +43,9 @@
     });
 
     const RX_SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//;
+    const RX_ONION = /^(?:[a-z0-9-]+\.)*[a-z2-7]{56}\.onion$/;
+    const RX_ONION_START = /^(?:[a-z0-9-]+\.)*[a-z2-7]{56}\.onion(?:[:/]|$)/i;
+    const RX_ONION_URL = /^wss?:\/\/(?:[a-z0-9-]+\.)*[a-z2-7]{56}\.onion(?:\/|$)/;
     const RX_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
     const RX_PATH = /^(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%-]*)*$/;
     const RX_TRIM = /^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$/g;
@@ -137,12 +141,15 @@
         if (s.length > MAX_URL) return refuse('format');
         if (!RX_PRINTABLE.test(s)) return refuse('format');
         let rest = s;
+        let plain = false;
         const m = RX_SCHEME.exec(s);
         if (m) {
             const scheme = m[1].toLowerCase();
-            if (scheme === 'ws') return refuse('insecure');
-            if (scheme !== 'wss') return refuse('scheme');
             rest = s.slice(m[0].length);
+            if (scheme === 'ws') {
+                if (!RX_ONION_START.test(rest)) return refuse('insecure');
+                plain = true;
+            } else if (scheme !== 'wss') return refuse('scheme');
         } else if (s.indexOf('://') >= 0) {
             return refuse('format');
         }
@@ -174,7 +181,7 @@
         }
         if (port) {
             if (!/^[0-9]+$/.test(port)) return refuse('format');
-            if (parseInt(port, 10) !== 443) return refuse('port');
+            if (parseInt(port, 10) !== (plain ? 80 : 443)) return refuse('port');
         }
         host = host.toLowerCase();
         if (v6) {
@@ -194,12 +201,16 @@
         }
         if (host === 'localhost' || host.endsWith('.localhost')) return refuse('loopback', host);
         if (labels.length === 1 || LOCAL_SUFFIXES.some((x) => host.endsWith(x))) return refuse('local', host);
-        if (host.endsWith('.onion') || host.endsWith('.i2p')) return refuse('onion');
+        if (host.endsWith('.i2p') || (host.endsWith('.onion') && !RX_ONION.test(host))) return refuse('onion');
         if (!RX_PATH.test(path)) return refuse('format');
         if (path.split('/').some((seg) => { const d = seg.replace(/%2e/gi, '.'); return d === '.' || d === '..'; })) return refuse('format');
-        const url = 'wss://' + host + path.replace(/\/+$/, '');
+        const url = (plain ? 'ws://' : 'wss://') + host + path.replace(/\/+$/, '');
         if (url.length > MAX_URL) return refuse('format');
         return { ok: true, url };
+    }
+
+    function isOnion(url) {
+        return typeof url === 'string' && RX_ONION_URL.test(url);
     }
 
     function canon(u) {
@@ -229,6 +240,7 @@
         if (canonSet(c.defaults).has(url)) return { status: 'default', url };
         const shown = listed(c.added, c);
         if (shown.includes(url)) return { status: 'added', url };
+        if (!c.tor && isOnion(url)) return { status: 'torOff', url };
         if (shown.length >= cap(c.defaults)) return { status: 'cap', url };
         return { status: 'ok', url };
     }
@@ -260,7 +272,7 @@
 
     function add(list, url, ctx) {
         const current = norm(list, ctx);
-        const r = check(url, Object.assign({}, ctx, { added: current }));
+        const r = check(url, Object.assign({}, ctx, { added: current, tor: true }));
         if (r.status !== 'ok') return current;
         const blocked = canonSet((ctx || {}).blocked);
         const next = current.slice();
@@ -359,6 +371,6 @@
 
     G.NymRelayAdd = Object.freeze({
         POOL_MAX_UPSTREAMS, STORED_MAX, STORAGE_KEY, SYNC_KEY, CHECK_TIMEOUT_MS, STATUS_WINDOW_MS, EXCLUDED, MESSAGES,
-        normalize, check, norm, listed, inUse, cap, add, remove, restore, stripKeys, anonEvent, status, message, fill, shown,
+        normalize, isOnion, check, norm, listed, inUse, cap, add, remove, restore, stripKeys, anonEvent, status, message, fill, shown,
     });
 })();

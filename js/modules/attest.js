@@ -8,6 +8,12 @@
     const BADGE_LS_KEY = 'nym_attest_badge';
     // Re-enroll with this much of the badge's term left so briefly-offline devices still renew in time.
     const RENEW_BEFORE_MS = 7 * 24 * 3600 * 1000;
+    const LIVE_ONLY_KINDS = new Set([24420, 24421]);
+    const TRANSFER_KINDS = new Set([25051, 25052]);
+    const NYM_TOPICS = new Set(['nym-poll', 'nym-poll-vote', 'nym-presence', 'nym-vouches']);
+    const STRICT_FROM_SEC = 1801440000;
+    const BAD_BADGE_WINDOW_MS = 10000;
+    const BAD_BADGE_MAX = 40;
     const ENROLL_RETRY_MS = 10 * 60 * 1000;
     const ENROLL_SOON_MS = [1000, 3000, 8000, 20000, 45000];
     const ATTEST_FETCH_TIMEOUT_MS = 20000;
@@ -54,7 +60,7 @@
         },
 
         // Returns the badge's tier, or '' when it does not verify for this pubkey.
-        verifyAttestBadge(badge, pubkey) {
+        verifyAttestBadge(badge, pubkey, atMs) {
             if (typeof badge !== 'string' || !/^[0-9a-f]{64}$/.test(pubkey || '')) return '';
             const authority = this.attestAuthorityPubkey();
             if (!authority) return '';
@@ -64,29 +70,30 @@
             if (!(this._attestVerifyCache instanceof Map)) this._attestVerifyCache = new Map();
             // Keyed by the authority too, so pre-enrollment '' results don't outlive the key's arrival.
             const cacheKey = authority + '|' + pubkey + '|' + badge;
+            const now = Date.now();
+            const day = Math.floor((Number.isFinite(atMs) ? Math.min(atMs, now) : now) / 86400000);
             const cached = this._attestVerifyCache.get(cacheKey);
-            if (cached !== undefined) return cached;
+            if (cached !== undefined) return cached && cached.expDay >= day ? cached.tier : '';
 
-            let tier = '';
+            let found = null;
             try {
                 const parts = badge.split('.');
                 if (parts.length === 4 && parts[0] === '1'
                     && TIER_RANK[parts[1]] !== undefined) {
                     const expDay = parseInt(parts[2], 36);
-                    const today = Math.floor(Date.now() / 86400000);
-                    if (Number.isFinite(expDay) && expDay >= today) {
+                    if (Number.isFinite(expDay)) {
                         const sig = b64urlToBytes(parts[3]);
                         if (sig.length === 64) {
                             const digest = this._attestDigest(pubkey, expDay, parts[1]);
-                            if (digest && schnorr.verify(toHex(sig), digest, authority)) tier = parts[1];
+                            if (digest && schnorr.verify(toHex(sig), digest, authority)) found = { tier: parts[1], expDay };
                         }
                     }
                 }
-            } catch (_) { tier = ''; }
+            } catch (_) { found = null; }
 
             if (this._attestVerifyCache.size > VERIFY_CACHE_MAX) this._attestVerifyCache.clear();
-            this._attestVerifyCache.set(cacheKey, tier);
-            return tier;
+            this._attestVerifyCache.set(cacheKey, found);
+            return found && found.expDay >= day ? found.tier : '';
         },
 
         // Remembered per pubkey so later badge-less messages still show as verified.
@@ -96,11 +103,11 @@
         },
 
         // Also feeds nymchatPubkeys so an attested peer is trusted everywhere that set is.
-        ingestAttestBadge(event) {
+        ingestAttestBadge(event, atMs) {
             if (!event || !Array.isArray(event.tags)) return '';
             const tag = event.tags.find(t => Array.isArray(t) && t[0] === BADGE_TAG);
             if (!tag || typeof tag[1] !== 'string') return '';
-            const tier = this.verifyAttestBadge(tag[1], event.pubkey);
+            const tier = this.verifyAttestBadge(tag[1], event.pubkey, atMs);
             if (!tier) return '';
             if (!(this._attestTiers instanceof Map)) this._attestTiers = new Map();
             // Keep the strongest tier ever seen for a key, not the most recent.
@@ -113,6 +120,31 @@
             }
             if (typeof this._markNymchatPubkey === 'function') this._markNymchatPubkey(event.pubkey);
             return tier;
+        },
+
+        isNymOnlyEvent(event) {
+            if (!event) return false;
+            if (LIVE_ONLY_KINDS.has(event.kind) || TRANSFER_KINDS.has(event.kind)) return true;
+            if (event.kind !== 30078 || !Array.isArray(event.tags)) return false;
+            const topic = event.tags.find(t => Array.isArray(t) && t[0] === 't');
+            return !!topic && NYM_TOPICS.has(topic[1]);
+        },
+
+        acceptsNymOnlyEvent(event) {
+            if (!this.isNymOnlyEvent(event)) return true;
+            const pk = event.pubkey;
+            if (pk === this.pubkey) return true;
+            if (!LIVE_ONLY_KINDS.has(event.kind) && event.created_at < STRICT_FROM_SEC) return true;
+            if (this.attestedTier(pk)) return true;
+            if (typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(pk)) return true;
+            if (typeof this.isFriend === 'function' && this.isFriend(pk)) return true;
+            if (!Array.isArray(event.tags) || !event.tags.some(t => Array.isArray(t) && t[0] === BADGE_TAG)) return false;
+            const now = Date.now();
+            const bad = this._badBadges && now - this._badBadges.at < BAD_BADGE_WINDOW_MS ? this._badBadges : (this._badBadges = { at: now, n: 0 });
+            if (bad.n >= BAD_BADGE_MAX) return false;
+            if (this.ingestAttestBadge(event, event.created_at * 1000)) return true;
+            bad.n++;
+            return false;
         },
 
         passesAppVerifiedFilter(pubkey) {
@@ -370,7 +402,9 @@
             if (event.pubkey && event.pubkey !== this.pubkey) return event;
             const tag = this.ATTEST_BADGE_TAG;
             if (event.tags.some(t => Array.isArray(t) && t[0] === tag)) return event;
-            event.tags.push([tag, this.attestBadge]);
+            const last = event.tags[event.tags.length - 1];
+            const at = event.tags.length - (Array.isArray(last) && last[0] === 'expiration' ? 1 : 0);
+            event.tags.splice(at, 0, [tag, this.attestBadge]);
             return event;
         },
 

@@ -20,6 +20,7 @@ import 'features/messages/avif_guard.dart';
 import 'features/notifications/background_wake.dart';
 import 'services/platform/background_refresh.dart';
 import 'services/storage/secure_store.dart';
+import 'services/tor/tor_service.dart';
 import 'state/nostr_controller.dart';
 import 'state/settings_provider.dart';
 import 'widgets/wallpaper/wallpaper_cache.dart';
@@ -30,6 +31,7 @@ Future<void> main() async {
 
   // Catch otherwise-fatal async errors (e.g. offline WebSocket DNS failures) so they don't kill the app.
   await runZonedGuarded(() async {
+    await TorService.boot();
     final wallpaper = WallpaperCache.prime();
     final session = await bootAccountSession();
     await wallpaper;
@@ -51,6 +53,7 @@ Future<void> backgroundRefreshMain() async {
   DartPluginRegistrant.ensureInitialized();
   final clock = Stopwatch()..start();
   await runZonedGuarded(() async {
+    await TorService.boot();
     ProviderContainer? container;
     try {
       container = (await bootAccountSession()).container;
@@ -77,6 +80,7 @@ Future<void> ringMain() async {
   _installErrorReporting();
   DartPluginRegistrant.ensureInitialized();
   await runZonedGuarded(() async {
+    await TorService.boot();
     ProviderContainer? container;
     try {
       container = (await bootAccountSession()).container;

@@ -262,7 +262,8 @@ class CallHistoryRow extends ConsumerWidget {
     svc.rejoinGroupCall(record.group);
   }
 
-  void _returnToCall(BuildContext context) {
+  void _returnToCall(BuildContext context, WidgetRef ref) {
+    ref.read(minimizedCallProvider.notifier).state = null;
     Navigator.of(context).maybePop();
   }
 
@@ -327,6 +328,7 @@ class CallHistoryRow extends ConsumerWidget {
         seed: record.peer,
         size: 36,
         imageUrl: users[record.peer]?.profile?.picture,
+        ring: c.avatarRing,
       );
       name = CallNym(
         key: ValueKey('callName-${record.id}'),
@@ -342,7 +344,7 @@ class CallHistoryRow extends ConsumerWidget {
     if (inCall) {
       actionLabel = tr('Return to the call');
       actionGlyph = kindSvg;
-      onAction = () => _returnToCall(context);
+      onAction = () => _returnToCall(context, ref);
     } else if (rejoin) {
       actionLabel = tr('Rejoin the call');
       actionGlyph = NymIcons.phoneRejoin;

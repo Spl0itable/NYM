@@ -7,8 +7,11 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:uuid/uuid.dart';
 
 import '../../core/crypto/bitchat_react.dart';
+import '../../core/crypto/keys.dart' show randomBytes;
+import '../../core/crypto/schnorr.dart' as nostr;
 import '../../core/utils/nym_utils.dart';
 import '../../features/messages/bitchat_verify.dart' show isBitchatVerifyContent;
+import '../../models/nostr_event.dart';
 import 'dedup.dart';
 import 'fragmentation.dart';
 import 'mesh_constants.dart';
@@ -25,6 +28,7 @@ import 'protocol/bitchat_message.dart';
 import 'protocol/bitchat_packet.dart';
 import 'protocol/fragment_payload.dart';
 import 'protocol/identity_announcement.dart';
+import 'protocol/mesh_call_payload.dart';
 import 'protocol/mesh_message_identity.dart';
 import 'protocol/mesh_diagnostics_packets.dart';
 import 'protocol/mesh_message_type.dart';
@@ -36,11 +40,18 @@ import 'courier/courier_envelope.dart';
 import 'courier/local_prekeys.dart';
 import 'courier/prekey_bundle.dart';
 import 'courier/courier_store.dart';
+import 'offline/mesh_cover.dart';
+import 'offline/mesh_event_codec.dart';
+import 'offline/mesh_notice.dart';
+import 'offline/mesh_topology.dart';
 import 'sync/gossip_sync.dart';
 import 'sync/request_sync_packet.dart';
 import 'protocol/mesh_profile.dart';
 import 'protocol/noise_payload.dart';
 import 'transport/mesh_transport.dart';
+import 'transport/multi_transport.dart' show isFastMeshLink;
+
+const int kMeshVoiceBlindTtl = 4;
 
 /// Bluetooth mesh core: radio, Noise sessions, peers, dedup, relay and fragmentation, byte-compatible with bitchat.
 class MeshService {
@@ -95,6 +106,12 @@ class MeshService {
   @visibleForTesting
   Future<void> syncTickForTest() => _gossipTick();
 
+  @visibleForTesting
+  void closeSyncWindowForTest() {
+    _syncAskedAtMs = 0;
+    _peers.keys.forEach(gossip.forgetAsked);
+  }
+
   final Map<String, Uint8List> _signingPins = {};
   final Map<String, DateTime> _skewedPeers = {};
   DateTime? _skewLoggedAt;
@@ -131,6 +148,42 @@ class MeshService {
 
   /// Mail carried for other peers; policy lives in [CourierStore].
   final CourierStore couriers = CourierStore();
+
+  final NoticeStore notices = NoticeStore();
+  final EventBag events = EventBag();
+  final MeshTopology topology = MeshTopology();
+  final LinkGate _eventGate = LinkGate();
+  final Map<String, ({String peerID, int at})> _linkPeers = {};
+  final Map<String, ({Set<String> heard, Timer timer})> _pendingRelays = {};
+  final Map<String, ({int at, bool quiet})> _eventAsked = {};
+  final Map<String, int> _eventAnswered = {};
+  final Map<String, (BitchatPacket, String)> _eventWaiting = {};
+  final Map<String, int> _routeTried = {};
+  final Map<String, int> _routeRest = {};
+
+  void Function(List<MeshNotice> notices)? onNotices;
+  void Function(MeshNotice notice)? onNoticeArrived;
+  void Function(NostrEvent event)? onNymEvent;
+  Future<bool> Function(NostrEvent event)? verifyCarried;
+  bool Function()? hasInternet;
+  bool Function()? coverOn;
+  bool Function()? boxOn;
+
+  @visibleForTesting
+  double Function()? coverRoll;
+  final Map<String, int> _coverSeen = {};
+  final Map<String, Timer> _heldTimers = {};
+  Timer? _coverTimer;
+  bool Function(MeshPeer peer)? refusesPeer;
+  void Function(String store)? onStoreChanged;
+  Uint8List? Function()? lanAddress;
+  void Function(Uint8List address, String peerID)? onLanHint;
+
+  static const int _linkPeerMs = 3 * 60 * 1000;
+
+  static int _nowMs() => DateTime.now().millisecondsSinceEpoch;
+
+  bool get _ghosted => isGhostMode?.call() ?? false;
 
   /// Ghost Mode state; a ghosted device never deposits courier mail.
   bool Function()? isGhostMode;
@@ -188,7 +241,44 @@ class MeshService {
 
   Future<void> openSystemSettings() => _transport.openSystemSettings();
 
-  List<MeshPeer> get peers => _peers.values.toList(growable: false);
+  List<MeshPeer> get peers {
+    final direct = directPeers().toSet();
+    for (final p in _peers.values) {
+      p.isDirectLink = direct.contains(p.peerID);
+      if (p.isDirectLink) p.hops = 1;
+    }
+    return _peers.values.toList(growable: false);
+  }
+
+  List<String> directPeers() {
+    final cutoff = _nowMs() - _linkPeerMs;
+    return {
+      for (final v in _linkPeers.values)
+        if (v.at >= cutoff) v.peerID
+    }.toList();
+  }
+
+  String? linkFor(String peerID) {
+    final cutoff = _nowMs() - _linkPeerMs;
+    String? found;
+    var at = 0;
+    for (final e in _linkPeers.entries) {
+      if (e.value.peerID != peerID || e.value.at < cutoff) continue;
+      final fast = isFastMeshLink(e.key);
+      final held = found != null && isFastMeshLink(found);
+      if (held && !fast) continue;
+      if ((fast && !held) || e.value.at > at) {
+        found = e.key;
+        at = e.value.at;
+      }
+    }
+    return found;
+  }
+
+  List<MeshEdge> get meshEdges => topology.edges();
+
+  List<MeshPeer> get eventCarriers =>
+      [for (final p in _peers.values) if (p.carriesEvents) p];
   Stream<List<MeshPeer>> get peersStream => _peersChanged.stream;
   Stream<MeshPublicMessage> get onPublicMessage => _publicMessages.stream;
   Stream<MeshPrivateMessage> get onPrivateMessage => _privateMessages.stream;
@@ -393,6 +483,7 @@ class MeshService {
     // Gossip heartbeat; the per-peer schedule lives in [GossipSync].
     _syncTimer = Timer.periodic(
         const Duration(seconds: 5), (_) => unawaited(_gossipTick()));
+    coverChanged();
     await _broadcastAnnounce();
     // Publish our prekeys; broadcast and gossiped so they reach senders while we're away.
     unawaited(publishPrekeyBundle());
@@ -403,6 +494,18 @@ class MeshService {
   Future<void> stop() async {
     if (!_running) return;
     _running = false;
+    coverChanged();
+    for (final t in _heldTimers.values) {
+      t.cancel();
+    }
+    _heldTimers.clear();
+    for (final t in _callUnacked.values) {
+      t.cancel();
+    }
+    _callUnacked.clear();
+    _callResetAt.clear();
+    _voiceWaiting.clear();
+    events.held.clear();
     // Best-effort LEAVE so peers drop us promptly.
     await _sendPacket(await _buildPacket(
       type: MeshMessageType.leave,
@@ -423,6 +526,20 @@ class MeshService {
     _pendingEncrypted.clear();
     _profileRequested.clear();
     _routeSent.clear();
+    _clearPaths();
+  }
+
+  void _clearPaths() {
+    _linkPeers.clear();
+    for (final r in _pendingRelays.values) {
+      r.timer.cancel();
+    }
+    _pendingRelays.clear();
+    _eventAsked.clear();
+    _eventWaiting.clear();
+    _routeTried.clear();
+    _routeRest.clear();
+    topology.clear();
   }
 
   /// Broadcasts a public [content] message, optionally to a [channel]; returns its id.
@@ -573,6 +690,107 @@ class MeshService {
     return true;
   }
 
+  void Function(String peerID, Map<String, dynamic> signal)? onCallSignal;
+
+  void Function(String peerID, int tag, Uint8List datagram)? onVoice;
+
+  bool Function()? voiceOn;
+
+  final Map<String, int> _voiceBusy = {};
+  final Map<String, int> _voiceWaiting = {};
+
+  final Map<String, Timer> _callUnacked = {};
+  final Map<String, int> _callResetAt = {};
+
+  static const Duration callAckWait = Duration(milliseconds: 2500);
+  static const int callTries = 4;
+
+  Future<bool> sendCallSignal(
+      String peerID, Map<String, dynamic> signal) async {
+    if (!_running || _ghosted) return false;
+    final given = signal['sid'];
+    final sid = given is String && given.isNotEmpty
+        ? given
+        : _hex(randomBytes(8));
+    final plaintext = encodeMeshCall({...signal, 'sid': sid});
+    if (plaintext == null) return false;
+    _awaitCallAck(peerID, sid, plaintext, 1);
+    await _sendOrQueueEncrypted(peerID, plaintext);
+    return true;
+  }
+
+  void _awaitCallAck(String peerID, String sid, Uint8List plaintext, int tries) {
+    _callUnacked.remove(sid)?.cancel();
+    if (tries >= callTries) return;
+    _callUnacked[sid] = Timer(callAckWait, () async {
+      _callUnacked.remove(sid);
+      if (!_running || _ghosted) return;
+      _awaitCallAck(peerID, sid, plaintext, tries + 1);
+      final open = _noise.isEstablished(peerID);
+      try {
+        if (!open || tries == 2) await _restartSession(peerID);
+        if (open) await _sendOrQueueEncrypted(peerID, plaintext);
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _restartSession(String peerID) async {
+    final now = _nowMs();
+    if (now - (_callResetAt[peerID] ?? 0) < callAckWait.inMilliseconds) return;
+    if (!_noise.canInitiate(peerID)) return;
+    _callResetAt[peerID] = now;
+    _noise.remove(peerID);
+    await _startHandshake(peerID);
+  }
+
+  bool _callAcked(String id) {
+    final timer = _callUnacked.remove(id);
+    timer?.cancel();
+    return timer != null;
+  }
+
+  int? hopsTo(String peerID) {
+    final link = linkFor(peerID);
+    if (link != null && _transportHas(link)) return 1;
+    topology.update(identity.peerID, directPeers());
+    final hops = topology.route(identity.peerID, peerID);
+    return hops == null ? null : hops.length + 1;
+  }
+
+  bool sendVoice(String peerID, int tag, Uint8List datagram) {
+    if (!_running || _ghosted || datagram.length > kMeshVoiceMaxDatagram) {
+      return false;
+    }
+    if (!_noise.isEstablished(peerID)) {
+      final since = _voiceWaiting[peerID] ??= _nowMs();
+      final stuck = _nowMs() - since > callAckWait.inMilliseconds;
+      if (stuck) _voiceWaiting.remove(peerID);
+      unawaited((stuck ? _restartSession(peerID) : _startHandshake(peerID))
+          .catchError((_) {}));
+      return false;
+    }
+    _voiceWaiting.remove(peerID);
+    final busy = _voiceBusy[peerID] ?? 0;
+    if (busy >= (isRtpMedia(datagram) ? 4 : 40)) return false;
+    _voiceBusy[peerID] = busy + 1;
+    unawaited(() async {
+      try {
+        await _sendDirected(
+          peerID: peerID,
+          type: MeshMessageType.noiseEncrypted,
+          payload: await _noise.encrypt(peerID, encodeMeshVoice(tag, datagram)),
+          ttl: min(MeshConstants.messageTtl,
+              (hopsTo(peerID) ?? kMeshVoiceBlindTtl - 2) + 2),
+        );
+      } catch (_) {
+      } finally {
+        final left = (_voiceBusy[peerID] ?? 1) - 1;
+        left <= 0 ? _voiceBusy.remove(peerID) : _voiceBusy[peerID] = left;
+      }
+    }());
+    return true;
+  }
+
   Future<bool> sendNiToken(String peerID, Uint8List token,
       {bool replyRequested = false}) async {
     final plaintext = niTokenPlaintext(token, replyRequested: replyRequested);
@@ -636,6 +854,7 @@ class MeshService {
       payload: packet.payload,
     );
     if (!_seen.checkAndAdd(key)) {
+      _pendingRelays[key]?.heard.add(linkId);
       debugLog
           ?.call('  ↳ deduped (seen) type=0x${packet.type.toRadixString(16)}');
       return false;
@@ -648,11 +867,21 @@ class MeshService {
         !packet.isBroadcast &&
         _hex(packet.recipientID!) == identity.peerID;
 
+    _routeTried.remove(senderPeerID);
     var withheld = false;
     var unverified = false;
     switch (packet.type) {
       case MeshMessageType.announce:
-        unverified = !await _handleAnnounce(packet, senderPeerID, rssi);
+        unverified = !await _handleAnnounce(packet, senderPeerID, rssi, linkId);
+        break;
+      case MeshMessageType.boardPost:
+        unverified = !await _handleNotice(packet);
+        break;
+      case MeshMessageType.nymEvent:
+        unverified = !await _handleNymEvent(packet, senderPeerID, linkId);
+        break;
+      case MeshMessageType.nymEventSync:
+        if (forUs) await _handleEventSync(packet, senderPeerID, linkId);
         break;
       case MeshMessageType.message:
         withheld = _handlePublicMessage(packet, senderPeerID);
@@ -744,7 +973,7 @@ class MeshService {
         min(packet.ttl, MeshConstants.messageTtl) > 1 &&
         packet.type != MeshMessageType.leave &&
         PacketPayloadLimits.isRelayableType(packet.type)) {
-      _scheduleRelay(packet, linkId);
+      _scheduleRelay(packet, linkId, key);
     }
     return withheld || unverified;
   }
@@ -798,8 +1027,8 @@ class MeshService {
     }
   }
 
-  Future<bool> _handleAnnounce(
-      BitchatPacket packet, String senderPeerID, int rssi) async {
+  Future<bool> _handleAnnounce(BitchatPacket packet, String senderPeerID,
+      int rssi, String linkId) async {
     final announcement = IdentityAnnouncement.decode(packet.payload);
     final sig = packet.signature;
     if (announcement == null || sig == null) return false;
@@ -836,6 +1065,24 @@ class MeshService {
     peer.isVerified = true;
     peer.rssi = rssi;
     peer.directNeighbors = announcement.directNeighbors;
+    final wasLinked = linkFor(senderPeerID) != null;
+    final hadEvents = peer.carriesEvents && wasLinked;
+    peer.nymCaps = announcement.nymCaps;
+    if (!packet.isRSR) {
+      const top = MeshConstants.messageTtl;
+      final hops = top - min<int>(packet.ttl, top) + 1;
+      peer.hops = hops < 1 ? 1 : hops;
+      if (packet.ttl >= top) {
+        _linkPeers[linkId] = (peerID: senderPeerID, at: _nowMs());
+      }
+      topology.update(senderPeerID, [
+        for (final n in announcement.directNeighbors ?? const <Uint8List>[])
+          _hex(n)
+      ]);
+      topology.noteRoutable(senderPeerID, announcement.capabilities != null);
+      final lan = announcement.lan;
+      if (lan != null) onLanHint?.call(lan, senderPeerID);
+    }
     peer.bridgeGeohash = announcement.bridgeGeohash;
 
     // Adopt a Nostr link only when its schnorr signature binds it to the announced Noise key.
@@ -854,6 +1101,11 @@ class MeshService {
     unawaited(_courierEncounter(peer));
     if (_pendingPlaintext.containsKey(senderPeerID)) {
       unawaited(_startHandshake(senderPeerID));
+    }
+    final linked = linkFor(senderPeerID) != null;
+    if (!wasLinked && linked) unawaited(_askHistory(senderPeerID));
+    if (!hadEvents && linked && peer.carriesEvents && !_ghosted) {
+      unawaited(_askEvents(senderPeerID));
     }
     return true;
   }
@@ -976,7 +1228,9 @@ class MeshService {
   Future<void> _handleEncrypted(String senderPeerID, Uint8List payload) async {
     if (!_noise.isEstablished(senderPeerID)) {
       // Session still handshaking: queue the frame for establish.
-      _pendingEncrypted.putIfAbsent(senderPeerID, () => []).add(payload);
+      final held = _pendingEncrypted.putIfAbsent(senderPeerID, () => [])
+        ..add(payload);
+      if (held.length > 64) held.removeAt(0);
       return;
     }
     Uint8List plaintext;
@@ -991,6 +1245,12 @@ class MeshService {
   /// Handles a decrypted payload, shared by live sessions and opened courier envelopes.
   Future<void> _dispatchNoisePayload(String senderPeerID, Uint8List plaintext,
       {bool viaCourier = false}) async {
+    if (MeshCover.matches(plaintext)) {
+      if (!viaCourier) {
+        await _handleCover(senderPeerID, MeshCover.decode(plaintext));
+      }
+      return;
+    }
     final noisePayload = NoisePayload.decode(plaintext);
     if (noisePayload == null) return;
 
@@ -1021,6 +1281,7 @@ class MeshService {
         }
         break;
       case NoisePayloadType.delivered:
+        if (_callAcked(noisePayload.receiptMessageId())) return;
         _receipts.add(MeshReceipt(
           fromPeerID: senderPeerID,
           messageId: noisePayload.receiptMessageId(),
@@ -1092,6 +1353,23 @@ class MeshService {
         if (link != null) {
           _nymShares.add(MeshNymShare(senderPeerID: senderPeerID, link: link));
         }
+        break;
+      case NoisePayloadType.nymCall:
+        if (viaCourier) return;
+        final signal = decodeMeshCall(noisePayload.data);
+        if (signal == null) return;
+        final sid = signal['sid'];
+        if (sid is String && sid.isNotEmpty && sid.length <= 64) {
+          unawaited(_sendOrQueueEncrypted(
+                  senderPeerID, NoisePayload.delivered(sid).encode())
+              .catchError((_) {}));
+        }
+        onCallSignal?.call(senderPeerID, signal);
+        break;
+      case NoisePayloadType.nymVoice:
+        if (viaCourier) return;
+        final v = decodeMeshVoice(noisePayload.data);
+        if (v != null) onVoice?.call(senderPeerID, v.tag, v.datagram);
         break;
       case NoisePayloadType.nymNiToken:
         if (viaCourier) return;
@@ -1201,14 +1479,22 @@ class MeshService {
     // Announce on a new link so the peer learns us immediately.
     if (event.change == MeshLinkChange.connected) {
       unawaited(_broadcastAnnounce());
+      return;
     }
+    final gone = _linkPeers.remove(event.linkId);
+    if (gone != null && linkFor(gone.peerID) == null) {
+      gossip.forgetPeer(gone.peerID);
+      _eventAsked.remove(gone.peerID);
+    }
+    _emitPeers();
   }
 
   // Outbound helpers
 
   Future<void> _sendOrQueueEncrypted(String peerID, Uint8List plaintext) async {
     if (_noise.isEstablished(peerID)) {
-      final ciphertext = await _noise.encrypt(peerID, plaintext);
+      final ciphertext =
+          await _noise.encrypt(peerID, _coverWrap(peerID, plaintext));
       await _sendDirected(
         peerID: peerID,
         type: MeshMessageType.noiseEncrypted,
@@ -1279,12 +1565,27 @@ class MeshService {
   /// Broadcasts our announce; nickname, keys and nostrLink go out in clear, so only Ghost Mode cloaks them together.
   Future<void> _broadcastAnnounce() async {
     if (!_running) return;
+    final ghost = _ghosted;
+    final direct = directPeers();
+    topology.update(identity.peerID, direct);
     final announcement = IdentityAnnouncement(
       nickname: _nicknameProvider(),
       noisePublicKey: identity.staticPublic,
       signingPublicKey: identity.signingPublic,
       capabilities: _capabilities,
       nostrLink: _nostrLinkProvider?.call(),
+      directNeighbors: ghost
+          ? null
+          : [for (final id in direct.take(10)) ?_peerIdBytes(id)],
+      nymCaps: ghost
+          ? 0
+          : MeshCaps.events |
+              MeshCaps.cover |
+              MeshCaps.calls |
+              ((voiceOn?.call() ?? false) ? MeshCaps.voice : 0) |
+              ((boxOn?.call() ?? false) ? MeshCaps.box : 0) |
+              ((hasInternet?.call() ?? false) ? MeshCaps.internet : 0),
+      lan: ghost ? null : lanAddress?.call(),
     );
     final payload = announcement.encode();
     if (payload == null) return;
@@ -1568,6 +1869,7 @@ class MeshService {
     var handed = 0;
     for (final peer in _peers.values) {
       if (handed >= couriers.maxCouriersPerDeposit) break;
+      if (refusesPeer?.call(peer) ?? false) continue;
       if (!CourierStore.mayCourier(
         isVerified: peer.isVerified,
         isSelf: peer.peerID == identity.peerID,
@@ -1635,6 +1937,7 @@ class MeshService {
       debugLog?.call('carrying courier envelope for someone (copies='
           '${envelope.copies})');
       couriers.markHandedTo(key, senderPeerID);
+      onStoreChanged?.call('courier');
     }
   }
 
@@ -1664,6 +1967,7 @@ class MeshService {
           ));
           // Delivered: stop carrying it; the sender's retries cover a failed open.
           couriers.drop(entry.key);
+          onStoreChanged?.call('courier');
           debugLog?.call('courier delivered to ${peer.peerID}');
         } catch (_) {}
       }
@@ -1674,7 +1978,8 @@ class MeshService {
       isVerified: peer.isVerified,
       isSelf: peer.peerID == identity.peerID,
       isRecipient: false,
-    )) {
+    ) ||
+        (refusesPeer?.call(peer) ?? false)) {
       return;
     }
     for (final entry in couriers.sprayableTo(peer.peerID)) {
@@ -1692,6 +1997,7 @@ class MeshService {
         ));
         couriers.setCopies(entry.key, CourierStore.keepShare(copies));
         couriers.markHandedTo(entry.key, peer.peerID);
+        onStoreChanged?.call('courier');
       } catch (_) {}
     }
   }
@@ -1733,7 +2039,8 @@ class MeshService {
     if (!_running) return;
     if (gossip.prune()) _gossipDirty = true;
     // Carried mail expires too.
-    couriers.prune();
+    if (couriers.prune()) onStoreChanged?.call('courier');
+    await _offlineTick();
     // Delete consumed prekeys past their grace window; this is where forward secrecy happens.
     if (prekeys.prune()) onPrekeysChanged?.call(prekeys.encode());
     if (_gossipDirty) {
@@ -1743,21 +2050,24 @@ class MeshService {
     final peerIds = _peers.keys.toList(growable: false);
     if (peerIds.isEmpty) return;
     for (final peerID in peerIds) {
-      if (!gossip.shouldAsk(peerID)) continue;
-      gossip.markAsked(peerID);
-      final recipient = _peerIdBytes(peerID);
-      if (recipient == null) continue;
-      _syncAskedAtMs = DateTime.now().millisecondsSinceEpoch;
-      try {
-        await _sendPacket(await _buildPacket(
-          type: MeshMessageType.requestSync,
-          payload: gossip.buildRequest(),
-          recipientID: recipient,
-          ttl: 0,
-        ));
-      } catch (_) {
-        // Best-effort: a failed sync round costs history, never the session.
-      }
+      if (gossip.shouldAsk(peerID)) await _askHistory(peerID);
+    }
+  }
+
+  Future<void> _askHistory(String peerID) async {
+    gossip.markAsked(peerID);
+    final recipient = _peerIdBytes(peerID);
+    if (recipient == null) return;
+    _syncAskedAtMs = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await _sendPacket(await _buildPacket(
+        type: MeshMessageType.requestSync,
+        payload: gossip.buildRequest(),
+        recipientID: recipient,
+        ttl: 0,
+      ));
+    } catch (_) {
+      // Best-effort: a failed sync round costs history, never the session.
     }
   }
 
@@ -1832,6 +2142,7 @@ class MeshService {
     required int type,
     required Uint8List payload,
     Uint8List? recipientID,
+    Uint8List? senderID,
     bool sign = false,
     int? ttl,
     int? timestampMs,
@@ -1839,7 +2150,7 @@ class MeshService {
     final packet = BitchatPacket(
       version: packetVersionForPayload(payload.length),
       type: type,
-      senderID: identity.peerIdBytes,
+      senderID: senderID ?? identity.peerIdBytes,
       recipientID: recipientID,
       timestamp: timestampMs ?? DateTime.now().millisecondsSinceEpoch,
       payload: payload,
@@ -1857,6 +2168,21 @@ class MeshService {
   /// Serializes, fragments and broadcasts; paces fragments so iOS's bounded send queue doesn't drop them.
   Future<void> _sendPacket(BitchatPacket packet,
       {String? exceptLinkId, String? onlyLinkId}) async {
+    if (exceptLinkId == null && onlyLinkId == null) {
+      final path = _directedPath(packet);
+      if (path != null) {
+        onlyLinkId = path.$1;
+        final route = path.$2;
+        if (route != null) packet = packet.copyWith(version: 2, route: route);
+      }
+    }
+    if (onlyLinkId != null && isFastMeshLink(onlyLinkId)) {
+      final whole = packet.toBytes(padding: false);
+      if (whole != null && whole.length <= 240 * 1024) {
+        await _broadcast(whole, onlyLinkId: onlyLinkId);
+        return;
+      }
+    }
     final fragments = PacketFragmenter.fragment(packet);
     final paced = fragments.length > 1;
     for (var i = 0; i < fragments.length; i++) {
@@ -1888,16 +2214,485 @@ class MeshService {
     await t.broadcast(bytes);
   }
 
-  void _scheduleRelay(BitchatPacket packet, String linkId) {
-    final relayed = packet.copyWith(
-        ttl: min(packet.ttl, MeshConstants.messageTtl) - 1, isRSR: false);
-    final jitter = MeshConstants.relayJitterMinMs +
-        _random.nextInt(
-            MeshConstants.relayJitterMaxMs - MeshConstants.relayJitterMinMs);
-    Timer(Duration(milliseconds: jitter), () {
-      if (_running) unawaited(_sendPacket(relayed, exceptLinkId: linkId));
+  (String, List<Uint8List>?)? _directedPath(BitchatPacket packet) {
+    final to = packet.recipientID;
+    if (to == null ||
+        packet.isBroadcast ||
+        !_sameBytes(packet.senderID, identity.peerIdBytes)) {
+      return null;
+    }
+    final peerID = _hex(to);
+    final link = linkFor(peerID);
+    if (link != null && _transportHas(link)) return (link, null);
+    if (packet.type != MeshMessageType.noiseEncrypted || packet.ttl <= 1) {
+      return null;
+    }
+    final now = _nowMs();
+    final tried = _routeTried[peerID];
+    if (tried != null && now - tried > 10000) {
+      _routeTried.remove(peerID);
+      _routeRest[peerID] = now;
+    }
+    if (now - (_routeRest[peerID] ?? 0) < 60000) return null;
+    topology.update(identity.peerID, directPeers());
+    final hops = topology.route(identity.peerID, peerID);
+    final first = hops == null ? null : linkFor(hops.first);
+    if (first == null || !_transportHas(first)) return null;
+    _routeTried.putIfAbsent(peerID, () => now);
+    return (first, [for (final h in hops!) ?_peerIdBytes(h)]);
+  }
+
+  bool _transportHas(String linkId) {
+    final t = _transport;
+    return t is MeshLinkTransport &&
+        (t as MeshLinkTransport).linkIds.contains(linkId);
+  }
+
+  String? _nextHopLink(BitchatPacket packet) {
+    final hops = packet.route;
+    if (hops == null || packet.version < 2 || packet.isBroadcast) return null;
+    final route = [for (final h in hops) _hex(h)];
+    final at = route.indexOf(identity.peerID);
+    if (at < 0 || route.lastIndexOf(identity.peerID) != at) return null;
+    return linkFor(
+        at + 1 < route.length ? route[at + 1] : _hex(packet.recipientID!));
+  }
+
+  void _scheduleRelay(BitchatPacket packet, String linkId, String key) {
+    final plan = relayPlan(
+      ttl: packet.ttl,
+      degree: _transport.connectedLinkCount,
+      handshake: packet.type == MeshMessageType.noiseHandshake,
+      directed: !packet.isBroadcast,
+      fragment: packet.type == MeshMessageType.fragment ||
+          packet.type == MeshMessageType.voiceFrame,
+      priority: packet.type == MeshMessageType.announce ||
+          packet.type == MeshMessageType.boardPost,
+      rand: _random.nextDouble,
+    );
+    if (plan == null) return;
+    final relayed = packet.copyWith(ttl: plan.ttl, isRSR: false);
+    final next = _nextHopLink(packet);
+    final heard = {linkId};
+    final routed = next != null && next != linkId && _transportHas(next);
+    final timer = Timer(Duration(milliseconds: routed ? 0 : plan.delayMs), () {
+      _pendingRelays.remove(key);
+      if (!_running) return;
+      if (next != null && next != linkId && _transportHas(next)) {
+        unawaited(_sendPacket(relayed, onlyLinkId: next));
+        return;
+      }
+      final t = _transport;
+      if (heard.length <= 1 || t is! MeshLinkTransport) {
+        unawaited(_sendPacket(relayed, exceptLinkId: linkId));
+        return;
+      }
+      for (final l in (t as MeshLinkTransport).linkIds) {
+        if (!heard.contains(l)) {
+          unawaited(_sendPacket(relayed, onlyLinkId: l));
+        }
+      }
+    });
+    _pendingRelays[key] = (heard: heard, timer: timer);
+  }
+
+  // Offline store: notices, carried events and mail packs
+
+  Future<void> _offlineTick() async {
+    topology.prune();
+    if (notices.prune()) _noticesChanged();
+    if (events.prune()) onStoreChanged?.call('events');
+    if (_ghosted) return;
+    for (final peer in peers) {
+      if (!peer.isDirectLink || !peer.carriesEvents) continue;
+      final row = _eventAsked[peer.peerID];
+      if (row != null &&
+          _nowMs() - row.at < (row.quiet ? 75000 : 20000)) {
+        continue;
+      }
+      await _askEvents(peer.peerID);
+    }
+  }
+
+  Future<void> _askEvents(String peerID) async {
+    final recipient = _peerIdBytes(peerID);
+    if (recipient == null) return;
+    _eventAsked[peerID] =
+        (at: _nowMs(), quiet: _eventAsked.containsKey(peerID));
+    for (final payload in events.requests()) {
+      try {
+        await _sendPacket(await _buildPacket(
+          type: MeshMessageType.nymEventSync,
+          payload: payload,
+          recipientID: recipient,
+          ttl: 0,
+        ));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _handleEventSync(
+      BitchatPacket packet, String senderPeerID, String linkId) async {
+    if (_ghosted || packet.payload.length < 4) return;
+    final key = '$senderPeerID:${packet.payload[1]}';
+    final early = 3000 - (_nowMs() - (_eventAnswered[key] ?? 0));
+    if (early > 0) {
+      final waiting = _eventWaiting.containsKey(key);
+      _eventWaiting[key] = (packet, linkId);
+      if (!waiting) {
+        Timer(Duration(milliseconds: early + 20), () {
+          final w = _eventWaiting.remove(key);
+          if (w != null && _running) {
+            unawaited(_handleEventSync(w.$1, senderPeerID, w.$2));
+          }
+        });
+      }
+      return;
+    }
+    _eventAnswered[key] = _nowMs();
+    if (_eventAnswered.length > 500) {
+      _eventAnswered.remove(_eventAnswered.keys.first);
+    }
+    final rows =
+        events.missingFrom(packet.payload, _peers[senderPeerID]?.nostrPubkey);
+    if (rows.isEmpty) return;
+    debugLog?.call('events -> $senderPeerID: ${rows.length}');
+    for (final r in rows) {
+      await _sendEventBytes(r.bytes, onlyLinkId: linkId);
+    }
+  }
+
+  Future<void> _sendEventBytes(Uint8List bytes, {String? onlyLinkId}) async {
+    try {
+      await _sendPacket(
+          BitchatPacket(
+            version: packetVersionForPayload(bytes.length),
+            type: MeshMessageType.nymEvent,
+            senderID: randomBytes(8),
+            recipientID: kBroadcastRecipient,
+            timestamp: _nowMs(),
+            payload: bytes,
+            ttl: MeshConstants.messageTtl - _random.nextInt(2),
+          ),
+          onlyLinkId: onlyLinkId);
+    } catch (_) {}
+  }
+
+  bool get _canFloodEvents =>
+      _running && !_ghosted && connectedLinkCount > 0 && eventCarriers.isNotEmpty;
+
+  Future<int> offerEvent(NostrEvent ev) async {
+    if (!_running || _ghosted) return 0;
+    final fresh = events.add(ev, own: true);
+    final row = events.row(ev.id);
+    if (row == null) return 0;
+    if (fresh) onStoreChanged?.call('events');
+    final carriers = connectedLinkCount > 0 ? eventCarriers.length : 0;
+    if (fresh && carriers > 0 && !await _stemEvent(row, null)) {
+      await _sendEventBytes(row.bytes);
+    }
+    return carriers;
+  }
+
+  Future<bool> addCarriedEvent(NostrEvent ev) async {
+    if (events.has(ev.id) || !events.add(ev)) return false;
+    onStoreChanged?.call('events');
+    if (_canFloodEvents) await _sendEventBytes(events.row(ev.id)!.bytes);
+    return true;
+  }
+
+  Future<bool> _takeEvent(NostrEvent ev) async {
+    if (events.has(ev.id)) return false;
+    final why = MeshEventCodec.refusal(ev, _nowMs());
+    if (why != null) {
+      debugLog?.call('event not carried: $why');
+      return false;
+    }
+    events.markKnown(ev.id);
+    var ok = false;
+    try {
+      final check = verifyCarried;
+      ok = check != null ? await check(ev) : nostr.verifyEvent(ev);
+    } catch (_) {}
+    if (!ok) {
+      events.unmarkKnown(ev.id);
+      return false;
+    }
+    events.add(ev);
+    onStoreChanged?.call('events');
+    onNymEvent?.call(ev);
+    return true;
+  }
+
+  Future<bool> _handleNymEvent(
+      BitchatPacket packet, String senderPeerID, String linkId) async {
+    final ev = MeshEventCodec.decode(packet.payload);
+    if (ev != null && events.held.contains(ev.id)) {
+      _releaseEvent(ev.id, false);
+      return true;
+    }
+    if (ev == null || events.has(ev.id)) return false;
+    if (!_eventGate.allows(linkId)) return false;
+    final near = _linkPeers[linkId]?.peerID ?? senderPeerID;
+    final row = _eventAsked[near];
+    if (row != null) _eventAsked[near] = (at: row.at, quiet: false);
+    return _takeEvent(ev);
+  }
+
+  double _roll() => coverRoll?.call() ?? _random.nextDouble();
+
+  bool get _covering => _running && !_ghosted && (coverOn?.call() ?? false);
+
+  List<MeshPeer> get coverPeers => _ghosted
+      ? const []
+      : [
+          for (final p in peers)
+            if (p.nymCaps & MeshCaps.cover != 0 &&
+                !(refusesPeer?.call(p) ?? false))
+              p
+        ];
+
+  @visibleForTesting
+  bool get coverArmed => _coverTimer != null;
+
+  void coverChanged() {
+    _coverTimer?.cancel();
+    _coverTimer = null;
+    if (!_covering) return;
+    _coverTimer = Timer(MeshCover.nextDelay(_roll()), () async {
+      _coverTimer = null;
+      try {
+        await coverTick();
+      } catch (_) {}
+      coverChanged();
     });
   }
+
+  @visibleForTesting
+  Future<void> coverTick() async {
+    if (!_covering || connectedLinkCount == 0) return;
+    final pool = coverPeers;
+    if (pool.isEmpty) return;
+    final to = pool[(_roll() * pool.length).floor() % pool.length].peerID;
+    if (!_noise.isEstablished(to)) {
+      await _startHandshake(to);
+      return;
+    }
+    await _sendOrQueueEncrypted(to, MeshCover.dummy(_roll()));
+  }
+
+  Uint8List _coverWrap(String peerID, Uint8List plaintext) {
+    if (plaintext.isEmpty || plaintext[0] == MeshCover.type || _ghosted) {
+      return plaintext;
+    }
+    final peer = _peers[peerID];
+    if (peer == null || peer.nymCaps & MeshCaps.cover == 0) return plaintext;
+    if (!_covering &&
+        _nowMs() - (_coverSeen[peerID] ?? 0) > MeshCover.recentMs) {
+      return plaintext;
+    }
+    return MeshCover.encode(MeshCover.innerKind, plaintext) ?? plaintext;
+  }
+
+  Future<void> _handleCover(String senderPeerID, CoverFrame? frame) async {
+    if (frame == null) return;
+    _coverSeen[senderPeerID] = _nowMs();
+    if (_coverSeen.length > 200) _coverSeen.remove(_coverSeen.keys.first);
+    switch (frame.kind) {
+      case MeshCover.innerKind:
+        if (frame.body.isNotEmpty && frame.body[0] != MeshCover.type) {
+          await _dispatchNoisePayload(senderPeerID, frame.body);
+        }
+      case MeshCover.dummyKind:
+        if (_roll() >= MeshCover.answerChance) return;
+        Timer(Duration(milliseconds: 200 + (_roll() * 1500).floor()), () {
+          if (_running && _noise.isEstablished(senderPeerID)) {
+            unawaited(_sendOrQueueEncrypted(senderPeerID, MeshCover.answer())
+                .catchError((_) {}));
+          }
+        });
+      case MeshCover.stemKind:
+        await _takeStem(senderPeerID, frame.body);
+    }
+  }
+
+  Future<bool> _stemEvent(CarriedEvent row, String? fromPeerID) async {
+    if (fromPeerID == null && !_covering) return false;
+    final id = row.event.id;
+    final body = MeshCover.encode(MeshCover.stemKind, row.bytes);
+    final pool = [
+      for (final p in coverPeers)
+        if (p.isDirectLink && p.peerID != fromPeerID) p.peerID
+    ];
+    if (body == null || pool.isEmpty) return false;
+    if (fromPeerID != null && _roll() < MeshCover.floodChance) return false;
+    final to = pool[(_roll() * pool.length).floor() % pool.length];
+    events.held.add(id);
+    _heldTimers[id] = Timer(
+        MeshCover.holdDelay(_roll()), () => _releaseEvent(id, true));
+    try {
+      await _sendOrQueueEncrypted(to, body);
+    } catch (_) {
+      _releaseEvent(id, true);
+    }
+    return true;
+  }
+
+  void _releaseEvent(String id, bool flood) {
+    _heldTimers.remove(id)?.cancel();
+    if (!events.held.remove(id)) return;
+    final row = events.row(id);
+    if (flood && row != null && _running && !_ghosted && connectedLinkCount > 0) {
+      unawaited(_sendEventBytes(row.bytes));
+    }
+  }
+
+  @visibleForTesting
+  void releaseHeldForTest(String id) => _releaseEvent(id, true);
+
+  Future<void> _takeStem(String senderPeerID, Uint8List bytes) async {
+    if (_ghosted) return;
+    final ev = MeshEventCodec.decode(bytes);
+    if (ev == null ||
+        events.has(ev.id) ||
+        !_eventGate.allows('stem:$senderPeerID') ||
+        !await _takeEvent(ev)) {
+      return;
+    }
+    final row = events.row(ev.id);
+    if (row != null && !await _stemEvent(row, senderPeerID)) {
+      await _sendEventBytes(row.bytes);
+    }
+  }
+
+  void _noticesChanged() {
+    gossip.setNotices(notices.packets);
+    onStoreChanged?.call('notices');
+    onNotices?.call(notices.list);
+  }
+
+  Future<bool> _handleNotice(BitchatPacket packet) async {
+    final notice = MeshNotice.decode(packet.payload);
+    if (notice == null) return false;
+    final res = await notices.ingest(notice, packet.copyWith(isRSR: false));
+    if (res != NoticeResult.accepted) return false;
+    _noticesChanged();
+    onNoticeArrived?.call(notice);
+    return true;
+  }
+
+  Future<bool> _postNotice(MeshNotice notice) async {
+    final packet = await _buildPacket(
+      type: MeshMessageType.boardPost,
+      payload: notice.encode(),
+      recipientID: kBroadcastRecipient,
+      sign: true,
+    );
+    if (await notices.ingest(notice, packet) != NoticeResult.accepted) {
+      return false;
+    }
+    _noticesChanged();
+    if (_running) {
+      try {
+        await _sendPacket(packet);
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  Future<MeshNotice?> postNotice(String content,
+      {bool urgent = false, int? lifetimeMs}) async {
+    final n = await MeshNotice.create(identity,
+        content: content,
+        nickname: _nicknameProvider(),
+        urgent: urgent,
+        lifetimeMs: lifetimeMs);
+    return n != null && await _postNotice(n) ? n : null;
+  }
+
+  Future<bool> withdrawNotice(String idHex) async {
+    final held = notices.post(idHex);
+    if (held == null || !ownsNotice(held)) return false;
+    return _postNotice(await MeshNotice.withdrawal(identity, held.id));
+  }
+
+  bool ownsNotice(MeshNotice n) =>
+      _sameBytes(n.authorKey, identity.signingPublic);
+
+  List<String> exportNotices() => [
+        for (final p in notices.packets)
+          if (p.toBytes(padding: false) case final bytes?) base64Encode(bytes),
+      ];
+
+  Future<void> restoreNotices(Object? saved) async {
+    if (saved is! List) return;
+    for (final row in saved.whereType<String>()) {
+      try {
+        final packet = BinaryProtocol.decode(base64Decode(row));
+        final notice =
+            packet == null ? null : MeshNotice.decode(packet.payload);
+        if (notice != null) await notices.ingest(notice, packet!);
+      } catch (_) {}
+    }
+    gossip.setNotices(notices.packets);
+    onNotices?.call(notices.list);
+  }
+
+  Future<({Uint8List bytes, int count})> exportPack() async {
+    final frames = <Uint8List>[];
+    final from = randomBytes(8);
+    void put(BitchatPacket p) {
+      final bytes = p.toBytes(padding: false);
+      if (bytes != null) frames.add(bytes);
+    }
+
+    notices.packets.forEach(put);
+    for (final c in couriers.carried) {
+      final bytes = c.envelope.encode();
+      if (bytes == null) continue;
+      put(await _buildPacket(
+          type: MeshMessageType.courierEnvelope,
+          payload: bytes,
+          senderID: from,
+          ttl: 0));
+    }
+    final rows = events.rows.values.toList()
+      ..sort((a, b) => b.at.compareTo(a.at));
+    for (final r in rows) {
+      put(await _buildPacket(
+          type: MeshMessageType.nymEvent,
+          payload: r.bytes,
+          senderID: from,
+          recipientID: kBroadcastRecipient));
+    }
+    return (bytes: MailPack.encode(frames), count: frames.length);
+  }
+
+  Future<int?> importPack(Uint8List bytes) async {
+    final frames = MailPack.decode(bytes);
+    if (frames == null) return null;
+    var got = 0;
+    for (final frame in frames) {
+      final packet = BinaryProtocol.decode(frame);
+      if (packet == null) continue;
+      switch (packet.type) {
+        case MeshMessageType.boardPost:
+          if (await _handleNotice(packet)) got++;
+        case MeshMessageType.courierEnvelope:
+          final before = couriers.length;
+          await _handleCourierEnvelope(packet, _hex(packet.senderID));
+          if (couriers.length != before) got++;
+        case MeshMessageType.nymEvent:
+          final ev = MeshEventCodec.decode(packet.payload);
+          if (ev == null || !await _takeEvent(ev)) continue;
+          got++;
+          if (_canFloodEvents) await _sendEventBytes(packet.payload);
+      }
+    }
+    return got;
+  }
+
+  Future<void> announceNow() => _broadcastAnnounce();
 
   // Peer bookkeeping
 
@@ -1911,10 +2706,17 @@ class MeshService {
 
   void _removePeer(String peerID) {
     _routeSent.remove(peerID);
+    _forgetPath(peerID);
     if (_peers.remove(peerID) != null) {
       _noise.remove(peerID);
       _emitPeers();
     }
+  }
+
+  void _forgetPath(String peerID) {
+    _linkPeers.removeWhere((_, v) => v.peerID == peerID);
+    _eventAsked.remove(peerID);
+    topology.forget(peerID);
   }
 
   void _cleanupStalePeers() {
@@ -1928,6 +2730,7 @@ class MeshService {
     });
     for (final id in removed) {
       _noise.remove(id);
+      _forgetPath(id);
       _routeSent.remove(id);
     }
     if (removed.isNotEmpty) _emitPeers();

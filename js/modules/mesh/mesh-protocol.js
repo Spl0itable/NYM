@@ -36,6 +36,8 @@
         fileTransfer: 0x22,
         // Signed one-time prekeys, gossiped mesh-wide so courier mail can be sealed to a key its owner deletes.
         prekeyBundle: 0x24,
+        boardPost: 0x23,
+        groupMessage: 0x25,
         // Directed echo request / reply — mesh diagnostics.
         ping: 0x26,
         pong: 0x27,
@@ -47,6 +49,8 @@
         nymTyping: 0x52,
         nymReaction: 0x53,
         nymChannelMessage: 0x54,
+        nymEvent: 0x55,
+        nymEventSync: 0x56,
     };
 
     const NoisePayloadType = {
@@ -57,6 +61,7 @@
         authenticatedPeerState: 0x21,
         reaction: 0x70,
         nymShare: 0x71,
+        nymCall: 0x73,
     };
 
     const BROADCAST_RECIPIENT = new Uint8Array(8).fill(0xFF);
@@ -171,14 +176,14 @@
     const MAX_FRAMED_FILE_BYTES = 1024 * 1024 + 18 + 0xFFFF * 2 + HEADER_V2 + SENDER_ID_SIZE + RECIPIENT_ID_SIZE + SIGNATURE_SIZE;
     const MAX_FRAME_OVERHEAD = HEADER_V2 + SENDER_ID_SIZE + RECIPIENT_ID_SIZE + 1 + 255 * SENDER_ID_SIZE + 4 + SIGNATURE_SIZE + 255;
     const BITCHAT_TYPES = new Set([0x01, 0x02, 0x03, 0x04, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2C]);
-    const NYM_TYPES = new Set([0x50, 0x51, 0x52, 0x53, 0x54]);
+    const NYM_TYPES = new Set([0x50, 0x51, 0x52, 0x53, 0x54, 0x55]);
 
     function maxPayloadBytes(type) {
         switch (type) {
             case 0x11: case 0x22: return MAX_FRAMED_FILE_BYTES;
             case 0x02: case 0x25: return 128 * 1024;
-            case 0x04: case 0x28: return 64 * 1024;
-            case 0x21: return 8 * 1024;
+            case 0x04: case 0x28: case 0x55: return 64 * 1024;
+            case 0x21: case 0x56: return 8 * 1024;
             case 0x20: return 1280;
             case 0x01: case 0x03: case 0x10: case 0x23: case 0x24: case 0x26: case 0x27: case 0x29: case 0x2C: return 4 * 1024;
             case 0x51: return 512 * 1024;
@@ -394,7 +399,7 @@
 
     // identity announcement TLV 
     const TLV_NICKNAME = 0x01, TLV_NOISE_PUB = 0x02, TLV_SIGNING_PUB = 0x03,
-        TLV_NEIGHBORS = 0x04, TLV_CAPABILITIES = 0x05, TLV_BRIDGE_GEOHASH = 0x06, TLV_NOSTR_LINK = 0x50;
+        TLV_NEIGHBORS = 0x04, TLV_CAPABILITIES = 0x05, TLV_BRIDGE_GEOHASH = 0x06, TLV_NOSTR_LINK = 0x50, TLV_NYM_CAPS = 0x51, TLV_LAN = 0x52;
 
     function encodeAnnouncement(a) {
         const nick = utf8.encode(a.nickname);
@@ -414,13 +419,15 @@
         const bridge = a.bridgeGeohash ? utf8.encode(a.bridgeGeohash) : null;
         if (bridge && bridge.length && bridge.length <= 12) tlv(TLV_BRIDGE_GEOHASH, bridge);
         if (a.nostrLink && a.nostrLink.length <= 255) tlv(TLV_NOSTR_LINK, a.nostrLink);
+        if (a.nymCaps) tlv(TLV_NYM_CAPS, new Uint8Array([a.nymCaps & 255]));
+        if (a.lan && a.lan.length === 6) tlv(TLV_LAN, a.lan);
         for (const t of (a.unknownTlvs || [])) tlv(t.type, t.value);
         return w.toBytes();
     }
 
     function decodeAnnouncement(data) {
         let offset = 0;
-        const out = { nickname: null, noisePublicKey: null, signingPublicKey: null, capabilities: null, nostrLink: null, directNeighbors: null, bridgeGeohash: null, unknownTlvs: [] };
+        const out = { nickname: null, noisePublicKey: null, signingPublicKey: null, capabilities: null, nostrLink: null, directNeighbors: null, bridgeGeohash: null, nymCaps: 0, lan: null, unknownTlvs: [] };
         while (offset + 2 <= data.length) {
             const type = data[offset], length = data[offset + 1];
             offset += 2;
@@ -439,6 +446,8 @@
             } else if (type === TLV_BRIDGE_GEOHASH) {
                 if (value.length <= 12) out.bridgeGeohash = utf8d.decode(value);
             } else if (type === TLV_NOSTR_LINK) out.nostrLink = value;
+            else if (type === TLV_NYM_CAPS) out.nymCaps = value.length ? value[0] : 0;
+            else if (type === TLV_LAN) out.lan = value.length === 6 ? value : null;
             else out.unknownTlvs.push({ type, value });
         }
         if (!out.nickname || !out.noisePublicKey || !out.signingPublicKey) return null;
@@ -724,7 +733,7 @@
         return { type: bytes[0], data: bytes.slice(1) };
     }
 
-    const PM_TLV_ID = 0x00, PM_TLV_CONTENT = 0x01;
+    const PM_TLV_ID = 0x00, PM_TLV_CONTENT = 0x01, PM_TLV_EXTENDED = 0x02;
     const PM_MAX_CONTENT_BYTES = 255;
 
     function encodePrivateMessage(messageID, content) {
@@ -739,13 +748,18 @@
     function decodePrivateMessage(data) {
         let offset = 0, messageID = null, content = null;
         while (offset + 2 <= data.length) {
-            const type = data[offset], length = data[offset + 1];
+            const type = data[offset];
+            let length = data[offset + 1];
             offset += 2;
+            if (type === PM_TLV_EXTENDED) {
+                if (offset >= data.length) return null;
+                length = (length << 8) | data[offset++];
+            }
             if (offset + length > data.length) return null;
             const value = data.slice(offset, offset + length);
             offset += length;
             if (type === PM_TLV_ID) messageID = utf8d.decode(value);
-            else if (type === PM_TLV_CONTENT) content = utf8d.decode(value);
+            else if (type === PM_TLV_CONTENT || type === PM_TLV_EXTENDED) content = utf8d.decode(value);
             else return null;
         }
         if (messageID === null || content === null) return null;

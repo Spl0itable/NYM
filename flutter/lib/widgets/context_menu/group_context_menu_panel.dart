@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../chat/nick_tint.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/utils/nym_utils.dart';
@@ -207,15 +208,6 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
           decoration: BoxDecoration(
             color: c.glassBg,
             border: Border(left: BorderSide(color: c.glassBorder)),
-            boxShadow: widget.docked
-                ? null
-                : const [
-                    BoxShadow(
-                      color: Color(0x66000000),
-                      blurRadius: 24,
-                      offset: Offset(-4, 0),
-                    ),
-                  ],
           ),
           child: Stack(
             children: [
@@ -869,6 +861,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
       avatar: NymAvatar(
         seed: pubkey,
         size: 30,
+        ring: c.avatarRing,
         imageUrl: user?.profile?.picture,
         label: mask.isEmpty ? nymInitial(base) : null,
       ),
@@ -956,12 +949,14 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
     final avatar = NymAvatar(
       seed: pubkey,
       size: 30,
+      ring: c.avatarRing,
       imageUrl: user?.profile?.picture,
       label: mask.isEmpty ? nymInitial(base) : null,
     );
     return _MemberTile(
       key: ValueKey('memberRow-$pubkey'),
       colors: c,
+      tint: nickTint(context, ref, pubkey),
       avatar: presence.isEmpty
           ? avatar
           : Stack(
@@ -1295,6 +1290,7 @@ class _MemberTile extends StatefulWidget {
     this.badge,
     this.trailing,
     this.dimmed = false,
+    this.tint,
     required this.onTap,
   });
 
@@ -1307,6 +1303,7 @@ class _MemberTile extends StatefulWidget {
   final Widget? badge;
   final Widget? trailing;
   final bool dimmed;
+  final Color? tint;
   final VoidCallback? onTap;
 
   @override
@@ -1340,7 +1337,9 @@ class _MemberTileState extends State<_MemberTile> {
                         widget.base,
                         suffix: widget.suffix,
                         style: TextStyle(
-                            color: widget.dimmed ? c.textDim : c.text,
+                            color: widget.dimmed
+                                ? c.textDim
+                                : widget.tint ?? c.text,
                             fontSize: 14),
                       ),
                     ),

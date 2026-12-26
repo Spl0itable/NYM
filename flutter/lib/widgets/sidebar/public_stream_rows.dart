@@ -203,21 +203,30 @@ PsPage<Message> computePublicStream(
 
 String _ui(String s, [Map<String, Object?>? vars]) => tr(s);
 
-final Map<double, double> _timeWidths = {};
+final Map<(double, String), double> _timeWidths = {};
 
 double _timeWidth(BuildContext context) {
   final scale = MediaQuery.textScalerOf(context).scale(11);
-  return _timeWidths.putIfAbsent(scale, () {
-    final p = TextPainter(
-      text: TextSpan(
-          text: '88h',
-          style: TextStyle(
-              fontSize: scale,
-              fontFeatures: const [FontFeature.tabularFigures()])),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final w = p.width.ceilToDouble();
-    p.dispose();
+  final widest = [
+    tr('now'),
+    for (final unit in const ['{n}m', '{n}h', '{n}d', '{n}w', '{n}y'])
+      tr(unit, const {'n': 88}),
+  ];
+  return _timeWidths.putIfAbsent((scale, widest.join('|')), () {
+    var w = 0.0;
+    for (final text in widest) {
+      final p = TextPainter(
+        text: TextSpan(
+            text: text,
+            style: DefaultTextStyle.of(context).style.merge(TextStyle(
+                fontSize: scale,
+                height: 1.4,
+                fontFeatures: const [FontFeature.tabularFigures()]))),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      w = math.max(w, p.width.ceilToDouble());
+      p.dispose();
+    }
     return w;
   });
 }

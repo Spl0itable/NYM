@@ -157,7 +157,14 @@ Object.assign(NYM.prototype, {
     let skipped = 0;
     const A = window.NymAccounts;
     let others = [];
-    try { if (A && typeof A.read === 'function') others = A.read().accounts.filter((a) => a.pubkey && a.pubkey !== this.pubkey); } catch (e) { others = []; }
+    let shown = null;
+    try {
+      if (A && typeof A.read === 'function') {
+        const idx = A.read();
+        others = idx.accounts.filter((a) => a.pubkey && a.pubkey !== this.pubkey);
+        shown = typeof A.visible === 'function' ? new Set(A.visible(idx).map((a) => a.id)) : null;
+      }
+    } catch (e) { others = []; }
     if (this.pubkey) {
       const live = !!this.privkey || this.nostrLoginMethod === 'extension' || this.nostrLoginMethod === 'nip46';
       if (live) jobs.push(this.purgeServerRecords(app).then((ok) => { if (!ok) skipped++; }));
@@ -166,13 +173,14 @@ Object.assign(NYM.prototype, {
     const signers = await Promise.all(others.map((a) => this._panicOtherSigner(a).catch(() => null)));
     others.forEach((a, i) => {
       const sign = signers[i];
-      if (!sign) { skipped++; return; }
+      const counts = !shown || shown.has(a.id);
+      if (!sign) { if (counts) skipped++; return; }
       jobs.push(Promise.resolve().then(async () => {
         await this._panicSignalOther(a, sign);
         const auth = await sign(this._panicAuthTemplate(a.pubkey));
         if (!auth || auth.pubkey !== a.pubkey) throw new Error('signer');
         return this._panicPurgeSend(this._panicPurgeBody(app, a.pubkey, auth));
-      }).then((ok) => { if (!ok) skipped++; }, () => { skipped++; }));
+      }).then((ok) => { if (!ok && counts) skipped++; }, () => { if (counts) skipped++; }));
     });
     out.skipped = skipped;
     await Promise.all(jobs);
@@ -191,7 +199,8 @@ Object.assign(NYM.prototype, {
     let others = [];
     try {
       if (A && typeof A.read === 'function') {
-        others = A.read().accounts.filter((a) => a.pubkey && a.pubkey !== this.pubkey);
+        const idx = A.read();
+        others = (typeof A.visible === 'function' ? A.visible(idx) : idx.accounts).filter((a) => a.pubkey && a.pubkey !== this.pubkey);
       }
     } catch (e) { others = []; }
     if (this.pubkey) {
@@ -405,7 +414,7 @@ Object.assign(NYM.prototype, {
       }
     } catch (e) {}
     try {
-      const names = new Set(['nym-cache', 'nym-accounts', 'nym-map'].concat(accountDbs));
+      const names = new Set(['nym-cache', 'nym-accounts', 'nym-map', 'nym-mesh-store'].concat(accountDbs));
       try {
         if (indexedDB.databases) {
           const dbs = (await indexedDB.databases()) || [];

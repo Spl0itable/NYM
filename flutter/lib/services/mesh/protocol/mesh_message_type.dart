@@ -25,6 +25,10 @@ class MeshMessageType {
   /// Signed one-time prekeys, gossiped so courier mail gets forward secrecy.
   static const int prekeyBundle = 0x24;
 
+  static const int boardPost = 0x23;
+
+  static const int groupMessage = 0x25;
+
   static const int ping = 0x26;
 
   static const int pong = 0x27;
@@ -50,6 +54,10 @@ class MeshMessageType {
   /// AES-encrypted group-channel broadcast, kept off [message] so that stays raw UTF-8 like bitchat's.
   static const int nymChannelMessage = 0x54;
 
+  static const int nymEvent = 0x55;
+
+  static const int nymEventSync = 0x56;
+
   static bool isKnown(int type) => const {
         announce,
         message,
@@ -61,6 +69,8 @@ class MeshMessageType {
         requestSync,
         fileTransfer,
         prekeyBundle,
+        boardPost,
+        groupMessage,
         ping,
         pong,
         nostrCarrier,
@@ -85,6 +95,14 @@ class MeshMessageType {
         return 'COURIER_ENVELOPE';
       case prekeyBundle:
         return 'PREKEY_BUNDLE';
+      case boardPost:
+        return 'BOARD_POST';
+      case groupMessage:
+        return 'GROUP_MESSAGE';
+      case nymEvent:
+        return 'NYM_EVENT';
+      case nymEventSync:
+        return 'NYM_EVENT_SYNC';
       case ping:
         return 'PING';
       case pong:
@@ -128,4 +146,8 @@ class NoisePayloadType {
   static const int nymShare = 0x71;
 
   static const int nymNiToken = 0x72;
+
+  static const int nymCall = 0x73;
+
+  static const int nymVoice = 0x74;
 }

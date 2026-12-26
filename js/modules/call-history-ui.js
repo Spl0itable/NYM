@@ -349,8 +349,7 @@
 
         chReturnToCall() {
             this._ctCloseModal(MODAL);
-            const ov = document.getElementById('callOverlay');
-            if (this.activeCall && ov && !ov.classList.contains('active')) this._showCallOverlay();
+            this.restoreCall();
         },
 
         async confirmKeepCallHistory(on, el) {

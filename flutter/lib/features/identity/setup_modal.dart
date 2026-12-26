@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/constants/relays.dart';
 import '../../core/constants/site_links.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/crypto/key_format.dart' show normalizePrivkeyInput;
@@ -33,14 +34,15 @@ import 'key_backup/key_backup_pq_restore.dart';
 import 'key_backup/key_backup_store.dart';
 import 'key_backup/key_backup_ui.dart';
 import 'key_backup/passkey_backup_service.dart';
-import 'modal_chrome.dart';
+import 'gate_buttons.dart';
+import 'nymchat_wordmark.dart';
 import 'nip46_service.dart';
 import 'setup_backdrop.dart';
 import '../../widgets/common/nym_field.dart';
 import '../media_notes/profile_image.dart';
 import '../messages/avif.dart' show avifUploadRefusal;
 
-enum _SetupTab { signup, login }
+enum _SetupStep { start, key, signer }
 
 /// Opens an absolute [url] in the external browser.
 TapGestureRecognizer _linkTap(String url) {
@@ -67,13 +69,13 @@ class _SetupModalState extends ConsumerState<SetupModal> {
   final _nymCtl = TextEditingController();
   final _bioCtl = TextEditingController();
 
-  _SetupTab _tab = _SetupTab.signup;
-  bool _profileOpen = false;
+  _SetupStep _step = _SetupStep.start;
 
   final _nsecCtl = TextEditingController();
 
   /// A pasted `bunker://` or `nostrconnect://` signer URI.
   final _bunkerCtl = TextEditingController();
+  final _relayCtl = TextEditingController(text: RelayConfig.nip46Relay);
   bool _connectingUri = false;
 
   String? _loginError;
@@ -116,6 +118,7 @@ class _SetupModalState extends ConsumerState<SetupModal> {
     _bioCtl.dispose();
     _nsecCtl.dispose();
     _bunkerCtl.dispose();
+    _relayCtl.dispose();
     // Only abort an incomplete handshake; a live session is the instance the controller signs with.
     if (!_loginSucceeded) _nip46?.cancelConnect();
     super.dispose();
@@ -258,7 +261,14 @@ class _SetupModalState extends ConsumerState<SetupModal> {
   /// Inline `nostrconnect://` flow on the shared [nip46ServiceProvider] so its socket is the one the controller signs with.
   void _startRemoteSigner() {
     final service = ref.read(nip46ServiceProvider);
-    final uri = service.startNostrConnect();
+    final relay = _relayCtl.text.trim();
+    if (relay.isNotEmpty && !RegExp(r'^wss://[^\s/]+').hasMatch(relay)) {
+      setState(
+          () => _loginError = tr('A relay address starts with wss://.'));
+      return;
+    }
+    final uri = service.startNostrConnect(
+        relay: relay.isEmpty ? RelayConfig.nip46Relay : relay);
     setState(() {
       _nip46 = service;
       _remoteSignerOpen = true;
@@ -287,11 +297,21 @@ class _SetupModalState extends ConsumerState<SetupModal> {
     }();
   }
 
+  void _goTo(_SetupStep step) {
+    if (_step == _SetupStep.signer) _cancelRemoteSigner();
+    setState(() {
+      _step = step;
+      _loginError = null;
+    });
+  }
+
   /// Aborts an in-progress remote-signer handshake and collapses its UI.
   void _cancelRemoteSigner() {
     _nip46?.cancelConnect();
     setState(() {
       _remoteSignerOpen = false;
+      _connectingUri = false;
+      _loginError = null;
       _nostrConnectUri = null;
       _remoteStatus = tr('Waiting for remote signer...');
     });
@@ -321,7 +341,7 @@ class _SetupModalState extends ConsumerState<SetupModal> {
       if (!mounted) return;
       _complete();
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _step != _SetupStep.signer) return;
       setState(() {
         _connectingUri = false;
         _loginError =
@@ -340,6 +360,13 @@ class _SetupModalState extends ConsumerState<SetupModal> {
     }
     // Accepts `nsec1…` or bare 64-char hex.
     if (normalizePrivkeyInput(input) == null) {
+      final duress = ref.read(duressProvider);
+      if (duress != null &&
+          duress.duress.state.covered &&
+          await duress.duressTry(input)) {
+        return;
+      }
+      if (!mounted) return;
       setState(() => _loginError =
           tr('Invalid private key. Paste an nsec1… or a 64-character hex key.'));
       return;
@@ -395,13 +422,13 @@ class _SetupModalState extends ConsumerState<SetupModal> {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.nym;
+    final c = context.nym.gate;
     final invite = _inviteBannerText();
 
     // Borderless, full-screen, with the inner column capped at 500 or 90% width.
     return Material(
       color: c.bg,
-      child: SetupBackdrop(child: SafeArea(
+      child: GateTheme(child: SetupBackdrop(child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -411,6 +438,10 @@ class _SetupModalState extends ConsumerState<SetupModal> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: NymSpace.s6),
+                    child: NymchatWordmark(),
+                  ),
                   ValueListenableBuilder<DeletedNotice?>(
                     valueListenable: DeletedNotice.pending,
                     builder: (context, notice, _) => notice == null
@@ -424,160 +455,67 @@ class _SetupModalState extends ConsumerState<SetupModal> {
                     _InviteBanner(text: invite, c: c),
                     const SizedBox(height: 16),
                   ],
-                  // Login fields swap in inline under the Login tab.
-                  _setupTabs(c),
-                  if (_tab == _SetupTab.signup)
-                    ..._signupPanel(c)
-                  else
-                    ..._loginPanel(c),
+                  ...switch (_step) {
+                    _SetupStep.start => _startStep(c),
+                    _SetupStep.key => _keyStep(c),
+                    _SetupStep.signer => _signerStep(c),
+                  },
+                  const SizedBox(height: 20),
+                  _tosText(c),
                 ],
               ),
             ),
           ),
         ),
-      )),
+      ))),
     );
   }
 
-  /// Two equal tabs over a 1px baseline; the active tab gets a 2px primary underline.
-  Widget _setupTabs(NymColors c) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 20),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: c.glassBorder)),
-      ),
-      child: Row(
-        children: [
-          Expanded(child: _setupTabBtn(c, _SetupTab.signup, tr('Sign up'))),
-          const SizedBox(width: 4),
-          Expanded(child: _setupTabBtn(c, _SetupTab.login, tr('Login'))),
-        ],
-      ),
-    );
-  }
-
-  Widget _setupTabBtn(NymColors c, _SetupTab tab, String label) {
-    final active = _tab == tab;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _tab = tab),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-        decoration: BoxDecoration(
-          color: active ? c.primaryA(0.06) : Colors.transparent,
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(NymRadius.xs),
-            topRight: Radius.circular(NymRadius.xs),
+  List<Widget> _startStep(NymColors c) => [
+        GateButtonPair(
+          minWidth: 440,
+          first: GateButton.primary(
+            key: const Key('setupEnterBtn'),
+            label: tr('Create a key'),
+            busy: _busy,
+            onTap: _busy ? null : _enter,
           ),
-          border: Border(
-            bottom: BorderSide(
-              color: active ? c.primary : Colors.transparent,
-              width: 2,
-            ),
+          second: GateButton(
+            key: const Key('setupHaveKeyBtn'),
+            label: tr('I already have one'),
+            onTap: () => _goTo(_SetupStep.key),
           ),
         ),
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: active ? c.primary : c.textDim,
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
-          ),
+        if (_hasKeyBackup) ...[
+          const SizedBox(height: brandGroupGap),
+          KeyBackupSignInButtons(onSecret: _loginWithBackupSecret),
+        ] else
+          const SizedBox(height: 8),
+        GateFold(
+          key: const Key('setupProfileToggle'),
+          label: tr('Nickname, photo and bio (optional)'),
+          children: _profileFields(c),
         ),
-      ),
-    );
-  }
+      ];
 
-  List<Widget> _signupPanel(NymColors c) {
-    return [
-      _label(c, tr('Choose Your Nickname'), optional: true),
-      const SizedBox(height: 6),
-      _field(
-        c,
-        controller: _nymCtl,
-        hint: tr('Leave empty for random nickname'),
-        maxLength: 20,
-        showCounter: true,
-        nym: true,
-      ),
-      const SizedBox(height: 4),
-      Text(
-        tr('Your ephemeral pseudonym nickname for this session'),
-        style: TextStyle(color: c.textDim, fontSize: NymType.xs),
-      ),
-      const SizedBox(height: NymSpace.s4),
-      KeyedSubtree(
-        key: const Key('setupEnterBtn'),
-        child: ModalChrome.launchButton(
+  List<Widget> _profileFields(NymColors c) => [
+        const SizedBox(height: 8),
+        _label(c, tr('Choose Your Nickname')),
+        const SizedBox(height: 6),
+        _field(
           c,
-          tr('Enter Nymchat'),
-          _busy ? null : _enter,
-          busy: _busy,
+          controller: _nymCtl,
+          hint: tr('Leave empty for random nickname'),
+          maxLength: 20,
+          showCounter: true,
+          nym: true,
         ),
-      ),
-      const SizedBox(height: NymSpace.s3),
-      Text(
-        tr('No email or phone. Add a photo, banner and bio any time.'),
-        textAlign: TextAlign.center,
-        style: TextStyle(color: c.textDim, fontSize: NymType.md, height: 1.45),
-      ),
-      if (_hasKeyBackup) ...[
-        const SizedBox(height: NymSpace.s6),
+        const SizedBox(height: 4),
         Text(
-          tr('Keep a backup of your key'),
-          textAlign: TextAlign.center,
-          style: TextStyle(color: c.textDim, fontSize: NymType.md),
+          tr('Your ephemeral pseudonym nickname for this session'),
+          style: TextStyle(color: c.textDim, fontSize: NymType.xs),
         ),
-        const SizedBox(height: NymSpace.s3),
-        KeyBackupSignInButtons(
-          onSecret: _loginWithBackupSecret,
-          signUp: true,
-        ),
-      ],
-      const SizedBox(height: NymSpace.s4),
-      Container(
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: c.glassBorder)),
-        ),
-        padding: const EdgeInsets.only(top: NymSpace.s3),
-        child: Semantics(
-          button: true,
-          expanded: _profileOpen,
-          child: InkWell(
-            key: const Key('setupProfileToggle'),
-            borderRadius: NymRadius.rxs,
-            onTap: () => setState(() => _profileOpen = !_profileOpen),
-            child: SizedBox(
-              height: 40,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Flexible(
-                    child: Text(
-                      tr('Add a photo, banner and bio'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                          TextStyle(color: c.secondary, fontSize: NymType.md),
-                    ),
-                  ),
-                  const SizedBox(width: NymSpace.s2),
-                  Icon(
-                    _profileOpen
-                        ? Icons.keyboard_arrow_up
-                        : Icons.keyboard_arrow_down,
-                    size: 18,
-                    color: c.secondary,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-      if (_profileOpen) ...[
-        const SizedBox(height: NymSpace.s3),
+        const SizedBox(height: 16),
         _label(c, tr('Choose Your Avatar'), optional: true),
         const SizedBox(height: 6),
         _avatarPicker(c),
@@ -601,105 +539,99 @@ class _SetupModalState extends ConsumerState<SetupModal> {
           tr('Short bio shown on your profile (max 150 characters)'),
           style: TextStyle(color: c.textDim, fontSize: NymType.xs),
         ),
-      ],
-      const SizedBox(height: 20),
-      _tosText(c, tr('By entering, you agree to our ')),
-    ];
-  }
+      ];
 
-  /// Remote-signer and paste-nsec login inline; the browser-extension option is hidden on native.
-  List<Widget> _loginPanel(NymColors c) {
-    return [
-      Text(
-        tr('Login with your Nostr identity to sync settings across devices.'),
-        style: TextStyle(color: c.textDim, fontSize: 13),
-      ),
-      const SizedBox(height: 18),
-      if (_hasKeyBackup) ...[
-        KeyBackupSignInButtons(onSecret: _loginWithBackupSecret),
-        ModalChrome.orDivider(c),
-        const SizedBox(height: brandGroupGap - 16),
-      ],
-      ModalChrome.sendButton(
-        c,
-        tr('Login with Remote Signer'),
-        _startRemoteSigner,
-        fullWidth: true,
-      ),
-      const SizedBox(height: 5),
-      Text(
-        tr('Use Amber, or another NIP-46 compatible remote signer'),
-        style: TextStyle(color: c.textDim, fontSize: 11),
-      ),
-      if (_remoteSignerOpen) ..._remoteSignerConnect(c),
-      const SizedBox(height: 14),
-      // A signer URI is an alternative to the QR and works with signers on non-default relays.
-      _label(c, tr('Or paste a signer URI')),
-      const SizedBox(height: 6),
-      Row(
-        children: [
-          Expanded(
-            child: _field(
-              c,
-              controller: _bunkerCtl,
-              hint: tr('bunker://…  or  nostrconnect://…'),
-            ),
-          ),
-          const SizedBox(width: 8),
-          _smallButton(
-            c,
-            _connectingUri ? tr('Connecting…') : tr('Connect'),
-            _connectingUri ? () {} : _connectViaUri,
-          ),
-        ],
-      ),
-      const SizedBox(height: 5),
-      Text(
-        tr('Paste a bunker:// URI from your signer, or a nostrconnect:// string'),
-        style: TextStyle(color: c.textDim, fontSize: 11),
-      ),
-      ModalChrome.orDivider(c),
-      _label(c, tr('Paste your nsec')),
-      const SizedBox(height: 6),
-      _field(
-        c,
-        controller: _nsecCtl,
-        hint: 'nsec1... or 64-char hex private key',
-        obscureText: true,
-      ),
-      if (_loginError != null) ...[
-        const SizedBox(height: 5),
-        NymText(_loginError!, style: TextStyle(color: c.danger, fontSize: 12)),
-      ],
-      const SizedBox(height: 5),
-      Text(
-        tr('Your private key stays local and is never sent to any server'),
-        style: TextStyle(color: c.textDim, fontSize: 11),
-      ),
-      const SizedBox(height: 40),
-      // Content-width and centered, not full-bleed.
-      Align(
-        alignment: Alignment.center,
-        child: ModalChrome.sendButton(
+  List<Widget> _keyStep(NymColors c) => [
+        _stepLabel(c, tr('Your private key')),
+        _field(
           c,
-          tr('Login'),
-          _loggingIn ? null : _loginWithNsec,
-          child: _loggingIn
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: c.primary),
-                )
-              : null,
+          controller: _nsecCtl,
+          hint: 'nsec1…',
+          obscureText: true,
+          onSubmitted: _loginWithNsec,
         ),
+        KeyBackupHint(tr('The same key you use in Nymbot, or any other Nostr '
+            'app. It stays on this device.')),
+        const SizedBox(height: 12),
+        GateButtonPair(
+          first: GateButton.primary(
+            key: const Key('setupLoginBtn'),
+            label: tr('Sign in'),
+            busy: _loggingIn,
+            onTap: _loggingIn ? null : _loginWithNsec,
+          ),
+          second: GateButton(
+            key: const Key('setupRemoteSignerBtn'),
+            label: tr('Use a remote signer'),
+            onTap: _loggingIn ? null : () => _goTo(_SetupStep.signer),
+          ),
+        ),
+        const SizedBox(height: 8),
+        GateButton.ghost(
+          key: const Key('setupKeyBack'),
+          label: tr('Back'),
+          onTap: _loggingIn ? null : () => _goTo(_SetupStep.start),
+        ),
+        ..._loginErrorLine(c),
+      ];
+
+  List<Widget> _signerStep(NymColors c) {
+    final connect = GateButton.primary(
+      key: const Key('setupSignerConnect'),
+      label: _connectingUri ? tr('Connecting…') : tr('Connect'),
+      onTap: _connectingUri ? null : _connectViaUri,
+    );
+    return [
+      _stepLabel(c, tr('Remote signer (NIP-46)')),
+      _field(c, controller: _bunkerCtl, hint: 'bunker://…'),
+      KeyBackupHint(tr('Paste the bunker:// link from your signer app, or show '
+          'a code for the app to scan. Your key stays in the signer, which is '
+          'asked each time Nymchat signs or decrypts.')),
+      const SizedBox(height: 12),
+      if (_remoteSignerOpen)
+        connect
+      else
+        GateButtonPair(
+          first: connect,
+          second: GateButton(
+            key: const Key('setupShowCode'),
+            label: tr('Show a code instead'),
+            onTap: _connectingUri ? null : _startRemoteSigner,
+          ),
+        ),
+      const SizedBox(height: 8),
+      GateButton.ghost(
+        key: const Key('setupSignerBack'),
+        label: tr('Back'),
+        onTap: () => _goTo(_SetupStep.key),
       ),
-      const SizedBox(height: 20),
-      _tosText(c, tr('By logging in, you agree to our ')),
+      ..._loginErrorLine(c),
+      const SizedBox(height: 16),
+      if (_remoteSignerOpen)
+        ..._remoteSignerConnect(c)
+      else ...[
+        _stepLabel(c, tr('Relay for the code')),
+        _field(c, controller: _relayCtl, hint: RelayConfig.nip46Relay),
+      ],
     ];
   }
 
-  /// Remote-signer connect: status, QR, copyable connection string, hint and Cancel.
+  Widget _stepLabel(NymColors c, String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Text(text,
+            style: TextStyle(color: c.textDim, fontSize: NymType.md)),
+      );
+
+  List<Widget> _loginErrorLine(NymColors c) => [
+        if (_loginError != null) ...[
+          const SizedBox(height: 12),
+          NymText(_loginError!,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: c.danger, fontSize: NymType.md)),
+        ],
+      ];
+
+  /// Remote-signer connect: status, QR, copyable connection string and hint.
   List<Widget> _remoteSignerConnect(NymColors c) {
     return [
       const SizedBox(height: 12),
@@ -765,23 +697,18 @@ class _SetupModalState extends ConsumerState<SetupModal> {
             'signer app'),
         style: TextStyle(color: c.textDim, fontSize: 11),
       ),
-      const SizedBox(height: 10),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: _smallButton(c, tr('Cancel'), _cancelRemoteSigner),
-      ),
     ];
   }
 
-  /// Centered ToS / Privacy footer shared by both panels.
-  Widget _tosText(NymColors c, String lead) {
+  /// Centered ToS / Privacy footer.
+  Widget _tosText(NymColors c) {
     return Text.rich(
       TextSpan(
-        style: TextStyle(color: c.textDim, fontSize: 16),
+        style: TextStyle(color: c.textDim, fontSize: NymType.md),
         children: [
-          TextSpan(text: lead),
+          TextSpan(text: tr('By continuing you agree to the ')),
           TextSpan(
-            text: tr('Terms of Service'),
+            text: tr('Terms'),
             style: TextStyle(
               color: c.secondary,
               decoration: TextDecoration.underline,
@@ -858,6 +785,7 @@ class _SetupModalState extends ConsumerState<SetupModal> {
     bool showCounter = false,
     bool obscureText = false,
     bool nym = false,
+    VoidCallback? onSubmitted,
   }) {
     // Light mode forces a black@0.04 fill and black@0.1 border.
     final field = TextField(
@@ -865,6 +793,7 @@ class _SetupModalState extends ConsumerState<SetupModal> {
       maxLength: maxLength,
       maxLines: maxLines,
       obscureText: obscureText,
+      onSubmitted: onSubmitted == null ? null : (_) => onSubmitted(),
       onChanged: showCounter ? (_) => setState(() {}) : null,
       inputFormatters: nym
           ? const [NymLengthFormatter()]

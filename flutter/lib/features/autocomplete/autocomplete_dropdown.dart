@@ -254,6 +254,7 @@ class _AutocompleteDropdownState extends State<AutocompleteDropdown> {
               size: 18,
               imageUrl: m.avatarUrl,
               label: nymInitial(m.baseNym),
+              ring: context.nym.avatarRing,
               ringId: ringId),
           if (!hidden)
             Positioned(

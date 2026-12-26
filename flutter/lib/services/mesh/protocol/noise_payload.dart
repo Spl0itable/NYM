@@ -46,6 +46,7 @@ class PrivateMessagePacket {
 
   static const int _tlvMessageId = 0x00;
   static const int _tlvContent = 0x01;
+  static const int _tlvExtendedContent = 0x02;
 
   /// Max UTF-8 content bytes per packet (1-byte TLV length).
   static const int maxContentBytes = 255;
@@ -71,8 +72,12 @@ class PrivateMessagePacket {
     String? content;
     while (offset + 2 <= data.length) {
       final type = data[offset];
-      final length = data[offset + 1];
+      var length = data[offset + 1];
       offset += 2;
+      if (type == _tlvExtendedContent) {
+        if (offset >= data.length) return null;
+        length = (length << 8) | data[offset++];
+      }
       if (offset + length > data.length) return null;
       final value = Uint8List.sublistView(data, offset, offset + length);
       offset += length;
@@ -81,6 +86,7 @@ class PrivateMessagePacket {
           messageID = utf8.decode(value, allowMalformed: true);
           break;
         case _tlvContent:
+        case _tlvExtendedContent:
           content = utf8.decode(value, allowMalformed: true);
           break;
         default:

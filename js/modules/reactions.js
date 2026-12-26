@@ -1506,10 +1506,9 @@ ${this._emojiSectionsHtml()}`;
         const modal = this._ensureEnhancedEmojiModal();
 
         const rect = button.getBoundingClientRect();
-        let css;
-        if (window.innerWidth <= 768) {
-            css = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);max-width:90%;max-height:80vh;z-index:10010;';
-        } else {
+        const sheet = this._pickerSheetNarrow();
+        let css = '';
+        if (!sheet) {
             const spaceBelow = window.innerHeight - rect.bottom;
             const spaceAbove = rect.top;
             const vertical = (spaceBelow > 450 || spaceBelow > spaceAbove)
@@ -1521,9 +1520,9 @@ ${this._emojiSectionsHtml()}`;
             css = `position:fixed;${vertical}${horizontal}max-height:400px;z-index:10010;`;
         }
         modal.style.cssText = css;
+        if (sheet) this._pickerSheetMount(modal, 'reaction');
+        else document.body.appendChild(modal);
         modal.scrollTop = 0;
-
-        document.body.appendChild(modal);
         this.enhancedEmojiModal = modal;
         const held = messageId && typeof this._rowHold === 'function' ? this._pickerHoldRow(messageId, button) : null;
         if (held) this._rowHold(held, 'picker', () => this.enhancedEmojiModal === modal && modal.isConnected && modal.classList.contains('active'));
@@ -1548,10 +1547,45 @@ ${this._emojiSectionsHtml()}`;
         }
     },
 
-    _composerPickerBottom(button) {
-        if (!button || button.id !== 'formatEmojiBtn') return 60;
-        const rect = button.getBoundingClientRect();
-        return Math.max(60, Math.round(window.innerHeight - rect.top + 8));
+    _pickerSheetNarrow() {
+        return !!window.nymSheets && (window.matchMedia ? window.matchMedia('(max-width: 1024px)').matches : window.innerWidth <= 1024);
+    },
+
+    _pickerSheetMount(el, mode) {
+        let wrap = document.getElementById('pickerSheetModal');
+        if (!wrap) {
+            wrap = document.createElement('div');
+            wrap.className = 'modal picker-sheet-modal';
+            wrap.id = 'pickerSheetModal';
+            wrap.setAttribute('data-sheet', '');
+            wrap.setAttribute('data-sheet-guard', 'none');
+            wrap.setAttribute('role', 'dialog');
+            wrap.innerHTML = '<div class="modal-content picker-sheet">'
+                + '<button type="button" class="picker-sheet-close" data-sheet-close tabindex="-1" aria-hidden="true" hidden></button>'
+                + '</div>';
+            wrap.querySelector('.picker-sheet-close').onclick = (e) => {
+                e.stopPropagation();
+                this.closeEnhancedEmojiModal();
+                this.closeGifPicker();
+            };
+        }
+        wrap.setAttribute('aria-label', this.uiText(mode === 'reaction' ? 'Add reaction' : 'Emoji and GIFs'));
+        if (!wrap.isConnected || !wrap._sheet) document.body.appendChild(wrap);
+        el.classList.add('in-sheet');
+        const head = el.querySelector('.emoji-modal-header, .gif-modal-header');
+        if (head) head.setAttribute('data-sheet-handle', '');
+        wrap.querySelector('.picker-sheet').appendChild(el);
+        wrap.classList.add('active');
+        const tabs = el.querySelector('.picker-tabs');
+        el.style.setProperty('--picker-tabs-h', (tabs ? tabs.offsetHeight : 0) + 'px');
+    },
+
+    _pickerSheetUnmount(el) {
+        const wrap = document.getElementById('pickerSheetModal');
+        if (el) el.classList.remove('in-sheet');
+        if (!wrap || !wrap.classList.contains('active')) return;
+        if (el && el.id === 'gifPicker' && wrap.contains(el)) document.body.appendChild(el);
+        wrap.classList.remove('active');
     },
 
     showEnhancedEmojiPickerForInput(button) {
@@ -1563,9 +1597,10 @@ ${this._emojiSectionsHtml()}`;
         const modal = this._ensureEnhancedEmojiModal();
 
         const rect = button.getBoundingClientRect();
-        let css;
-        if (window.innerWidth <= 768) {
-            css = `position:fixed;bottom:${this._composerPickerBottom(button)}px;left:50%;transform:translateX(-50%);right:auto;max-width:90%;`;
+        const sheet = this._pickerSheetNarrow();
+        let css = '';
+        if (sheet) {
+            css = '';
         } else if (button.id === 'formatEmojiBtn') {
             const bottom = (window.innerHeight - rect.top + 10);
             css = `position:fixed;bottom:${bottom}px;left:${Math.max(10, Math.round(rect.left))}px;right:auto;`;
@@ -1575,10 +1610,11 @@ ${this._emojiSectionsHtml()}`;
             css = `position:fixed;bottom:${bottom}px;right:${right}px;`;
         }
         modal.style.cssText = css;
-        modal.scrollTop = 0;
         if (typeof this._composerPickerTabs === 'function') this._composerPickerTabs(modal, 'emoji');
 
-        document.body.appendChild(modal);
+        if (sheet) this._pickerSheetMount(modal, 'input');
+        else document.body.appendChild(modal);
+        modal.scrollTop = 0;
         this.enhancedEmojiModal = modal;
         if (typeof this._composerPickerOpened === 'function') this._composerPickerOpened(modal, 'emoji');
     },
@@ -1588,6 +1624,7 @@ ${this._emojiSectionsHtml()}`;
         if (this.enhancedEmojiModal) {
             this.enhancedEmojiModal.querySelectorAll('.picker-tabs').forEach(el => el.remove());
             this.enhancedEmojiModal.remove();
+            this._pickerSheetUnmount(this.enhancedEmojiModal);
             this.enhancedEmojiModal = null;
         }
         this.activeReactionPickerButton = null;

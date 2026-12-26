@@ -445,6 +445,11 @@
                 const next = C.attemptStep(this._clAttempts(), ok, Date.now());
                 this._clSet(C.KEYS.attempts, ok ? null : JSON.stringify(next));
                 if (ok) return true;
+                if (typeof this.duressMatches === 'function' && await this.duressMatches(res.values.clCode)) {
+                    this._clSet(C.KEYS.attempts, null);
+                    this._clShowEmpty();
+                    return false;
+                }
                 error = this._cl(C.STRINGS.passcodeWrong);
             }
             return false;
@@ -587,6 +592,13 @@
             this._clRenderEntry();
             this._clUpdateShield();
             return true;
+        },
+
+        _clShowEmpty() {
+            this._ctModal('lockedChatsModal', this._cl(L().STRINGS.lockedChats));
+            const modal = document.getElementById('lockedChatsModal');
+            const body = modal && modal.querySelector('.ct-modal-body');
+            if (body) body.innerHTML = `<div class="ct-empty">${this.escapeHtml(this._cl(L().STRINGS.lockedEmpty))}</div>`;
         },
 
         _clOnLockedModalClosed() {

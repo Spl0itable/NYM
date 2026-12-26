@@ -445,7 +445,7 @@ class _ShopModalState extends ConsumerState<ShopModal> {
           ),
           if (state.loadFailed && identity != null) ...[
             const SizedBox(height: 16),
-            _OrangePillButton(
+            _OrangeButton(
               label: tr('Retry'),
               onTap: () => unawaited(ref
                   .read(shopControllerProvider.notifier)
@@ -988,7 +988,7 @@ class _ShopItemCard extends StatelessWidget {
               const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
-                child: _OrangePillButton(
+                child: _OrangeButton(
                   label: active ? tr('DEACTIVATE') : tr('ACTIVATE'),
                   onTap: onActivate,
                 ),
@@ -1058,7 +1058,7 @@ class _ShopItemCard extends StatelessWidget {
         price,
         // GIFT is a purchase too, so it goes with BUY where selling is off.
         if (availability == null && !purchasesDisabled)
-          _OrangePillButton(label: tr('GIFT'), onTap: onGift),
+          _OrangeButton(label: tr('GIFT'), onTap: onGift),
       ];
     }
     // Unavailable limited items show only the status label.
@@ -1082,8 +1082,8 @@ class _ShopItemCard extends StatelessWidget {
         spacing: 8,
         runSpacing: 8,
         children: [
-          _OrangePillButton(label: tr('BUY'), onTap: onBuy),
-          _OrangePillButton(label: tr('GIFT'), onTap: onGift),
+          _OrangeButton(label: tr('BUY'), onTap: onBuy),
+          _OrangeButton(label: tr('GIFT'), onTap: onGift),
         ],
       ),
     ];
@@ -1150,9 +1150,9 @@ class _OwnedBadge extends StatelessWidget {
   }
 }
 
-/// Orange pill used for BUY, GIFT and ACTIVATE.
-class _OrangePillButton extends StatelessWidget {
-  const _OrangePillButton({required this.label, required this.onTap});
+/// Orange button used for BUY, GIFT and ACTIVATE.
+class _OrangeButton extends StatelessWidget {
+  const _OrangeButton({required this.label, required this.onTap});
   final String label;
   final VoidCallback onTap;
 
@@ -1170,7 +1170,7 @@ class _OrangePillButton extends StatelessWidget {
             colors: [Color(0x26F7931A), Color(0x14F7931A)],
           ),
           border: Border.all(color: const Color(0x59F7931A)),
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: NymRadius.rsm,
         ),
         child: Text(
           label,
@@ -1205,7 +1205,7 @@ class _TransferButton extends StatelessWidget {
             colors: [Color(0x1F00FFAA), Color(0x0D00FFAA)],
           ),
           border: Border.all(color: const Color(0x4D00FFAA)),
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: NymRadius.rsm,
         ),
         child: Text(
           tr('TRANSFER TO PUBKEY'),

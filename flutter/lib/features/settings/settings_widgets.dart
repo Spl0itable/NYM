@@ -599,9 +599,9 @@ class SegmentGroup<T> extends StatelessWidget {
   }
 }
 
-/// Small fixed-red danger pill for moderation rows; labels aren't uppercased.
-class DangerPillButton extends StatelessWidget {
-  const DangerPillButton({
+/// Small fixed-red danger button for moderation rows; labels aren't uppercased.
+class DangerButton extends StatelessWidget {
+  const DangerButton({
     super.key,
     required this.label,
     required this.onPressed,
@@ -613,7 +613,7 @@ class DangerPillButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.nym;
-    final radius = BorderRadius.circular(20);
+    final radius = NymRadius.rxs;
     return InkWell(
       onTap: onPressed,
       borderRadius: radius,
@@ -659,8 +659,7 @@ class NymOutlineButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.nym;
-    // Light mode uses a primary label; the danger variant has no light override.
-    final accent = danger ? c.danger : (c.isLight ? c.primary : c.text);
+    final accent = danger ? c.danger : c.text;
     final text = Text(
       uppercase ? label.toUpperCase() : label,
       textAlign: TextAlign.center,

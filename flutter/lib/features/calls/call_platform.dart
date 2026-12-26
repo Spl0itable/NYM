@@ -81,6 +81,43 @@ class CallPlatform {
     } catch (_) {}
   }
 
+  bool _nearEar = false;
+  bool _stayAwake = false;
+
+  bool get nearEar => _nearEar;
+  bool get stayAwake => _stayAwake;
+
+  Future<void> setScreen({required bool nearEar, required bool stayAwake}) async {
+    if (_nearEar == nearEar && _stayAwake == stayAwake) return;
+    _nearEar = nearEar;
+    _stayAwake = stayAwake;
+    if (!_isMobile) return;
+    try {
+      await _channel.invokeMethod<void>(
+          'setScreen', {'nearEar': nearEar, 'stayAwake': stayAwake});
+    } catch (e) {
+      debugPrint('[CallPlatform] setScreen failed: $e');
+    }
+  }
+
+  Future<bool> playTone(Uint8List wav, {required bool ringing}) async {
+    if (!_isMobile) return false;
+    try {
+      return await _channel.invokeMethod<bool>(
+              'playTone', {'wav': wav, 'ringing': ringing}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> stopTone() async {
+    if (!_isMobile) return;
+    try {
+      await _channel.invokeMethod<void>('stopTone');
+    } catch (_) {}
+  }
+
   bool _ongoing = false;
   bool _ongoingVideo = false;
 

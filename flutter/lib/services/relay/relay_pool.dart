@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:collection';
 import 'dart:math';
 
@@ -10,8 +11,10 @@ import '../../features/relays/relay_add.dart';
 import '../../features/relays/relay_block.dart';
 import '../nostr/event_provenance.dart';
 import '../../models/nostr_event.dart';
+import 'cover_traffic.dart';
 import 'held_publishes.dart';
 import 'live_sub_retry.dart';
+import 'publish_tap.dart';
 import 'relay_connection.dart';
 import 'relay_message.dart';
 import 'relay_stats.dart';
@@ -287,7 +290,7 @@ class Subscription {
 }
 
 /// Direct WebSocket relay pool; transport only, with verification injected.
-class RelayPool implements PoolTransport {
+class RelayPool implements PoolTransport, CoverSender {
   RelayPool({
     required List<String> relays,
     EventVerifier? verify,
@@ -387,8 +390,10 @@ class RelayPool implements PoolTransport {
 
   Set<String> Function()? anonLane;
 
-  bool _anonEventFor(String url, NostrEvent event) {
-    if (!_added.contains(url)) return false;
+  bool _anonEventFor(String url, NostrEvent event) =>
+      _added.contains(url) && _isAnon(event);
+
+  bool _isAnon(NostrEvent event) {
     return RelayAdd.anonEvent(event.toJson(), anonKeys?.call() ?? const <String>{},
         anonLane?.call() ?? const <String>{});
   }
@@ -1040,6 +1045,7 @@ class RelayPool implements PoolTransport {
   Future<int> publish(NostrEvent event) => _publishTo(event, null);
 
   Future<int> _publishTo(NostrEvent event, Set<String>? geoTargets) async {
+    if (!_disposed && !PublishTap.take(event, anon: _isAnon(event))) return 0;
     if (!_disposed && connectedCount == 0) {
       return _held.hold(
           (via) => geoTargets == null
@@ -1076,7 +1082,27 @@ class RelayPool implements PoolTransport {
 
   /// Direct mode has no proxy frames: DMs publish as plain EVENTs.
   @override
-  Future<int> publishDm(NostrEvent event) => publish(event);
+  Future<int> publishDm(NostrEvent event) {
+    if (CoverTraffic.onSent != null) {
+      CoverTraffic.onSent!(jsonEncode(event.toJson()).length + 10);
+    }
+    return publish(event);
+  }
+
+  @override
+  bool get coverViaProxy => false;
+
+  @override
+  bool get coverReady => connectedCount > 0;
+
+  @override
+  int sendCover(String frame) {
+    var n = 0;
+    for (final c in _connections.values.toList()) {
+      if (c.sendRaw(frame)) n++;
+    }
+    return n;
+  }
 
   /// Direct mode has no proxy frames: geo events publish as plain EVENTs.
   @override

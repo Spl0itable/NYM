@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../services/tor/tor_media.dart';
 import '../../../core/theme/nym_colors.dart';
 import '../../../core/theme/nym_metrics.dart';
 import '../../../core/theme/nym_theme_swap.dart';
@@ -133,7 +134,12 @@ class _VideoMessageState extends State<VideoMessage> {
     if (!mounted) return true;
     if (uri == null) return false;
     _activeUrl = candidate;
-    final controller = VideoPlayerController.networkUrl(uri);
+    final VideoPlayerController controller;
+    try {
+      controller = await openNetworkVideo(uri);
+    } catch (_) {
+      return false;
+    }
     try {
       await controller.initialize();
     } catch (_) {

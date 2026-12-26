@@ -15,6 +15,7 @@ import '../toasts/toast_center.dart';
 enum TutorialTarget {
   nymDisplay,
   statusIndicator,
+  meshIndicator,
   mainMenu,
   channelList,
   discoverIcon,
@@ -143,6 +144,20 @@ const List<TutorialStep> kTutorialSteps = [
     title: 'Active Nyms',
     body: 'See who is around right now. Tap a nym to message them and more.',
     target: TutorialTarget.userList,
+    sidebar: TutorialSidebarAction.open,
+  ),
+  TutorialStep(
+    title: 'Connection',
+    body: 'Shows whether you are online and how many relays you are connected '
+        'to. Tap it to see network stats such as speed, events and data used.',
+    target: TutorialTarget.statusIndicator,
+    sidebar: TutorialSidebarAction.open,
+  ),
+  TutorialStep(
+    title: 'Bluetooth mesh',
+    body: 'Tap here to open the mesh page. Turn it on to chat with people '
+        'around you, even without internet.',
+    target: TutorialTarget.meshIndicator,
     sidebar: TutorialSidebarAction.open,
   ),
   TutorialStep(

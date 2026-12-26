@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
+import '../../state/app_state.dart';
 
-class SidebarUnreadPill extends StatelessWidget {
+class SidebarUnreadPill extends ConsumerWidget {
   const SidebarUnreadPill({super.key, required this.count});
   final int count;
 
@@ -12,7 +14,8 @@ class SidebarUnreadPill extends StatelessWidget {
       : Colors.white.withValues(alpha: 0.12);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!ref.watch(readStateSettledProvider)) return const SizedBox.shrink();
     final c = context.nym;
     return Container(
       key: const ValueKey('unreadPill'),

@@ -44,6 +44,9 @@ class InfoDockInset extends InheritedWidget {
   static double endOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<InfoDockInset>()?.end ?? 0;
 
+  static double peekEndOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<InfoDockInset>()?.end ?? 0;
+
   static EdgeInsets of(BuildContext context) =>
       EdgeInsetsDirectional.only(end: endOf(context))
           .resolve(Directionality.of(context));

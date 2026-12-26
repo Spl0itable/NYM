@@ -562,11 +562,14 @@ class HomeShellState extends ConsumerState<HomeShell>
         ref.watch(settingsProvider.select((s) => s.theme == NymThemeKey.ghost));
 
     // Back unwinds thread, mesh screen and drawer in swipe order, leaving the app only when nothing is open.
-    final canLeave = _phone
-        ? _drawerOpen && !_meshShown
-        : !(_drawerOpen ||
-            _meshShown ||
-            ref.watch(activeThreadProvider) != null);
+    final callShown = !ref.watch(callMinimizedProvider) &&
+        ref.watch(currentCallStateProvider.select((s) => s.isActiveCall));
+    final canLeave = !callShown &&
+        (_phone
+            ? _drawerOpen && !_meshShown
+            : !(_drawerOpen ||
+                _meshShown ||
+                ref.watch(activeThreadProvider) != null));
     return Listener(
       onPointerDown: _sideButtonDown,
       onPointerUp: _sideButtonUp,
@@ -612,6 +615,11 @@ class HomeShellState extends ConsumerState<HomeShell>
 
   /// Closes the innermost open thing, one per press.
   void _popInApp() {
+    final call = ref.read(currentCallStateProvider);
+    if (call.isActiveCall && !ref.read(callMinimizedProvider)) {
+      ref.read(minimizedCallProvider.notifier).state = call.callId;
+      return;
+    }
     if (_phone) {
       if (ref.read(meshScreenOpenProvider)) {
         _meshBackToList();
@@ -780,7 +788,7 @@ class HomeShellState extends ConsumerState<HomeShell>
         ),
         Expanded(
           child: InfoDockSpace(
-            over: !useColumns && !meshOpen,
+            over: !meshOpen,
             child: meshOpen ? const MeshScreen() : _content(context, useColumns),
           ),
         ),

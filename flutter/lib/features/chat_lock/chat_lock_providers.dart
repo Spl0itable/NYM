@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:local_auth/local_auth.dart';
 
+import '../accounts/account_host.dart' show duressProvider;
 import '../../models/channel.dart' show kDefaultChannel;
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
@@ -92,6 +93,8 @@ final chatLockProvider = Provider<ChatLockService>((ref) {
       },
       verifyVaultPassword: (pw) =>
           ref.read(identityVaultProvider).verifyPassword(pw),
+      duressMatches: (pin) async =>
+          await ref.read(duressProvider)?.duress.matches(pin) ?? false,
       currentKey: () => ref.read(appStateProvider).view.storageKey,
       onRelock: () {
         try {

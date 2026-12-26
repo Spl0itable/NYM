@@ -2331,6 +2331,7 @@ class _ApiActionDetail extends StatelessWidget {
     'pm-get': 'Private messages',
     'pm-get:inbox': 'Group messages',
     'pm-put': 'Message backup',
+    'pm-cover': 'Decoy traffic',
     'pm-deposit': 'Message delivery',
     'pm-delete': 'Message cleanup',
     'profile-get': 'Profiles',
@@ -2341,6 +2342,7 @@ class _ApiActionDetail extends StatelessWidget {
     'settings-delete': 'Settings cleanup',
     'shop-status': 'Shop status',
     'filter-get': 'Filters',
+    'call-ice': 'Call relays',
     'auth': 'Sign-in',
     'other': 'Other',
   };

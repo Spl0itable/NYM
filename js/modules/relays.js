@@ -21,6 +21,7 @@ const COMPOSER_CONN_CUE = {
     meshWaiting: 'No mesh device in range — waiting for Bluetooth range.'
 };
 const COMPOSER_QUEUED_LABEL = 'Waiting to send';
+const COMPOSER_CARRIED_LABEL = 'On the mesh';
 const CONN_NOTICE_GRACE_MS = 2000;
 const CONN_NOTICE_HOLD_MS = 5000;
 const CONN_OFFLINE_TIP = 'No internet. Relays reconnect on their own when the network is back.';
@@ -1768,6 +1769,7 @@ Object.assign(NYM.prototype, {
 
     _ensureChannelTypingSub(channelKey, channelType, force) {
         if (!channelKey) return;
+        if (typeof this.meshGroupOnly === 'function' && this.meshGroupOnly(channelKey)) return;
         if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(channelKey)) return;
         const isCurrent = channelKey === this.currentChannel || channelKey === this.currentGeohash;
         if (!isCurrent && !force) return;
@@ -1922,6 +1924,7 @@ Object.assign(NYM.prototype, {
 
     loadChannelFromRelays(channelKey, channelType) {
         if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(channelKey)) return;
+        if (typeof this.meshGroupOnly === 'function' && this.meshGroupOnly(channelKey)) return;
         if (this.channelLoadedFromRelays.has(channelKey)) {
             this._ensureChannelTypingSub(channelKey, channelType);
             return;
@@ -3522,6 +3525,8 @@ Object.assign(NYM.prototype, {
                         this._poolPingTick();
                         return;
                     }
+
+                    if (msgType === 'COVER') return;
 
                     if (msgType === 'POOL:RETRACT') {
                         if (typeof msg[1] === 'string' && /^[0-9a-f]{64}$/.test(msg[1]) && typeof this._applyVerifiedDeletion === 'function') {
@@ -5204,6 +5209,7 @@ Object.assign(NYM.prototype, {
 
     backfillFromD1OnReconnect(opts = {}) {
         if (!this._getApiHost || !this._getApiHost()) return Promise.resolve(false);
+        if (typeof this.pullReadState === 'function') this.pullReadState();
         const force = !!opts.force;
         if (!force && this._liveGapAt) return Promise.resolve(false);
         const now = Date.now();
@@ -5341,8 +5347,9 @@ Object.assign(NYM.prototype, {
         if (typeof url !== 'string') return true;
         let u;
         try { u = new URL(url.trim()); } catch (_) { return true; }
-        if (u.protocol !== 'wss:') return true;
         const h = (u.hostname || '').toLowerCase();
+        if (this._onTor && typeof NymRelayAdd !== 'undefined' && NymRelayAdd.isOnion(url.trim())) return false;
+        if (u.protocol !== 'wss:') return true;
         if (!h) return true;
         if (h === 'localhost' || h.endsWith('.localhost')) return true;
         if (h.endsWith('.onion') || h.endsWith('.i2p')) return true;
@@ -5932,11 +5939,28 @@ Object.assign(NYM.prototype, {
     },
 
     addedRelayCheck(input) {
-        return NymRelayAdd.check(input, Object.assign(this._addedRelayContext(), { added: this._addedRelayAll() }));
+        return NymRelayAdd.check(input, Object.assign(this._addedRelayContext(), { added: this._addedRelayAll(), tor: !!this._onTor && !this.relayCheckViaPool() }));
     },
 
     _addedRelaysInUse() {
-        return this._addedRelayActive();
+        const list = this._addedRelayActive();
+        return this._onTor && !this.useRelayProxy ? list : list.filter((u) => !NymRelayAdd.isOnion(u));
+    },
+
+    async checkTor() {
+        if (this._onTor !== undefined) return this._onTor;
+        let on = /\.onion$/i.test(location.hostname);
+        if (!on) {
+            try {
+                const resp = await fetch('/cdn-cgi/trace', { cache: 'no-store', credentials: 'same-origin' });
+                if (!resp.ok) return false;
+                on = /^loc=T1$/m.test(await resp.text());
+            } catch (_) { return false; }
+        }
+        const before = this._addedRelaysInUse();
+        this._onTor = on;
+        if (on) this._applyAddedRelayChanges(before, this._addedRelaysInUse());
+        return on;
     },
 
     addRelay(input) {
@@ -6381,11 +6405,14 @@ Object.assign(NYM.prototype, {
         if (on && !tag) {
             tag = document.createElement('span');
             tag.className = 'msg-queued-tag';
-            const label = this._composerQueuedLabel();
-            tag.textContent = typeof this.uiText === 'function' ? this.uiText(label) : label;
             el.appendChild(tag);
         } else if (!on && tag) {
             tag.remove();
+        }
+        if (on && tag) {
+            const label = this._meshCarriedDoms && this._meshCarriedDoms.has(el.dataset.messageId) ? COMPOSER_CARRIED_LABEL : this._composerQueuedLabel();
+            const text = typeof this.uiText === 'function' ? this.uiText(label) : label;
+            if (tag.textContent !== text) tag.textContent = text;
         }
     },
 
@@ -6426,6 +6453,7 @@ Object.assign(NYM.prototype, {
 
     _composerMeshCarriesView() {
         if (this.inPMMode) {
+            if (!this.connected && typeof this._meshCarriesEvents === 'function' && this._meshCarriesEvents()) return true;
             if (this.currentGroup) return false;
             return !this.connected && typeof this.meshPmPeerId === 'function' && !!this.meshPmPeerId(this.currentPM);
         }
@@ -6570,6 +6598,7 @@ Object.assign(NYM.prototype, {
         if (!ev || typeof ev.id !== 'string' || !ev.id) return this._sendDMNow(message);
         if (typeof this._anonLane === 'function' && this._anonLaneEvent(ev)) return this._anonLaneDM(ev);
         const tier = opts && Number.isInteger(opts.tier) ? opts.tier : 0;
+        if (typeof this._meshOfferEvent === 'function') this._meshOfferEvent(ev, tier);
         this._dmOutboxPush(message, tier, 0);
         return this._dmOutboxDrain();
     },
@@ -6694,6 +6723,7 @@ Object.assign(NYM.prototype, {
         }
         if (Array.isArray(message) && message[1]) this._settleQueuedSend(message[1].id);
         this._trackSentEventKind(message);
+        if (typeof this._coverNote === 'function') this._coverNote(message);
         if (this.useRelayProxy && this._isAnyPoolOpen()) {
             const eventObj = Array.isArray(message) && message[0] === 'EVENT' ? message[1] : message;
             this._poolSend(['DM_EVENT', eventObj]);
@@ -6829,6 +6859,8 @@ Object.assign(NYM.prototype, {
 
     broadcastEvent(message) {
         if (Array.isArray(message) && message[0] === 'EVENT' && this._quietHit(message[1])) return;
+        if (Array.isArray(message) && message[0] === 'EVENT' && typeof this._meshGroupLeak === 'function' && this._meshGroupLeak(message[1])) return;
+        if (Array.isArray(message) && message[0] === 'EVENT' && typeof this._meshOfferEvent === 'function') this._meshOfferEvent(message[1]);
         if (!this._anyRelayOpen()) {
             this._holdEvent('event', message);
             return;
@@ -7163,6 +7195,7 @@ Object.assign(NYM.prototype, {
     // order so EOSE/OK never overtake the events that preceded them
     handleRelayMessage(msg, relayUrl) {
         if (!Array.isArray(msg)) return;
+        if (typeof msg[1] === 'string' && msg[1].startsWith('mesh-gw-')) { this._meshGatewayMessage(msg); return; }
         if (!this._relayMsgQueue) this._relayMsgQueue = [];
         const entry = { msg, relayUrl, ready: true, ok: true };
         if (msg[0] === 'EVENT') {
@@ -7173,7 +7206,7 @@ Object.assign(NYM.prototype, {
             const source = (typeof msg[3] === 'string' && msg[3].startsWith('wss://'))
                 ? msg[3]
                 : ((typeof relayUrl === 'string' && relayUrl.startsWith('wss://')) ? relayUrl : null);
-            if (this._isAppRelayOnlyEvent(ev) && source !== this.appRelay) return;
+            if (this._isAppRelayOnlyEvent(ev) && source !== this.appRelay && (relayUrl !== 'mesh' || this._anyRelayOpen())) return;
             const cached = this._verifiedIdCheck(ev);
             if (cached !== undefined) {
                 entry.ok = cached;
@@ -7422,6 +7455,7 @@ Object.assign(NYM.prototype, {
             this._renderConnectionStatus(status);
         } finally {
             const now = !!this.connected;
+            if (now !== this._connEdgeWas && typeof this._meshOfflineEdge === 'function') this._meshOfflineEdge(now);
             if (now && !this._connEdgeWas) setTimeout(() => this.flushMeshOutbox && this.flushMeshOutbox(), 2500);
             this._connEdgeWas = now;
             if (typeof this._syncComposerConnHint === 'function') this._syncComposerConnHint();

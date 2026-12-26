@@ -85,7 +85,7 @@ class _BootGateState extends ConsumerState<BootGate> {
       final canCancel = accounts != null &&
           pending != null &&
           pending.isPlaceholder &&
-          accounts.changes.value.accounts.length > 1;
+          accounts.changes.value.visible.length > 1;
       final from = accounts?.changes.value.byId(pending?.returnTo);
       return Scaffold(
         backgroundColor: context.nym.bg,

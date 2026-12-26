@@ -119,7 +119,19 @@ class _NotificationsPanelState extends ConsumerState<NotificationsPanel> {
 
   bool _prefsOpen = false;
 
-  bool get _hasUnread => _rows.any((r) => !r.entry.viewed);
+  bool get _hasUnread =>
+      _rows.any((r) => !r.entry.viewed) || _chatsUnread;
+
+  bool get _chatsUnread {
+    ref.watch(unreadCountsProvider);
+    ref.watch(chatLockRevisionProvider);
+    final lock = ref.read(chatLockProvider);
+    return ref
+        .read(appStateProvider.notifier)
+        .unreadStorageKeys(
+            skip: (k) => !lock.unlocked && lock.isConversationLocked(k))
+        .isNotEmpty;
+  }
 
   @override
   void initState() {
@@ -157,6 +169,7 @@ class _NotificationsPanelState extends ConsumerState<NotificationsPanel> {
 
   void _markAllRead() {
     ref.read(notificationHistoryProvider.notifier).markAllViewed();
+    ref.read(nostrControllerProvider).markAllChatsRead();
     setState(() {
       _newKeys.clear();
       for (final r in _rows) {
@@ -309,7 +322,9 @@ class _NotificationsPanelState extends ConsumerState<NotificationsPanel> {
                 padding: const EdgeInsets.fromLTRB(24, 0, 24, NymSpace.s2),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.end,
-                  children: [_MarkReadBtn(onTap: _markAllRead)],
+                  children: [
+                    Flexible(child: _MarkReadBtn(onTap: _markAllRead)),
+                  ],
                 ),
               ),
             Flexible(
@@ -646,18 +661,31 @@ class _MarkReadBtnState extends State<_MarkReadBtn> {
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-          child: Text(
-            tr('Mark all as read'),
-            style: TextStyle(
-              color: c.primary,
-              fontSize: 12,
-              decoration:
-                  _hover ? TextDecoration.underline : TextDecoration.none,
-              decorationColor: c.primary,
+      child: HitSlop(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+                minHeight: context.largeTouchTargets ? kMinTouchTarget : 0),
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Text(
+                  tr('Mark all as read'),
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    color: c.primary,
+                    fontSize: 12,
+                    decoration:
+                        _hover ? TextDecoration.underline : TextDecoration.none,
+                    decorationColor: c.primary,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -853,6 +881,7 @@ class _NotificationRowState extends ConsumerState<_NotificationRow> {
                         seed: pubkey,
                         size: 28,
                         imageUrl: picture,
+                        ring: c.avatarRing,
                         ringId: ringId,
                         ringClass: AvatarRingClass.tiny),
                   ),

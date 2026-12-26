@@ -52,8 +52,10 @@ class AddedRelaysController extends StateNotifier<List<String>> {
     return state.contains(u) && !inUse.contains(u);
   }
 
+  bool Function() onionReady = () => false;
+
   RelayAddCheck check(String input) => RelayAdd.check(input,
-      defaults: _defaults, added: all, blocked: _blocked);
+      defaults: _defaults, added: all, blocked: _blocked, tor: onionReady());
 
   String add(String input) {
     final r = check(input);

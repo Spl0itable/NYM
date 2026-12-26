@@ -822,6 +822,7 @@ class _NewPmModalState extends ConsumerState<NewPmModal> {
               seed: pubkey,
               size: 26,
               imageUrl: imageUrl,
+              ring: context.nym.avatarRing,
             ),
             const SizedBox(width: 6),
             Flexible(

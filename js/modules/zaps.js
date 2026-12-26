@@ -499,6 +499,8 @@ Object.assign(NYM.prototype, {
     },
 
     _resetZapModalToDefault() {
+        const header = document.querySelector('#zapModal .modal-header');
+        if (header) header.textContent = 'Send Lightning Zap';
         const c = document.querySelector('.zap-amounts');
         if (c && this._defaultZapAmountsHtml != null && c.querySelector('.bot-credit-btn')) {
             c.innerHTML = this._defaultZapAmountsHtml;
@@ -1069,6 +1071,37 @@ Object.assign(NYM.prototype, {
             document.getElementById('zapStatus').className = 'zap-status';
             document.getElementById('zapStatus').textContent = this.uiText('Failed: {error}', { error: error.message });
         }
+    },
+
+    openInvoiceCard(pr) {
+        const F = window.NymFormat;
+        const invoice = window.NymLnInvoice && window.NymLnInvoice.decode(pr);
+        const modal = document.getElementById('zapModal');
+        if (!invoice || !modal) return;
+        if (window.NymLnInvoice.expired(invoice.expiresAt)) {
+            this.displaySystemMessage(this.uiText('This invoice has expired. Ask for a new one.'));
+            if (F) F.refreshInvoices(document);
+            return;
+        }
+        this.closeZapModal();
+        const header = modal.querySelector('.modal-header');
+        if (header) header.textContent = 'Pay Lightning Invoice';
+        const info = document.getElementById('zapRecipientInfo');
+        if (info) {
+            const head = F.invoiceSummary(invoice, this._buildFormatCtx());
+            info.innerHTML = `<div class="ln-pay-amount" data-no-i18n>${this.escapeHtml(head.amount)}</div>`
+                + (invoice.note ? `<div class="ln-pay-note" data-no-i18n><bdi>${this.escapeHtml(invoice.note)}</bdi></div>` : '')
+                + `<div class="ln-pay-expiry" data-no-i18n>${this.escapeHtml(head.expiry)}${head.test ? ` · ${this.escapeHtml(head.test)}` : ''}</div>`
+                + (invoice.sats == null ? '<div class="ln-pay-hint">Choose the amount in your wallet.</div>' : '');
+        }
+        const amountSection = document.getElementById('zapAmountSection');
+        if (amountSection) amountSection.style.display = 'none';
+        document.getElementById('zapInvoiceSection').style.display = 'block';
+        this.currentZapInvoice = { pr: invoice.pr };
+        this.displayZapInvoice(this.currentZapInvoice);
+        const actions = modal.querySelector('.modal-actions');
+        if (actions) actions.innerHTML = '<button class="icon-btn" data-action="closeZapModal">Close</button>';
+        modal.classList.add('active');
     },
 
     displayZapInvoice(invoice) {

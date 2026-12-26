@@ -175,6 +175,20 @@ String appVerifiedFilter = 'off';
 AttestRegistry appAttestRegistry = AttestRegistry();
 String appAttestAuthority = '';
 
+bool acceptsNymOnlyEvent(
+  NostrEvent event, {
+  required String selfPubkey,
+  required Set<String> friends,
+}) =>
+    appAttestRegistry.acceptsNymOnly(
+      event,
+      authorityPubkey: appAttestAuthority,
+      trusted: (pk) =>
+          pk == selfPubkey ||
+          kVerifiedBotPubkeys.contains(pk) ||
+          friends.contains(pk),
+    );
+
 bool appFirstMsgFilter = false;
 FirstMsgGate appFirstMsgGate = FirstMsgGate();
 bool Function(String pubkey)? appOwnOtherKey;
@@ -1619,7 +1633,43 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   bool Function(ChatView from, ChatView to)? viewGate;
 
+  int _pmReadMark(String peer) {
+    final a = _channelLastRead[peer] ?? 0;
+    final b = _channelLastRead[PmLogic.pmStorageKey(peer)] ?? 0;
+    return a > b ? a : b;
+  }
+
+  static final RegExp _bareHexKey = RegExp(r'^[0-9a-f]{64}$');
+
+  void _dropReadPmUnread(String peer, int tsSec) {
+    final cur = state.unreadCounts[peer] ?? 0;
+    if (cur <= 0) return;
+    final msgs =
+        state.messages[PmLogic.pmStorageKey(peer)] ?? const <Message>[];
+    if (!msgs.any((x) => x.createdAt <= tsSec)) return;
+    final left = msgs
+        .where((x) =>
+            x.createdAt > tsSec &&
+            !x.isOwn &&
+            !x.isSystemRow &&
+            state.countsTowardUnread(x))
+        .length;
+    if (left >= cur) return;
+    if (left > 0) {
+      state.unreadCounts[peer] = left;
+    } else {
+      state.unreadCounts.remove(peer);
+    }
+    _scheduleEmit();
+  }
+
   void _dropReadUnread(String key, int tsSec) {
+    if (key.startsWith('pm-')) {
+      _dropReadPmUnread(key.substring(3), tsSec);
+    } else if (_bareHexKey.hasMatch(key)) {
+      _dropReadPmUnread(key, tsSec);
+      return;
+    }
     if (key.startsWith('#')) {
       if ((state.unreadCounts[key] ?? 0) > 0) _setChannelUnread(key);
       return;
@@ -1958,7 +2008,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   bool _isLivePmUnreadByWatermark(String key, Message m) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final live = !m.isHistorical && nowMs - m.timestamp <= 30000;
-    final lastRead = _channelLastRead[key] ?? 0;
+    final lastRead = _pmReadMark(key);
     if (!live) return m.createdAt > lastRead;
     return NotifyView.readTs(m.createdAt, nowMs ~/ 1000, live) >= lastRead;
   }
@@ -2025,6 +2075,18 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (alt != null) markChannelRead(alt, lastTs);
     // Ambient: unread badges render only in the sidebar, so clearing must not rebuild the conversation.
     if (removed) runAmbient(_scheduleEmit);
+  }
+
+  List<String> unreadStorageKeys({bool Function(String storageKey)? skip}) => [
+        for (final key in <String>{
+          for (final e in state.unreadCounts.entries)
+            if (e.value > 0) _unreadStorageKey(e.key),
+        })
+          if (!(skip?.call(key) ?? false)) key,
+      ];
+
+  void markAllChatsRead({bool Function(String storageKey)? skip}) {
+    unreadStorageKeys(skip: skip).forEach(clearUnread);
   }
 
   /// Clears unread for every column the [columnsReadGate] passes, when the app returns to the foreground.
@@ -2966,6 +3028,10 @@ class AppStateNotifier extends StateNotifier<AppState> {
       case EventKind.deletion:
         ingestDeletionEvent(e);
       case EventKind.appData:
+        if (!acceptsNymOnlyEvent(e,
+            selfPubkey: state.selfPubkey, friends: state.friends)) {
+          return;
+        }
         if (PollLogic.isPollEvent(e)) {
           ingestPoll(e);
         } else if (PollLogic.isPollVoteEvent(e)) {
@@ -9197,7 +9263,7 @@ class NotificationHistoryNotifier
       if (t == null || e.ts ~/ 1000 > t) continue;
       e.viewed = true;
       changed = true;
-      if (_rememberSeen(e)) seenGrew = true;
+      if (_rememberSeen(e, derived: true)) seenGrew = true;
     }
     if (!changed) return;
     final entries = List.of(state.entries);
@@ -9467,7 +9533,7 @@ class NotificationHistoryNotifier
         entry.receivedAt <= _lastReadTimeMs ||
         _alreadySeenByWatermark(entry, _channelLastReadSnapshot())) {
       entry.viewed = true;
-      if (_rememberSeen(entry)) _persistSeenKeys();
+      if (_rememberSeen(entry, derived: !seenNow)) _persistSeenKeys();
     }
     if (seenNow) {
       final ev = _entryEvent(entry);
@@ -9518,16 +9584,16 @@ class NotificationHistoryNotifier
     }
   }
 
-  void markConversationSeen(String route, {int? tsSec}) {
+  void markConversationSeen(String route, {int? tsSec, bool synced = false}) {
     if (route.isEmpty) return;
     // Boot race: operate on the hydrated history.
     if (_hydrating) {
-      _pendingRecords.add(() => markConversationSeen(route, tsSec: tsSec));
+      _pendingRecords.add(
+          () => markConversationSeen(route, tsSec: tsSec, synced: synced));
       return;
     }
     var changed = false;
     var seenGrew = false;
-    final cutoffMs = tsSec != null ? tsSec * 1000 : null;
     final view = _view();
     final open = view.thread;
     if (view.focused &&
@@ -9542,12 +9608,12 @@ class NotificationHistoryNotifier
     for (final e in state.entries) {
       if (e.viewed) continue;
       if (e.route != route) continue;
-      if (cutoffMs != null && e.readTs > cutoffMs) continue;
+      if (tsSec != null && (synced ? e.ts : e.readTs) ~/ 1000 > tsSec) continue;
       final ev = _entryEvent(e);
       if (ev.root.isNotEmpty && !NotifyView.sees(view, ev)) continue;
       e.viewed = true;
       changed = true;
-      if (_rememberSeen(e)) seenGrew = true;
+      if (_rememberSeen(e, derived: synced)) seenGrew = true;
     }
     if (!changed) return;
     final entries = List.of(state.entries);
@@ -9567,8 +9633,11 @@ class NotificationHistoryNotifier
       return;
     }
     var seenGrew = false;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     for (final e in state.entries) {
       if (!e.viewed) {
+        final ev = _entryEvent(e);
+        if (ev.root.isNotEmpty) _setThreadRead(ev.key, ev.root, nowSec);
         e.viewed = true;
         if (_rememberSeen(e)) seenGrew = true;
       }
@@ -9622,10 +9691,19 @@ class NotificationHistoryNotifier
     return k != null && _seenKeys.containsKey(k);
   }
 
+  final Set<String> _seenDerived = <String>{};
+
+  bool Function(String key)? readMarkQuiet;
+
+  bool seenKeyQuiet(String key) => _seenDerived.contains(key);
+
   /// Records [n]'s key as seen; true only when newly added.
-  bool _rememberSeen(NotificationEntry n) {
+  bool _rememberSeen(NotificationEntry n, {bool derived = false}) {
     final k = _seenKey(n);
     if (k == null || _seenKeys.containsKey(k)) return false;
+    if (derived || (readMarkQuiet?.call(_entryKey(n)) ?? false)) {
+      _seenDerived.add(k);
+    }
     _seenKeys[k] = n.ts != 0 ? n.ts : DateTime.now().millisecondsSinceEpoch;
     return true;
   }
@@ -9740,7 +9818,7 @@ class NotificationHistoryNotifier
       e.viewed = true;
       retro = true;
       // Inbound merges remember without republishing.
-      if (_rememberSeen(e)) seenGrew = true;
+      if (_rememberSeen(e, derived: true)) seenGrew = true;
     }
     if (seenGrew) _persistSeenKeys();
     if (retro) {
@@ -9797,7 +9875,7 @@ class NotificationHistoryNotifier
     if (kept.length > _cap) kept.removeRange(_cap, kept.length);
     var seenAdded = false;
     for (final e in kept) {
-      if (e.viewed && _rememberSeen(e)) seenAdded = true;
+      if (e.viewed && _rememberSeen(e, derived: true)) seenAdded = true;
     }
     if (seenAdded) _persistSeenKeys();
     if (jsonEncode([for (final e in kept) e.toJson()]) == before) return false;
@@ -10022,6 +10100,13 @@ class NotificationHistoryNotifier
     _persist();
   }
 }
+
+final readStateSettledProvider = StateProvider<bool>((ref) => true);
+
+final bellUnreadProvider = Provider<int>((ref) =>
+    ref.watch(readStateSettledProvider)
+        ? ref.watch(notificationHistoryProvider.select((s) => s.unread))
+        : 0);
 
 /// The shell reads `.unread` for the bell; the modal reads `.entries`.
 final notificationHistoryProvider = StateNotifierProvider<

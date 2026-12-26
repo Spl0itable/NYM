@@ -42,7 +42,7 @@
             const btn = document.getElementById('acctSwitchBtn');
             if (!btn) return;
             const idx = M().read();
-            const others = idx.accounts.filter((a) => a.id !== M().pageId);
+            const others = M().visible(idx).filter((a) => a.id !== M().pageId);
             const unread = others.reduce((n, a) => n + (a.unread || 0), 0);
             const dot = document.getElementById('acctSwitchDot');
             if (dot) dot.classList.toggle('nm-hidden', !unread);
@@ -54,8 +54,8 @@
             if (!row) return;
             const idx = A.read();
             const cur = A.activeOf(idx);
-            const from = cur && !cur.pubkey && cur.returnTo ? idx.accounts.find((a) => a.id === cur.returnTo) : null;
-            const others = idx.accounts.filter((a) => a.pubkey && (!cur || a.id !== cur.id));
+            const from = cur && !cur.pubkey && cur.returnTo ? A.visible(idx).find((a) => a.id === cur.returnTo) : null;
+            const others = A.visible(idx).filter((a) => a.pubkey && (!cur || a.id !== cur.id));
             if (!cur || cur.pubkey || !others.length) { row.classList.add('nm-hidden'); return; }
             const label = document.getElementById('setupAccountBackLabel');
             if (label) this.renderNymText(label, from ? this._ac('Back to {nym}', { nym: this._acctLabel(from) }) : this._ac('Back to my identities'), from ? [from.pubkey] : []);
@@ -77,6 +77,7 @@
                 this._acctBooted = true;
                 this._acctResume();
                 this._acctSyncWatchers();
+                if (typeof this.duressTidy === 'function') this.duressTidy().catch(() => { });
             }
             const now = Date.now();
             if (!this._acctThumbAt || now - this._acctThumbAt > 30000) {
@@ -319,7 +320,7 @@
                     this._acctFail(res);
                     return false;
                 }
-                if (wipes.length) { try { await caches.delete(MEDIA_CACHE); } catch (_) { } }
+                if (wipes.length) { try { await caches.delete(MEDIA_CACHE); } catch (_) { } this._meshForgetStores?.(); }
                 if (typeof this._resetAppBadge === 'function') this._resetAppBadge();
                 if (typeof this._notifCloseShown === 'function') await Promise.race([this._notifCloseShown(), new Promise((r) => setTimeout(r, 1000))]);
                 try { history.replaceState(null, '', this._acctReturnUrl()); } catch (_) { }
@@ -330,7 +331,7 @@
             try { res = await A.apply(r, A.read()); } catch (e) { res = { ok: false, error: A.isQuota(e) ? 'quota' : 'storage' }; }
             if (!res || !res.ok) { this._acctFail(res); return false; }
             for (const name of res.dbs) { try { indexedDB.deleteDatabase(name); } catch (_) { } }
-            if (wipes.length) { try { await caches.delete(MEDIA_CACHE); } catch (_) { } }
+            if (wipes.length) { try { await caches.delete(MEDIA_CACHE); } catch (_) { } this._meshForgetStores?.(); }
             this._acctSyncWatchers();
             this._acctRenderButton();
             if (document.getElementById('accountSwitcherModal')?.classList.contains('active')) this.openAccountSwitcher();
@@ -343,6 +344,8 @@
             if (this.pubkey && !A.frozen) this._acctRegister();
             this._acctSnapshotAvatar();
             const idx = A.read();
+            const cover = A.inDecoy(idx);
+            idx.accounts = A.visible(idx).slice();
             const list = document.getElementById('acctList');
             if (!list) return;
             if (this.pubkey && !idx.accounts.some((a) => a.id === A.pageId)) {
@@ -360,6 +363,7 @@
                     ? `<bdi class="acct-nym">${window.NymSuffix.sqPubkeyHtml(a.nym || this._ac('Unnamed'), a.pubkey)}</bdi>`
                     : esc(this._ac('New identity'));
                 const badge = BADGE[a.method] ? `<span class="acct-badge">${esc(this._ac(BADGE[a.method]))}</span>` : '';
+                const decoy = !cover && a.decoy ? `<span class="acct-badge">${esc(this._ac('Decoy'))}</span>` : '';
                 const unread = !active && a.unread > 0 ? `<span class="acct-unread">${a.unread > 99 ? '99+' : a.unread}</span>` : '';
                 const check = active ? `<span class="acct-check" title="${esc(this._ac('Active identity'))}">${CHECK}</span>` : '';
                 const canNotify = !!a.pubkey;
@@ -368,7 +372,7 @@
                     + `<div class="form-hint" id="acctNotifyHint-${esc(a.id)}">${esc(this._ac('This can let the server see that these identities share a device.'))}</div></div>` : '';
                 const copy = copyable.has(a.id) ? `<button type="button" class="acct-row-btn" data-action="acctCopyNsec" data-acct-id="${esc(a.id)}">${esc(this._ac('Copy nsec'))}</button>` : '';
                 return `<div class="acct-row${active ? ' is-active' : ''}" data-acct-row="${esc(a.id)}">`
-                    + `<button type="button" class="acct-row-main" data-action="acctSwitch" data-acct-id="${esc(a.id)}"${active ? ' aria-current="true"' : ''}>${avatar}<span class="acct-name">${nameHtml}${badge}</span>${unread}${check}</button>`
+                    + `<button type="button" class="acct-row-main" data-action="acctSwitch" data-acct-id="${esc(a.id)}"${active ? ' aria-current="true"' : ''}>${avatar}<span class="acct-name">${nameHtml}${badge}${decoy}</span>${unread}${check}</button>`
                     + `<div class="acct-row-tools">${notify}<div class="acct-row-btns">${copy}<button type="button" class="acct-row-btn acct-danger" data-action="acctRemove" data-acct-id="${esc(a.id)}">${esc(this._ac('Remove'))}</button></div></div>`
                     + `</div>`;
             });
@@ -437,7 +441,8 @@
 
         _acctLanding(idx, id) {
             const r = M().plan(idx, { type: 'remove', id });
-            const land = r.ok && r.index.active ? r.index.accounts.find((x) => x.id === r.index.active) : null;
+            const next = r.ok && r.index.active ? r.index.accounts.find((x) => x.id === r.index.active) : null;
+            const land = next && (next.pubkey || !next.decoy) ? next : null;
             if (id !== idx.active) return land ? this._ac('You will stay on {nym}.', { nym: this._acctName(land) }) : '';
             return land ? this._ac('You will switch to {nym}.', { nym: this._acctName(land) }) : this._ac('You will return to the welcome screen.');
         },
@@ -485,7 +490,7 @@
             if (!cur || cur.id !== A.pageId) return null;
             const planned = A.plan(idx, { type: 'logout' });
             const next = planned.ok ? planned.index.accounts.find((a) => a.id === planned.index.active) : null;
-            return { from: this._acctLabel(cur), to: next ? this._acctLabel(next) : '' };
+            return { from: this._acctLabel(cur), to: next && (next.pubkey || !next.decoy) ? this._acctLabel(next) : '' };
         },
 
         async acctForget() {
@@ -499,11 +504,12 @@
         async acctLogoutAll() {
             const A = M();
             const idx = A.read();
-            const n = idx.accounts.length;
+            const all = A.visible(idx);
+            const n = all.length;
             const welcome = this._ac('You will return to the welcome screen.');
             const msg = n === 1
-                ? this._acctRemoveMessage(idx.accounts[0], welcome)
-                : [this._ac('Log out of all {n} identities? Every identity and its data on this device is deleted. Back up any nsec you need first.', { n }), idx.accounts.map((a) => this._acctName(a)).join('\n'), welcome].filter(Boolean).join('\n\n');
+                ? this._acctRemoveMessage(all[0], welcome)
+                : [this._ac('Log out of all {n} identities? Every identity and its data on this device is deleted. Back up any nsec you need first.', { n }), all.map((a) => this._acctName(a)).join('\n'), welcome].filter(Boolean).join('\n\n');
             const ok = await window.showAppConfirm(msg, { title: this._ac('Log out of all identities'), okLabel: this._ac('Log out of all identities'), danger: true });
             if (!ok) return;
             await this._acctGo(A.plan(A.read(), { type: 'logoutAll' }));
@@ -528,7 +534,7 @@
             if (!A || A.frozen) return;
             if (!this._acctWatchers) this._acctWatchers = new Map();
             const want = new Map();
-            for (const a of A.read().accounts) {
+            for (const a of A.visible(A.read())) {
                 if (a.id !== A.pageId && a.notifyInactive && /^[0-9a-f]{64}$/.test(a.pubkey)) want.set(a.id, a);
             }
             for (const [id, w] of this._acctWatchers) {
@@ -852,7 +858,7 @@
 
         async acctExtensionMismatch(expected) {
             const A = M();
-            const others = A.read().accounts.filter((a) => a.id !== A.pageId && a.pubkey);
+            const others = A.visible(A.read()).filter((a) => a.id !== A.pageId && a.pubkey);
             if (window.NymSuffix) window.NymSuffix.remember(String(expected || ''));
             const msg = this._ac('Your browser extension is signed in with a different key than {nym}. Switch the extension to that key and reload, or pick another identity. Nothing was sent.', { nym: (this.nym || 'nym') + '#' + String(expected || '').slice(-4) });
             const reload = await window.showAppConfirm(msg, { title: this._ac('Different key in extension'), okLabel: this._ac('Reload'), cancelLabel: others.length ? this._ac('Switch identity') : this._ac('Cancel') });

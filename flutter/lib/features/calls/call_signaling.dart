@@ -136,22 +136,26 @@ class CallSignal {
     required String callId,
     required String sdpType,
     required String sdp,
+    bool thin = false,
   }) =>
       {
         'type': 'offer',
         'callId': callId,
         'sdp': {'type': sdpType, 'sdp': sdp},
+        if (thin) 'thin': true,
       };
 
   static Map<String, dynamic> answer({
     required String callId,
     required String sdpType,
     required String sdp,
+    bool thin = false,
   }) =>
       {
         'type': 'answer',
         'callId': callId,
         'sdp': {'type': sdpType, 'sdp': sdp},
+        if (thin) 'thin': true,
       };
 
   static Map<String, dynamic> ice({
@@ -173,6 +177,10 @@ class CallSignal {
   static Map<String, dynamic> video(
           {required String callId, required bool on}) =>
       {'type': 'video', 'callId': callId, 'on': on};
+
+  static Map<String, dynamic> mute(
+          {required String callId, required bool on}) =>
+      {'type': 'mute', 'callId': callId, 'on': on};
 
   static Map<String, dynamic> share(
           {required String callId, required bool on}) =>

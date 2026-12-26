@@ -65,7 +65,7 @@ class PanicIdentityPurge {
     final index = accounts.changes.value;
     return PanicIdentityPurge(
       identities: [
-        for (final a in index.accounts)
+        for (final a in index.visible)
           PanicIdentity(
               id: a.id,
               pubkey: a.pubkey,

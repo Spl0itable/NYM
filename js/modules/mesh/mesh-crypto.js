@@ -341,8 +341,8 @@
                         const src = i - (shift >> 3);
                         let b = 0;
                         if (src >= 0) {
-                            b = (this.replayWindow[src] & 0xFF) >>> (shift % 8);
-                            if (src > 0 && shift % 8 !== 0) b |= (this.replayWindow[src - 1] & 0xFF) << (8 - shift % 8);
+                            b = (this.replayWindow[src] & 0xFF) << (shift % 8);
+                            if (src > 0 && shift % 8 !== 0) b |= (this.replayWindow[src - 1] & 0xFF) >>> (8 - shift % 8);
                         }
                         next[i] = b & 0xFF;
                     }

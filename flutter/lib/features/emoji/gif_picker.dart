@@ -23,6 +23,8 @@ import '../i18n/i18n.dart';
 import '../messages/format/message_content.dart' show proxiedMedia;
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import 'modal_close_chip.dart';
+import 'picker_sheet.dart';
+import '../../widgets/common/nym_sheet.dart';
 import '../../widgets/common/nym_field.dart';
 import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_theme_swap.dart';
@@ -169,6 +171,7 @@ class GifPicker extends ConsumerStatefulWidget {
 class _GifPickerState extends ConsumerState<GifPicker>
     with WidgetsBindingObserver {
   final _searchController = TextEditingController();
+  bool _sheet = false;
   final _searchFocus = FocusNode();
   final _headerKey = GlobalKey();
   Timer? _debounce;
@@ -288,6 +291,44 @@ class _GifPickerState extends ConsumerState<GifPicker>
     final c = context.nym;
     final transparency =
         ref.watch(settingsProvider.select((s) => s.transparencyEnabled));
+    _sheet = PickerSheetScope.of(context);
+    if (_sheet) {
+      final head = NymSheetDragRegion(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [?widget.tabs, _header(c)],
+        ),
+      );
+      return LayoutBuilder(
+        builder: (context, box) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: MediaQuery.textScalerOf(context).scale(10) > 15 ||
+                  box.maxHeight < 300
+              ? SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      head,
+                      const SizedBox(height: 10),
+                      SizedBox(height: 240, child: _results(c)),
+                      _attribution(c),
+                    ],
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    head,
+                    const SizedBox(height: 10),
+                    Expanded(child: _results(c)),
+                    _attribution(c),
+                  ],
+                ),
+        ),
+      );
+    }
+
     // Pad up by the keyboard via raw `View.viewInsets`; MediaQuery's insets are already consumed under a resizing Scaffold.
     final view = View.of(context);
     final hosted = widget.maxHeight;
@@ -371,12 +412,12 @@ class _GifPickerState extends ConsumerState<GifPicker>
         onChanged: _onSearchChanged,
         // Light mode overrides the text color to `--text`.
         style:
-            TextStyle(color: c.isLight ? c.text : c.textBright, fontSize: 12),
+            TextStyle(color: c.isLight ? c.text : c.textBright, fontSize: _sheet ? 16 : 12),
         cursorColor: c.isLight ? Colors.black : Colors.white,
         decoration: NymField.decoration(c,
           hint: tr('Search GIFs...'),
           minHeight: largeFieldMin(context),
-          fontSize: 12,
+          fontSize: _sheet ? 16 : 12,
           radius: NymRadius.rxs,
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
@@ -448,8 +489,8 @@ class _GifPickerState extends ConsumerState<GifPicker>
   Widget _grid(List<GifItem> gifs) {
     if (gifs.isEmpty) return const SliverToBoxAdapter(child: SizedBox.shrink());
     return SliverGrid(
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: _sheet && MediaQuery.sizeOf(context).width > 600 ? 3 : 2,
         mainAxisSpacing: 8,
         crossAxisSpacing: 8,
       ),

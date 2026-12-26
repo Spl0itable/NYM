@@ -9,10 +9,12 @@
     const DROP_KEY = 'nymacct:drop';
     const KEEP_KEY = 'nymacct:keep';
     const AVATAR_MAX = 4096;
+    const DECOY_HIDE = 1;
+    const DECOY_ERASE = 2;
 
     const DEVICE_KEYS = new Set([
         'nym_connection_mode', 'nym_relay_url', 'nym_relay_direct_mode', 'nym_relay_direct_ack', 'nym_relay_fallback_notice_off',
-        'nym_mesh_ghost_mode', 'nym_mesh_enabled', 'nym_mesh_prefer', 'nym_attest_authority', 'nym_sidebar_section_collapsed',
+        'nym_mesh_ghost_mode', 'nym_mesh_enabled', 'nym_mesh_prefer', 'nym_mesh_cover', 'nym_mesh_box', 'nym_cover_traffic', 'nym_tor', 'nym_attest_authority', 'nym_sidebar_section_collapsed',
         'nym_settings_sections_collapsed', 'nym_settings_sections_split', 'nym_global_emoji_blocks', 'nym_global_emoji_block_urls', 'nym_global_pm_blocks', 'nym_global_channel_blocks',
         'nym_screen_security', 'nym_incognito_keyboard', 'nym_background_connectivity'
     ]);
@@ -66,6 +68,15 @@
         return Object.assign({ id: '', ns: '', pubkey: '', method: '', nym: '', avatar: '', addedAt: 0, notifyInactive: false, unread: 0, returnTo: null }, o);
     }
 
+    function decoyMode(v) { return v === DECOY_ERASE ? DECOY_ERASE : (v === DECOY_HIDE ? DECOY_HIDE : 0); }
+
+    function withDecoy(a, mode) {
+        const out = Object.assign({}, a);
+        if (mode) out.decoy = mode;
+        else delete out.decoy;
+        return out;
+    }
+
     function emptyIndex() { return { v: 1, active: null, accounts: [], journal: null }; }
 
     function parseIndex(raw) {
@@ -73,13 +84,13 @@
         let j;
         try { j = JSON.parse(raw); } catch (_) { return null; }
         if (!j || typeof j !== 'object' || !Array.isArray(j.accounts)) return null;
-        const accounts = j.accounts.filter((a) => a && typeof a.id === 'string' && /^[0-9a-z]{1,32}$/.test(a.id)).map((a) => newAccount({
+        const accounts = j.accounts.filter((a) => a && typeof a.id === 'string' && /^[0-9a-z]{1,32}$/.test(a.id)).map((a) => withDecoy(newAccount({
             id: a.id, ns: typeof a.ns === 'string' ? a.ns : a.id,
             pubkey: typeof a.pubkey === 'string' ? a.pubkey : '', method: a.method === 'anonymous' ? 'ephemeral' : (typeof a.method === 'string' ? a.method : ''),
             nym: ownNym(a.nym, a.pubkey), avatar: typeof a.avatar === 'string' && a.avatar.length <= AVATAR_MAX ? a.avatar : '',
             addedAt: Number(a.addedAt) || 0, notifyInactive: a.notifyInactive === true, unread: Math.max(0, Number(a.unread) || 0),
             returnTo: typeof a.returnTo === 'string' ? a.returnTo : null
-        }));
+        }), decoyMode(a.decoy)));
         const active = accounts.some((a) => a.id === j.active) ? j.active : null;
         const journal = j.journal && Array.isArray(j.journal.effects) ? { effects: j.journal.effects.map(String), dbs: Array.isArray(j.journal.dbs) ? j.journal.dbs.map(String) : [] } : null;
         if (journal && j.journal.store === 'idb') journal.store = 'idb';
@@ -108,8 +119,29 @@
 
     function isPlaceholder(a) { return !!a && !a.pubkey; }
 
+    function inDecoy(index) {
+        const cur = index && Array.isArray(index.accounts) ? activeOf(index) : null;
+        return !!cur && !!cur.decoy;
+    }
+
+    function visible(index) {
+        if (!index || !Array.isArray(index.accounts)) return [];
+        return inDecoy(index) ? index.accounts.filter((a) => a.decoy) : index.accounts;
+    }
+
+    function decoysOf(index) { return index.accounts.filter((a) => !!a.decoy); }
+
+    function realsOf(index) { return index.accounts.filter((a) => !a.decoy && !!a.pubkey); }
+
+    function blankId(id) { return id.length < 32 ? id + 'x' : id.slice(0, 12); }
+
+    function blankDecoy(gone, now) {
+        const id = blankId(gone.id);
+        return withDecoy(newAccount({ id, ns: id, addedAt: now, returnTo: gone.returnTo }), gone.decoy);
+    }
+
     function otherIdentity(index) {
-        return !!index && Array.isArray(index.accounts) && index.accounts.some((a) => !!a && !!a.pubkey && a.id !== index.active);
+        return !!index && Array.isArray(index.accounts) && visible(index).some((a) => !!a && !!a.pubkey && a.id !== index.active);
     }
 
     function tutorialSeen(get) {
@@ -127,10 +159,21 @@
         if (id !== index.active) {
             return { ok: true, effects: ['wipe:' + id], index: { v: 1, active: index.active, accounts: rest, journal: null } };
         }
+        const side = index.accounts.filter((a) => !!a.decoy === !!gone.decoy);
+        const at = side.indexOf(gone);
+        const left = side.filter((a) => a !== gone);
+        const hidden = index.accounts.some((a) => !!a.decoy !== !!gone.decoy);
+        if (hidden && !left.length) {
+            if (gone.decoy) {
+                const blank = blankDecoy(gone, gone.addedAt);
+                return { ok: true, effects: ['clear', 'wipe:' + id, 'reload'], index: { v: 1, active: blank.id, accounts: rest.concat([blank]), journal: null } };
+            }
+            return { ok: true, effects: ['clear', 'wipe:' + id].concat(rest.map((a) => 'wipe:' + a.id), ['reload']), index: emptyIndex() };
+        }
         let next = null;
-        if (isPlaceholder(gone) && gone.returnTo && rest.some((a) => a.id === gone.returnTo)) next = gone.returnTo;
-        else if (rest[pos]) next = rest[pos].id;
-        else if (rest[pos - 1]) next = rest[pos - 1].id;
+        if (isPlaceholder(gone) && gone.returnTo && left.some((a) => a.id === gone.returnTo)) next = gone.returnTo;
+        else if (left[at]) next = left[at].id;
+        else if (left[at - 1]) next = left[at - 1].id;
         const effects = ['clear', 'wipe:' + id];
         if (next) effects.push('restore:' + next);
         effects.push('reload');
@@ -144,9 +187,9 @@
         const cur = activeOf(index);
         switch (op && op.type) {
             case 'add': {
-                if (index.accounts.length >= MAX_ACCOUNTS) return refuse(index, 'cap');
+                if (visible(index).length >= MAX_ACCOUNTS) return refuse(index, 'cap');
                 if (isPlaceholder(cur)) return refuse(index, 'pending');
-                const acct = newAccount({ id: op.id, ns: freeNs(index, op.id), addedAt: op.now, returnTo: cur ? cur.id : null });
+                const acct = withDecoy(newAccount({ id: op.id, ns: freeNs(index, op.id), addedAt: op.now, returnTo: cur ? cur.id : null }), cur ? cur.decoy : 0);
                 const effects = cur ? ['stash:' + cur.id, 'reload'] : ['reload'];
                 return { ok: true, effects, index: { v: 1, active: op.id, accounts: index.accounts.concat([acct]), journal: null } };
             }
@@ -163,7 +206,7 @@
                     const rest = index.accounts.filter((a) => a.id !== cur.id).map((a) => (a.id === dup.id ? Object.assign({}, a, { unread: 0 }) : a));
                     return { ok: true, result: 'duplicate', existing: dup.id, effects: ['clear', 'wipe:' + cur.id, 'restore:' + dup.id, 'reload'], index: { v: 1, active: dup.id, accounts: rest, journal: null } };
                 }
-                const accounts = index.accounts.map((a) => (a.id === cur.id ? Object.assign({}, a, info, { returnTo: null }) : a));
+                const accounts = index.accounts.map((a) => (a.id === cur.id ? Object.assign({}, a, info, { returnTo: a.decoy ? a.returnTo : null }) : a));
                 return { ok: true, result: 'updated', effects: [], index: { v: 1, active: cur.id, accounts, journal: null } };
             }
             case 'switch': {
@@ -177,7 +220,7 @@
                 const unread = Math.max(0, Number(op.unread) || 0);
                 const accounts = index.accounts.map((a) => {
                     if (cur && a.id === cur.id) return Object.assign({}, a, { unread });
-                    if (a.id === target.id) return Object.assign({}, a, { unread: 0 });
+                    if (a.id === target.id) return Object.assign({}, a, { unread: 0 }, cur && a.decoy && !cur.decoy ? { returnTo: cur.id } : {});
                     return a;
                 });
                 const effects = (cur ? ['stash:' + cur.id] : ['clear']).concat(['restore:' + target.id, 'reload']);
@@ -192,7 +235,36 @@
             case 'logout':
                 if (!cur) return refuse(index, 'none');
                 return removePlan(index, cur.id);
+            case 'decoy': {
+                if (index.accounts.length >= MAX_ACCOUNTS) return refuse(index, 'cap');
+                if (!cur || cur.decoy || isPlaceholder(cur)) return refuse(index, 'none');
+                if (decoysOf(index).length) return refuse(index, 'exists');
+                const acct = withDecoy(newAccount({ id: op.id, ns: op.id, addedAt: op.now, pubkey: String(op.pubkey || ''), method: String(op.method || ''), nym: String(op.nym || '') }), decoyMode(op.mode) || DECOY_HIDE);
+                return { ok: true, effects: [], index: { v: 1, active: index.active, accounts: index.accounts.concat([acct]), journal: null } };
+            }
+            case 'decoyMode': {
+                if (!decoysOf(index).length || (cur && cur.decoy)) return refuse(index, 'none');
+                const mode = decoyMode(op.mode) || DECOY_HIDE;
+                const accounts = index.accounts.map((a) => (a.decoy ? withDecoy(a, mode) : a));
+                return { ok: true, effects: [], index: { v: 1, active: index.active, accounts, journal: null } };
+            }
+            case 'decoyOff': {
+                const gone = decoysOf(index);
+                if (!gone.length || (cur && cur.decoy)) return refuse(index, 'none');
+                return { ok: true, effects: gone.map((a) => 'wipe:' + a.id), index: { v: 1, active: index.active, accounts: index.accounts.filter((a) => !a.decoy), journal: null } };
+            }
+            case 'decoyErase': {
+                const target = index.accounts.find((a) => a.id === op.id);
+                if (!target || !target.decoy || (cur && cur.decoy)) return refuse(index, 'none');
+                const accounts = decoysOf(index).map((a) => withDecoy(a.id === target.id ? Object.assign({}, a, { unread: 0 }) : a, 0));
+                const wipes = index.accounts.filter((a) => !a.decoy).map((a) => 'wipe:' + a.id);
+                return { ok: true, effects: ['clear'].concat(wipes, ['restore:' + target.id, 'reload']), index: { v: 1, active: target.id, accounts, journal: null } };
+            }
             case 'logoutAll': {
+                if (cur && cur.decoy) {
+                    const blank = blankDecoy(cur, cur.addedAt);
+                    return { ok: true, effects: ['clear'].concat(decoysOf(index).map((a) => 'wipe:' + a.id), ['reload']), index: { v: 1, active: blank.id, accounts: index.accounts.filter((a) => !a.decoy).concat([blank]), journal: null } };
+                }
                 const effects = ['clear'].concat(index.accounts.map((a) => 'wipe:' + a.id), ['reload']);
                 return { ok: true, effects, index: emptyIndex() };
             }
@@ -759,7 +831,8 @@
         MAX_ACCOUNTS, INDEX_KEY, NS_PREFIX, METHODS, CACHE_DB, STASH_DB, DROP_KEY, KEEP_KEY, AVATAR_MAX, SETTINGS_SCOPE, DEVICE_KEYS,
         nsKey, dbName, classify, methodFromStorage, nymFromStorage, ownNym, parseIndex, loadOrMigrate,
         emptyIndex, plan, runEffects, commit, recover, settle, release, sweep, boot, keepHeld, randomId, activeOf, isQuota,
-        snapshot, legacyStashes, migrateLegacy, memStash, idbStash, hidesPreviews, inactiveNotice, otherIdentity, tutorialSeen
+        snapshot, legacyStashes, migrateLegacy, memStash, idbStash, hidesPreviews, inactiveNotice, otherIdentity, tutorialSeen,
+        DECOY_HIDE, DECOY_ERASE, visible, inDecoy, decoysOf, realsOf
     };
     self.NymAccounts = api;
 
@@ -866,6 +939,18 @@
     };
     const dropDbs = async (names) => {
         for (const name of names) { try { indexedDB.deleteDatabase(name); } catch (_) { } }
+    };
+    api.addDecoy = function (result, data) {
+        if (!stash || !result || !result.ok) return Promise.resolve({ ok: false, error: 'storage' });
+        const before = api.read();
+        const acct = result.index.accounts.find((a) => a.decoy && !before.accounts.some((b) => b.id === a.id));
+        if (!acct) return Promise.resolve({ ok: false, error: 'storage' });
+        return Promise.resolve(locked(async () => {
+            try { await stash.put(acct.id, data); } catch (e) { return failure(e); }
+            const res = await commit(raw, stash, result, before);
+            if (!res || !res.ok) { try { await stash.del(acct.id); } catch (_) { } }
+            return res;
+        }));
     };
     api.maintain = function () {
         if (!stash) return Promise.resolve();

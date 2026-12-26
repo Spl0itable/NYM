@@ -49,7 +49,18 @@ class GcsFilter {
     required List<Uint8List> ids,
     required int maxBytes,
     required double targetFpr,
+  }) =>
+      buildFromHashes(
+          hashes: [for (final id in ids) _h64(id)],
+          maxBytes: maxBytes,
+          targetFpr: targetFpr);
+
+  static GcsParams buildFromHashes({
+    required List<BigInt> hashes,
+    required int maxBytes,
+    required double targetFpr,
   }) {
+    final ids = hashes;
     final p = deriveP(targetFpr);
     if (ids.isEmpty) {
       return GcsParams(p: p, m: 1, data: Uint8List(0), includedCount: 0);
@@ -61,7 +72,7 @@ class GcsFilter {
 
     Uint8List encodeFirst(int count) {
       final mapped = <int>[
-        for (var i = 0; i < count; i++) _mapHash(_h64(ids[i]), modulo),
+        for (var i = 0; i < count; i++) _mapHash(ids[i], modulo),
       ]..sort();
       final normalized = _normalize(mapped, modulo);
       return normalized.isEmpty ? Uint8List(0) : _encode(normalized, p);
@@ -125,10 +136,12 @@ class GcsFilter {
   }
 
   /// The bucket [id] maps to under modulus [m].
-  static int bucket(Uint8List id, int m) {
+  static int bucket(Uint8List id, int m) => bucketOfHash(_h64(id), m);
+
+  static int bucketOfHash(BigInt hash, int m) {
     final modulo = math.max(1, m);
     if (modulo <= 1) return 0;
-    return _mapHash(_h64(id), modulo);
+    return _mapHash(hash, modulo);
   }
 
   /// First 8 bytes of SHA-256 over the id, top bit cleared to stay positive in signed 64-bit.
@@ -139,10 +152,10 @@ class GcsFilter {
     for (var i = 0; i < take; i++) {
       x = (x << 8) | BigInt.from(digest[i]);
     }
-    return x & _mask63;
+    return x & mask63;
   }
 
-  static final BigInt _mask63 = (BigInt.one << 63) - BigInt.one;
+  static final BigInt mask63 = (BigInt.one << 63) - BigInt.one;
 
   static int _hashRange(int count, int p) {
     if (count <= 0) return 1;

@@ -11,6 +11,8 @@ class IdentityAnnouncement {
     this.nostrLink,
     this.directNeighbors,
     this.bridgeGeohash,
+    this.nymCaps = 0,
+    this.lan,
     this.unknownTlvs = const [],
   });
 
@@ -24,6 +26,8 @@ class IdentityAnnouncement {
 
   final List<Uint8List>? directNeighbors;
   final String? bridgeGeohash;
+  final int nymCaps;
+  final Uint8List? lan;
   final List<AnnouncementTlv> unknownTlvs;
 
   static const int _tlvNickname = 0x01;
@@ -35,6 +39,8 @@ class IdentityAnnouncement {
 
   /// Nymchat extension TLV, above bitchat's 0x01–0x05 range.
   static const int _tlvNostrLink = 0x50;
+  static const int _tlvNymCaps = 0x51;
+  static const int _tlvLan = 0x52;
 
   /// Returns null when any value exceeds the 1-byte length field, as bitchat does.
   Uint8List? encode() {
@@ -71,6 +77,9 @@ class IdentityAnnouncement {
     if (link != null && link.length <= 255) {
       tlv(_tlvNostrLink, link);
     }
+    if (nymCaps != 0) tlv(_tlvNymCaps, [nymCaps & 0xFF]);
+    final at = lan;
+    if (at != null && at.length == 6) tlv(_tlvLan, at);
     for (final t in unknownTlvs) {
       tlv(t.type, t.value);
     }
@@ -86,6 +95,8 @@ class IdentityAnnouncement {
     Uint8List? nostrLink;
     List<Uint8List>? neighbors;
     String? bridge;
+    var nymCaps = 0;
+    Uint8List? lan;
     final unknown = <AnnouncementTlv>[];
 
     while (offset + 2 <= data.length) {
@@ -125,6 +136,12 @@ class IdentityAnnouncement {
         case _tlvNostrLink:
           nostrLink = value;
           break;
+        case _tlvNymCaps:
+          nymCaps = value.isEmpty ? 0 : value[0];
+          break;
+        case _tlvLan:
+          lan = value.length == 6 ? value : null;
+          break;
         default:
           unknown.add(AnnouncementTlv(type, value));
       }
@@ -143,6 +160,8 @@ class IdentityAnnouncement {
       nostrLink: nostrLink,
       directNeighbors: neighbors,
       bridgeGeohash: bridge,
+      nymCaps: nymCaps,
+      lan: lan,
       unknownTlvs: unknown,
     );
   }

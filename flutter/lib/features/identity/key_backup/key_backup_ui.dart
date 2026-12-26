@@ -12,6 +12,7 @@ import '../../../widgets/common/dialog_button.dart';
 import '../../../widgets/common/brand_buttons.dart';
 import '../../../widgets/common/keyboard_inset_dialog.dart';
 import '../../i18n/i18n.dart';
+import '../gate_buttons.dart';
 import '../modal_chrome.dart';
 import 'cloudkit_backup_store.dart';
 import 'key_backup_config.dart';
@@ -890,11 +891,9 @@ class KeyBackupSignInButtons extends ConsumerStatefulWidget {
   const KeyBackupSignInButtons({
     super.key,
     required this.onSecret,
-    this.signUp = false,
   });
 
   final BackupSignIn onSecret;
-  final bool signUp;
 
   @override
   ConsumerState<KeyBackupSignInButtons> createState() =>
@@ -938,28 +937,14 @@ class _KeyBackupSignInButtonsState
     );
   }
 
-  Widget _passkeyButton(PasskeyBackupService passkey) {
-    final id = widget.signUp ? 'passkeyCreate' : 'passkey';
-    return KeyedSubtree(
-      key: Key('keyBackupContinue_$id'),
-      child: PasskeyButton(
-        label: widget.signUp
-            ? tr('Sign up with a passkey')
-            : tr('Continue with a passkey'),
-        busy: _busy == id,
-        onPressed: _tap(
-          id,
-          widget.signUp
-              ? () => runPasskeyCreateNewKey(context, passkey, widget.onSecret)
-              : () => runPasskeySignIn(context, passkey, widget.onSecret),
+  Widget _passkeyButton(PasskeyBackupService passkey) => KeyedSubtree(
+        key: const Key('keyBackupContinue_passkey'),
+        child: PasskeyButton(
+          label: tr('Continue with a passkey'),
+          busy: _busy == 'passkey',
+          onPressed: _tap('passkey',
+              () => runPasskeySignIn(context, passkey, widget.onSecret)),
         ),
-      ),
-    );
-  }
-
-  Widget _hint(NymColors c, String text) => Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: Text(text, style: TextStyle(color: c.textDim, fontSize: 11)),
       );
 
   @override
@@ -969,38 +954,71 @@ class _KeyBackupSignInButtonsState
         ref.watch(passkeyBackupAvailableProvider).valueOrNull == true;
     final passkey = passkeyReady ? ref.watch(passkeyBackupServiceProvider) : null;
     if (stores.isEmpty && passkey == null) return const SizedBox.shrink();
-    final c = context.nym;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final store in stores) ...[
-          if (store != stores.first) const SizedBox(height: 8),
+          if (store != stores.first) const SizedBox(height: brandButtonGap),
           _cloudButton(store),
         ],
-        if (stores.isNotEmpty)
-          _hint(
-            c,
-            stores.length == 1
-                ? tr('Your key stays yours. {provider} only keeps an '
-                    "encrypted copy that it can't read without your PIN.",
-                    {'provider': stores.first.cloud.label})
-                : tr('Your key stays yours. Google and Apple only keep an '
-                    "encrypted copy that they can't read without your PIN."),
-          ),
         if (passkey != null) ...[
-          if (stores.isNotEmpty) const SizedBox(height: brandPasskeyGap),
+          if (stores.isNotEmpty) const SizedBox(height: brandButtonGap),
           _passkeyButton(passkey),
-          _hint(
-            c,
-            widget.signUp
-                ? tr('Your new key is backed up with a passkey. The backup is '
-                    'encrypted, and only your passkey can unlock it.')
-                : tr('Your key stays yours. The backup is encrypted, and only '
-                    'your passkey can unlock it.'),
-          ),
         ],
+        const SizedBox(height: 8),
+        KeyBackupHint(
+          stores.isEmpty
+              ? tr('A passkey can hold an encrypted copy of your key, with no '
+                  'PIN. It syncs through your passkey provider.')
+              : tr('Your key stays yours. Google or Apple only keeps an '
+                  'encrypted copy, locked with a PIN they never see, so you '
+                  'can sign in again on another device.'),
+        ),
+        GateFold(
+          label: tr('Learn more'),
+          children: [
+            for (final store in stores)
+              KeyBackupHint(switch (store.cloud) {
+                BackupCloud.google =>
+                  tr('Your key is still made on this device and stays yours. '
+                      'Google only keeps a copy of it, encrypted with a PIN '
+                      'you choose, and cannot read it without that PIN. It '
+                      'sits in a hidden app folder of your Google Drive that '
+                      'only Nymbot and Nymchat can see, and never reaches our '
+                      'servers.'),
+                BackupCloud.apple =>
+                  tr('Your key is still made on this device and stays yours. '
+                      'Apple only keeps a copy of it in your iCloud, encrypted '
+                      'with a PIN you choose, and cannot read it without that '
+                      'PIN. The same backup opens in the Nymchat iPhone app '
+                      'and in any browser, and never reaches our servers.'),
+              }),
+            if (passkey != null)
+              KeyBackupHint(
+                  tr('No PIN to remember: your passkey protects your key. An '
+                      'encrypted copy is kept on Nostr relays under a separate '
+                      'key that is not linked to your account, and only your '
+                      'passkey can find and open it.')),
+          ],
+        ),
       ],
     );
   }
+}
+
+class KeyBackupHint extends StatelessWidget {
+  const KeyBackupHint(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(text,
+            style: TextStyle(
+                color: context.nym.textDim,
+                fontSize: NymType.md,
+                height: 1.5)),
+      );
 }

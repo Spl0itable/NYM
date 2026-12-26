@@ -115,6 +115,7 @@
         if (G.NymMediaNotes && typeof G.NymMediaNotes.previewText === 'function') {
             text = G.NymMediaNotes.previewText(text, typeof tr === 'function' ? tr : undefined);
         }
+        if (G.NymFormat && typeof G.NymFormat.labelInvoices === 'function') text = G.NymFormat.labelInvoices(text);
         const m = IMAGE_URL.exec(text);
         const thumb = m ? m[1] : null;
         text = text.replace(IMAGE_URL_G, t('Photo'))

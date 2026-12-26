@@ -9,6 +9,7 @@ class QueuedSends extends ChangeNotifier {
 
   final Map<String, String> _pending = {};
   final Map<String, String> _held = {};
+  final Set<String> _onMesh = {};
 
   bool isUserSend(String eventId) => _pending.containsKey(eventId);
 
@@ -30,6 +31,17 @@ class QueuedSends extends ChangeNotifier {
     notifyListeners();
   }
 
+  void markOnMesh(String eventId) {
+    final key = _pending[eventId];
+    if (key == null || !_onMesh.add(key)) return;
+    while (_onMesh.length > 500) {
+      _onMesh.remove(_onMesh.first);
+    }
+    notifyListeners();
+  }
+
+  bool isOnMesh(String? key) => key != null && _onMesh.contains(key);
+
   void release(String eventId) {
     _pending.remove(eventId);
     if (_held.remove(eventId) != null) notifyListeners();
@@ -43,6 +55,7 @@ class QueuedSends extends ChangeNotifier {
   @visibleForTesting
   void reset() {
     _pending.clear();
+    _onMesh.clear();
     if (_held.isEmpty) return;
     _held.clear();
     notifyListeners();

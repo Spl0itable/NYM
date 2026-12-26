@@ -170,7 +170,7 @@
         },
 
         meshSupported() {
-            return !!(window.NymMeshTransport && window.NymMeshTransport.isSupported());
+            return !!(window.NymMeshLinks && window.NymMeshLinks.isSupported());
         },
 
         async meshUsable() {
@@ -333,6 +333,16 @@
                 if (!pw || !this._meshGroupSet().has(g)) continue;
                 try { await mesh.setChannelPassword('#' + g, pw); } catch (_) { }
             }
+        },
+
+        meshGroupOnly(channel) {
+            return !!channel && !isBluetoothMeshChannel(channel) && this._meshGroupSet().has(String(channel));
+        },
+
+        _meshGroupLeak(ev) {
+            const groups = this._meshGroupSet();
+            if (!groups.size || !ev || !Array.isArray(ev.tags) || ev.kind === 30078 || ev.kind === 1059) return false;
+            return ev.tags.some((t) => Array.isArray(t) && (t[0] === 'g' || t[0] === 'd') && groups.has(String(t[1])));
         },
 
         meshGroupLocked(channel) {
@@ -585,7 +595,7 @@
             if (pending.timer) clearTimeout(pending.timer);
             if (this._mesh && this._mesh.ghostEnabled) return;
             if (pending.queued && typeof this._meshOutboxDrop === 'function') this._meshOutboxDrop(pending.entry.localId);
-            if (this.connected && pending.entry.owner === this.pubkey) {
+            if ((this.connected || (typeof this._meshCarriesEvents === 'function' && this._meshCarriesEvents())) && pending.entry.owner === this.pubkey) {
                 this._meshFailoverSend(pending.entry).catch(() => { });
                 return;
             }
@@ -629,7 +639,9 @@
                 if (typeof orig !== 'function') return;
                 proto[name] = function () {
                     if (this._meshPageOpen) this.closeMeshPage();
-                    return orig.apply(this, arguments);
+                    const out = orig.apply(this, arguments);
+                    if (typeof this._renderMeshNoticeStrip === 'function') setTimeout(() => this._renderMeshNoticeStrip(), 0);
+                    return out;
                 };
             });
         },
@@ -665,6 +677,14 @@
         _meshService() {
             if (this._mesh) return this._mesh;
             this._mesh = new window.NymMeshService.MeshService({
+                transport: window.NymMeshLinks ? new window.NymMeshLinks.MultiTransport({ log: (line) => this._meshLogLine(line) }) : undefined,
+                onNymEvent: (ev, meta) => this._onMeshNymEvent(ev, meta),
+                onNotices: (list) => this._onMeshNotices(list),
+                verifyEvent: (ev) => this._meshVerifyCarried(ev),
+                coverOn: () => typeof this.meshCoverOn === 'function' && this.meshCoverOn(),
+                hasInternet: () => !!this.connected && this._anyRelayOpen() && this.meshGatewayOn(),
+                refusesPeer: (p) => !!(p && p.nostrPubkey && this.blockedUsers && this.blockedUsers.has(p.nostrPubkey)),
+                onStoreChanged: (kind) => this._meshSave(kind),
                 nickname: () => this._wireNym(this.pubkey, this.nym) || 'nym',
                 nostrLink: () => this._meshNostrLink || null,
                 log: (line) => {
@@ -678,13 +698,14 @@
                 onReaction: (r) => this._onMeshLegacyReaction(r),
                 onRouteLink: (l) => this._onMeshRouteLink(l),
                 onNymShare: (m) => { if (typeof this._nearbyReceive === 'function') this._nearbyReceive(m); },
+                onCallSignal: typeof this._onMeshCallSignal === 'function' ? (m) => this._onMeshCallSignal(m) : null,
                 acksPrivateMessage: (m) => this._meshAcksPrivate(m),
                 onReceipt: (r) => {
                     this._meshFailoverAck(r);
                     if (typeof this.onMeshReceipt === 'function') this.onMeshReceipt(r);
                 },
                 onFile: (f) => { if (typeof this.onMeshFile === 'function') this.onMeshFile(f); },
-                onPeersChanged: () => { this._meshFailoverPeers(); this._renderMeshPanel(); this._renderMeshStatusRow(); this._meshRefreshGlyphs(); },
+                onPeersChanged: () => { this._meshFailoverPeers(); if (typeof this._meshGatewayTick === 'function') this._meshGatewayTick(); this._renderMeshPanel(); this._renderMeshStatusRow(); this._meshRefreshGlyphs(); },
                 onGhostChanged: () => { this._renderMeshPanel(); this._renderMeshStatusRow(); },
             });
             // Persisted so the backlog survives reloads and partition hops.
@@ -696,6 +717,7 @@
             };
             this._mesh.onNostrCarrier = (carrier, fromPeerID) =>
                 this._onMeshNostrCarrier(carrier, fromPeerID);
+            this._mesh.onNoticeArrived = (n) => this._onMeshNoticeArrived(n);
             this._mesh.onPingResult = (result) => this._onMeshPingResult(result);
             return this._mesh;
         },
@@ -709,6 +731,7 @@
             try {
                 await mesh.restorePrekeys(localStorage.getItem(MESH_PREKEYS_KEY));
             } catch (_) { }
+            try { await this._meshRestoreStores(); } catch (_) { }
             await mesh.start();
             try { await this._meshRestoreGroupKeys(); } catch (_) { }
             this.meshRememberSwitch(true);
@@ -722,6 +745,7 @@
             if (!this._mesh) return;
             this.meshRememberSwitch(false);
             await this._mesh.stop();
+            if (typeof this._meshGatewayTick === 'function') this._meshGatewayTick();
             this._meshStopGlyphTick();
             // A round trip to an unreachable peer is stale.
             if (this._meshPings) {
@@ -811,6 +835,7 @@
 
         async addMeshPeer() {
             if (!this._mesh || !this._mesh.running) return;
+            if (this._mesh.transport && !this._mesh.transport.radio && typeof this.openMeshLink === 'function') { this.openMeshLink(); return; }
             try {
                 const name = await this._meshService().addPeer();
                 this.displaySystemMessage(this.uiText('Mesh peer added: {name}', { name }));
@@ -914,6 +939,7 @@
             // The sender's outbox later republishes with a `['nymmesh', id]` tag; remembering the id drops that copy.
             if (replayId) {
                 if (!this._meshReplayIds) this._meshReplayIds = new Set();
+                if (m.channel && this._meshReplayIds.has(replayId)) return;
                 this._meshReplayIds.add(replayId);
             }
             const row = {
@@ -1261,7 +1287,10 @@
             if (typeof this.meshOutboxQueue === 'function') this.meshOutboxQueue(entry);
             if (this.connected && typeof this.flushMeshOutbox === 'function') this.flushMeshOutbox().catch(() => { });
             // A gateway shortcut; the entry stays queued since nothing confirms gateway success.
-            if (signed) this.meshCarryToGateway(channel, signed).catch(() => { });
+            if (signed) {
+                if (typeof this._meshOfferEvent === 'function') this._meshOfferEvent(signed);
+                this.meshCarryToGateway(channel, signed).catch(() => { });
+            }
         },
 
         // Signed by us, so a carrying gateway can't alter or forge it.
@@ -1403,7 +1432,11 @@
                 if (held.hops === 1) return this.uiText('1 hop · {ms} ms', { ms: held.roundTripMs });
                 return this.uiText('{hops} hops · {ms} ms', { hops: held.hops, ms: held.roundTripMs });
             }
-            return this.uiText(peer.isVerified ? 'Verified' : 'Not verified yet');
+            const parts = [this.uiText((peer.nymCaps || 0) & 8 ? 'Drop box' : peer.isVerified ? 'Verified' : 'Not verified yet')];
+            if (peer.isDirectLink) parts.push(this.uiText('direct'));
+            else if (peer.hops > 1) parts.push(this.uiText('{hops} hops away', { hops: peer.hops }));
+            if ((peer.nymCaps || 0) & 2) parts.push(this.uiText('has internet'));
+            return parts.join(' · ');
         },
 
         _meshRefreshForFilters() {
@@ -1441,7 +1474,7 @@
             const peerRows = peers.map((p) => {
                 const pk = this._meshLinkedKey(p);
                 const display = p.nickname ? p.nickname : String(p.peerID).slice(0, 8);
-                const suffix = pk ? '#' + pk.slice(-4) : '';
+                const suffix = pk || p.nickname ? '#' + this.getPubkeySuffix(pk || 'mesh:' + String(p.peerID).toLowerCase()) : '';
                 const avatar = `<img class="mesh-row-avatar" src="${esc(this.getAvatarUrl(pk || p.peerID))}" alt="" aria-hidden="true">`;
                 const name = window.NymSuffix.sqHtml(display, suffix);
                 const attrs = `data-peer-id="${esc(p.peerID)}" title="${esc((p.nickname || display) + ' · ' + p.peerID)}"` +
@@ -1466,6 +1499,7 @@
             else if (!peers.length) peersBlock = empty('No one in range yet. Peers show up when another Nymchat device is nearby.');
             else peersBlock = peerRows;
 
+            const off = this._meshOfflineHtml(peers, running);
             body.innerHTML = `
                 <div class="mesh-power">
                     <div class="mesh-power-text">
@@ -1486,14 +1520,18 @@
                         <span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span>
                     </label>
                 </div>` : ''}
+                ${off.notices}
                 ${section(this.uiText('Channels'))}
                 ${row(' mesh-tappable', 'id="meshChannelRow" role="button" tabindex="0" data-action="meshOpenChannel"', `<span class="channel-tile" aria-hidden="true">${G.NymMeshChannel.glyphSvg(10)}</span>`, '#mesh', u('Public · everyone in range'))}
                 ${row(' mesh-tappable', 'id="meshJoinRow" role="button" tabindex="0" data-action="meshOpenJoin"', `<span class="channel-tile" aria-hidden="true">${PLUS}</span>`, u('Join or create a mesh group'), u('Named room · optional password'))}
                 ${section(running && peers.length ? this.uiText('Peers nearby ({count})', { count: peers.length }) : this.uiText('Peers nearby'))}
                 ${peersBlock}
+                ${off.map}
+                ${off.carry}
                 ${section(this.uiText('Paired devices'))}
+                ${off.link}
                 ${running && links.length ? linkRows : empty('No devices paired yet.')}
-                <p class="mesh-hint">${u("Browsers can't advertise, so this tab connects out to nearby phones and relays through them. Pick each device once; it reconnects by itself.")}</p>
+                <p class="mesh-hint">${window.NymMeshTransport.isSupported() ? u("Browsers can't advertise, so this tab connects out to nearby phones and relays through them. Pick each device once; it reconnects by itself.") : u('This browser has no Bluetooth. Link phones by code instead.')}</p>
             `;
         },
 

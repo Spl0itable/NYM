@@ -40,6 +40,8 @@ import '../features/groups/group_invited.dart';
 import '../features/groups/group_invites.dart';
 import '../features/groups/group_invites_service.dart';
 import '../features/toasts/toast_model.dart';
+import '../services/tor/tor_route.dart';
+import '../services/tor/tor_service.dart';
 import '../services/api/api_config.dart';
 import '../features/calls/call_providers.dart';
 import '../features/calls/call_history_providers.dart';
@@ -129,10 +131,12 @@ import '../features/zaps/zap_archive.dart';
 import '../features/zaps/zap_logic.dart';
 import '../services/api/api_client.dart';
 import '../services/api/storage_sync.dart';
+import '../services/relay/cover_traffic.dart';
 import '../services/relay/dm_outbox.dart';
 import '../services/relay/queued_sends.dart';
 import '../services/relay/relay_message.dart';
 import '../services/nostr/event_provenance.dart';
+import '../services/relay/publish_tap.dart';
 import '../services/relay/relay_pool.dart';
 import '../services/relay/relay_pool_proxy.dart';
 import '../services/relay/relay_stats.dart';
@@ -368,11 +372,20 @@ class NostrController {
 
   int get addedRelayCap => _ref.read(addedRelaysProvider.notifier).cap;
 
-  RelayAddCheck addedRelayCheck(String input) =>
-      _ref.read(addedRelaysProvider.notifier).check(input);
+  AddedRelaysController get _addedRelaysTor =>
+      _ref.read(addedRelaysProvider.notifier)
+        ..onionReady = (() => TorRoute.enabled && !relayChecksViaPool);
 
-  String addRelay(String input) =>
-      _ref.read(addedRelaysProvider.notifier).add(input);
+  RelayAddCheck addedRelayCheck(String input) => _addedRelaysTor.check(input);
+
+  String addRelay(String input) => _addedRelaysTor.add(input);
+
+  void torChanged() {
+    final svc = _service;
+    if (svc == null) return;
+    svc.setAddedRelays(svc.addedRelays);
+    if (!_suspended) svc.networkChanged();
+  }
 
   bool removeAddedRelay(String url) =>
       _ref.read(addedRelaysProvider.notifier).remove(url);
@@ -383,7 +396,11 @@ class NostrController {
   bool get addedRelaysWaitForPool => _service?.addedRelaysWaitForPool ?? false;
 
   Future<RelayCheckResult> checkAddedRelay(String url) =>
-      checkRelayReachable(url, viaPool: relayChecksViaPool);
+      checkRelayReachable(url,
+          viaPool: relayChecksViaPool,
+          timeout: TorRoute.enabled
+              ? RelayAdd.checkTimeout * 4
+              : RelayAdd.checkTimeout);
 
   String addedRelayStatus(String url) {
     final status = relayConnectionStatus;
@@ -637,6 +654,22 @@ class NostrController {
   }
 
   ApiClient? _api;
+
+  late final CoverTraffic cover = CoverTraffic(
+    enabled: () =>
+        _ref.read(keyValueStoreProvider).getBool(StorageKeys.coverTraffic),
+    pool: () => _service?.pool,
+    groupSizes: () => [
+      for (final g in _ref.read(appStateProvider).groups)
+        if (g.members.length > 1) g.members.length
+    ],
+    deposit: (pad) async => _api?.sendCover(pad),
+  );
+
+  Future<void> setCoverTraffic(bool on) async {
+    await _ref.read(keyValueStoreProvider).setBool(StorageKeys.coverTraffic, on);
+    cover.arm();
+  }
 
   /// The signed event behind [eventId] from the D1 archive, or null when never archived.
   Future<NostrEvent?> relayEvent(String eventId) async {
@@ -1020,6 +1053,7 @@ class NostrController {
     // Re-arm the hydration gate synchronously, before any await, so the shell can defer the tutorial on it.
     if (_settingsHydratedC.isCompleted) {
       _settingsHydratedC = Completer<void>();
+      _awaitReadState(_settingsHydratedC);
     }
     // Load native secp256k1 for the main isolate's inline verify calls; falls back to pure Dart until loaded.
     unawaited(NativeSchnorr.ensureLoaded());
@@ -1157,6 +1191,10 @@ class NostrController {
       // Mirror a cached own name onto the identity before the first presence broadcast.
       _syncSelfNymFromProfile();
 
+      PublishTap.refuses = leaksMeshGroup;
+      await readMeshGroups(_meshGroupStore());
+      if (gone()) return;
+
       final poolFactory = debugPoolFactory;
       final service = NostrService(
         identity: identity,
@@ -1264,6 +1302,8 @@ class NostrController {
       }
       // Durable (logged-in) identities also use the PM archive; best-effort.
       _initStorageSync(identity, signer);
+      cover.start();
+      TorService.instance.onReady = torChanged;
       // Resolve the seal policy before anything saves; a single-device account must not keep the default.
       unawaited(_pqDeviceId().then((_) => _refreshPqSealPolicy()));
       unawaited(_bootStorageSync());
@@ -1681,6 +1721,8 @@ class NostrController {
     // Retry a failed boot settings restore; a fresh device can only get groups and keys from it.
     if (_settingsGetFailed) {
       await _mergeRemoteSettings(sync);
+    } else {
+      unawaited(pullReadState());
     }
     _rearmEphemeralSubscriptions();
     final gapFloor = _gapD1FloorSec;
@@ -2159,6 +2201,7 @@ class NostrController {
     try {
       await _service?.stop();
     } catch (_) {}
+    cover.stop();
     _api?.dispose();
     _api = null;
     // Clear cached NIP-98 auth so the next identity never reuses it.
@@ -2640,10 +2683,27 @@ class NostrController {
         id: bitchatCopySent ? 'sys-signer-bitchat-copy' : 'sys-signer-bitchat');
   }
 
+  bool _acceptsNymOnly(NostrEvent event) {
+    final state = _ref.read(appStateProvider);
+    return acceptsNymOnlyEvent(event,
+        selfPubkey: _service?.selfPubkey ?? _identity?.pubkey ?? '',
+        friends: state.friends);
+  }
+
+  bool _typingPeerKnown(String pubkey) {
+    final state = _ref.read(appStateProvider);
+    return (state.view.kind == ViewKind.pm && state.view.id == pubkey) ||
+        state.friends.contains(pubkey) ||
+        kVerifiedBotPubkeys.contains(pubkey) ||
+        appAttestRegistry.tierOf(pubkey) != null ||
+        state.pmConversations.any((c) => c.pubkey == pubkey);
+  }
+
   void _onEvent(NostrEvent event) {
     if (isBridgeBlockedEvent(event)) return;
     final appState = _ref.read(appStateProvider.notifier);
     if (appState.dropsEncryptedBlob(event)) return;
+    if (!_acceptsNymOnly(event)) return;
     if (_localEchoIds.isNotEmpty) _localEchoIds.remove(event.id);
     if (event.kind == EventKind.appData) {
       // Kind 30078 is multiplexed by its `t` topic.
@@ -3868,6 +3928,22 @@ class NostrController {
       _maybeNotifyChannel(parsed);
       _maybeAwayReply(parsed);
     }
+  }
+
+  Future<bool> verifyMeshEvent(NostrEvent event) async {
+    final service = _service;
+    if (service == null || isBridgeBlockedEvent(event)) return false;
+    if (isEncryptedBlobChannelEvent(event)) return false;
+    return service.verifyEvent(event);
+  }
+
+  void receiveMeshEvent(NostrEvent event) {
+    if ((event.kind == EventKind.geoChannel ||
+            event.kind == EventKind.namedChannel) &&
+        _channelBlocked(event)) {
+      return;
+    }
+    _service?.receiveCarried(event);
   }
 
   /// Routes mesh notifications through the same pipeline as Nostr ones.
@@ -6089,6 +6165,8 @@ class NostrController {
       if (typingGroup != null) {
         final group = appState.groupById(typingGroup);
         if (group == null || !GroupLogic.isMember(group, info.pubkey!)) return;
+      } else if (!_typingPeerKnown(info.pubkey!)) {
+        return;
       }
       final storageKey = info.groupId != null
           ? GroupLogic.groupStorageKey(info.groupId!)
@@ -6374,6 +6452,16 @@ class NostrController {
   void setCallSignalHandler(void Function(Map<String, dynamic> rumor)? fn) {
     _callSignalHandler = fn;
   }
+
+  void deliverCallSignal(Map<String, dynamic> rumor) =>
+      _callSignalHandler?.call(rumor);
+
+  Future<Map<String, dynamic>?> callIceRelays() =>
+      (_api ??= ApiClient()).storageAction({'action': 'call-ice'});
+
+  void Function()? _callNetworkHandler;
+
+  void setCallNetworkHandler(void Function()? fn) => _callNetworkHandler = fn;
 
   /// Gift-wraps a call-signaling rumor to [to] (no self-copy); [groupId] wraps to the group ephemeral key when known.
   Future<bool> sendCallSignal({
@@ -10518,7 +10606,7 @@ class NostrController {
 
   void _syncReadState() {
     syncSettings();
-    if (!_replayed || _replayReadStateTimer != null) return;
+    if (_inRemoteApply || _replayReadStateTimer != null) return;
     if (_storageSync == null) return;
     _replayReadStateTimer =
         Timer(const Duration(seconds: 5), () => _flushReplayReadState());
@@ -10582,8 +10670,13 @@ class NostrController {
           self),
       seenMarks: PmLogic.seenMarksToWire(
           _ref.read(chatNavProvider).marksForSync(), self),
+      seenNotifications: _ref
+          .read(notificationHistoryProvider.notifier)
+          .seenNotificationsForSync(),
       keep: (k) => open(PmLogic.readMarkFromWire(k, self)),
       quiet: _anonBotChatOn() ? _readMarkQuiet : null,
+      quietSeen:
+          _ref.read(notificationHistoryProvider.notifier).seenKeyQuiet,
     );
   }
 
@@ -12121,7 +12214,7 @@ class NostrController {
     final identity = _identity;
     if (service == null || identity == null) return;
     if (view.kind == ViewKind.channel) {
-      if (isBluetoothMeshChannel(view.id)) return;
+      if (isMeshOnlyChannel(view.id)) return;
       final entry = _ref
           .read(appStateProvider)
           .channels
@@ -12210,7 +12303,7 @@ class NostrController {
     final identity = _identity;
     if (service == null || identity == null) return;
     if (view.kind == ViewKind.channel) {
-      if (isBluetoothMeshChannel(view.id)) return;
+      if (isMeshOnlyChannel(view.id)) return;
       final entry = _ref
           .read(appStateProvider)
           .channels
@@ -12552,7 +12645,7 @@ class NostrController {
     if (identity == null) return out;
     final state = _ref.read(appStateProvider);
     if (view.kind != ViewKind.channel) return out;
-    if (isBluetoothMeshChannel(view.id)) return out;
+    if (isMeshOnlyChannel(view.id)) return out;
     final entry = state.channels.where((c) => c.key == view.id.toLowerCase());
     if (entry.isEmpty) return out;
     final channelKey = entry.first.key;
@@ -14391,7 +14484,7 @@ class NostrController {
     _syncGeoPresence();
     final state = _ref.read(appStateProvider);
     if (state.view.kind != ViewKind.channel) return;
-    if (isBluetoothMeshChannel(state.view.id)) return;
+    if (isMeshOnlyChannel(state.view.id)) return;
     final entry =
         state.channels.where((c) => c.key == state.view.id.toLowerCase());
     if (entry.isEmpty) return;
@@ -15261,7 +15354,8 @@ class NostrController {
     _ref.read(appStateProvider.notifier).onQuietChannelRead =
         _scheduleChannelLastReadPersist;
     final bell = _ref.read(notificationHistoryProvider.notifier);
-    bell.onSeenChanged = syncSettings;
+    bell.onSeenChanged = _syncReadState;
+    bell.readMarkQuiet = _readMarkQuiet;
     bell.onHistoryRepaired = syncSettings;
     bell.onThreadReadChanged = _syncReadState;
     // Reading a conversation marks its bell entries viewed; routes use the bare id, so strip the prefix.
@@ -15277,7 +15371,8 @@ class NostrController {
       try {
         _ref
             .read(notificationHistoryProvider.notifier)
-            .markConversationSeen(route, tsSec: tsSec);
+            .markConversationSeen(route,
+                tsSec: tsSec, synced: _inRemoteApply);
       } catch (_) {
         // History store may be unavailable in teardown.
       }
@@ -15399,6 +15494,7 @@ class NostrController {
       }
     }));
     _ref.read(appStateProvider.notifier).markVisibleColumnsRead();
+    unawaited(pullReadState());
     unawaited(_reconcileShopPurchases());
     unawaited(_reconcilePendingZaps());
   }
@@ -15410,6 +15506,7 @@ class NostrController {
 
   void onNetworkChanged() {
     _ref.read(networkDownProvider.notifier).state = false;
+    _callNetworkHandler?.call();
     if (_suspended) return;
     _service?.networkChanged();
   }
@@ -15738,7 +15835,7 @@ class NostrController {
       void Function(NostrEvent event)? onRestored}) async {
     final sync = _storageSync;
     if (sync == null || channelKey.isEmpty) return;
-    if (isBluetoothMeshChannel(channelKey)) return;
+    if (isMeshOnlyChannel(channelKey)) return;
     final name = channelKey.toLowerCase();
     final inFlight = _channelBackfillInFlight[name];
     if (inFlight != null) {
@@ -18217,6 +18314,31 @@ class NostrController {
   void _applyReadStateRow(Map<String, dynamic> readState) {
     _applyChannelLastRead(readState['channelLastRead']);
     _applySyncExtras(readState);
+    final seen = readState['seenNotifications'];
+    if (seen is! Map) return;
+    try {
+      _ref
+          .read(notificationHistoryProvider.notifier)
+          .mergeSeenNotifications(seen);
+    } catch (_) {}
+  }
+
+  void markAllChatsRead() {
+    final lock = _ref.read(chatLockProvider);
+    _ref.read(appStateProvider.notifier).markAllChatsRead(
+        skip: (k) => !lock.unlocked && lock.isConversationLocked(k));
+  }
+
+  static const int _readStatePullGapMs = 15000;
+  int _readStatePulledAt = 0;
+
+  Future<void> pullReadState() async {
+    final sync = _storageSync;
+    if (sync == null || !sync.settingsFullOk || _settingsGetFailed) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _readStatePulledAt < _readStatePullGapMs) return;
+    _readStatePulledAt = now;
+    await _pullSettingsAfterPing();
   }
 
   @visibleForTesting
@@ -18610,7 +18732,7 @@ class NostrController {
     };
     nav.quietAdvance = notifier.laneOnlyIds;
     notifier.onNavReadMarked = nav.pruneRemoteRead;
-    nav.onMarksChanged = syncSettings;
+    nav.onMarksChanged = _syncReadState;
     nav.afterLegacyChange();
     _chatNavTimer?.cancel();
     _chatNavTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -19014,6 +19136,19 @@ class NostrController {
     }
     _payOwedGroupUpload();
     unawaited(_away.flushPending().catchError((_) {}));
+  }
+
+  void _awaitReadState(Completer<void> gate) {
+    void settle(bool v) {
+      try {
+        _ref.read(readStateSettledProvider.notifier).state = v;
+      } catch (_) {}
+    }
+
+    scheduleMicrotask(() {
+      if (!gate.isCompleted) settle(false);
+    });
+    unawaited(gate.future.then((_) => settle(true)));
   }
 
   /// Releases only the onboarding gate, leaving saves closed until a load succeeds.
@@ -19996,7 +20131,7 @@ class NostrController {
     service.markLiveSubscription(sub);
     _p2pSub = sub;
     final streamSub = sub.events.listen((e) {
-      onEvent(e.pubkey, e.kind, e.content);
+      if (_acceptsNymOnly(e)) onEvent(e.pubkey, e.kind, e.content);
     });
     return () {
       unawaited(streamSub.cancel());
@@ -20019,7 +20154,7 @@ class NostrController {
       pubkey: identity.pubkey,
       createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       kind: kind,
-      tags: tags,
+      tags: service.withAttest(tags),
       content: content,
     );
     final signed = await sig.sign(unsigned);

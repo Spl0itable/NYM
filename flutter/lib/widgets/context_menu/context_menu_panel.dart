@@ -374,15 +374,6 @@ class ContextMenuPanel extends ConsumerWidget {
           decoration: BoxDecoration(
             color: c.glassBg,
             border: Border(left: BorderSide(color: c.glassBorder)),
-            boxShadow: docked
-                ? null
-                : const [
-                    BoxShadow(
-                      color: Color(0x66000000),
-                      blurRadius: 24,
-                      offset: Offset(-4, 0),
-                    ),
-                  ],
           ),
           child: Stack(
             children: [

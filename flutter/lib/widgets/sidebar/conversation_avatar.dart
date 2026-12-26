@@ -46,9 +46,11 @@ class GroupSidebarAvatar extends ConsumerWidget {
     if (size != 26) {
       final Widget inner;
       if (avatarUrl != null && avatarUrl.isNotEmpty) {
-        inner = ClipOval(
-          child: NymAvatar(seed: group.id, size: size, imageUrl: groupImage),
-        );
+        inner = NymAvatar(
+            seed: group.id,
+            size: size,
+            imageUrl: groupImage,
+            ring: c.avatarRing);
       } else if (otherMembers.isNotEmpty) {
         inner = _GroupAvatarStack(
           members: shown,
@@ -64,12 +66,11 @@ class GroupSidebarAvatar extends ConsumerWidget {
     if (avatarUrl != null && avatarUrl.isNotEmpty) {
       return Padding(
         padding: const EdgeInsets.only(right: 4),
-        child: ClipOval(
-          child: NymAvatar(
-            seed: group.id,
-            size: 26,
-            imageUrl: groupImage,
-          ),
+        child: NymAvatar(
+          seed: group.id,
+          size: 26,
+          imageUrl: groupImage,
+          ring: c.avatarRing,
         ),
       );
     }
@@ -135,21 +136,12 @@ class _GroupAvatarStack extends StatelessWidget {
               Positioned(
                 left: i * step,
                 top: step,
-                child: Container(
+                child: NymAvatar(
                   key: const ValueKey('groupStackAvatar'),
-                  width: img,
-                  height: img,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: c.bg, width: 1),
-                  ),
-                  child: ClipOval(
-                    child: NymAvatar(
-                      seed: members[i],
-                      size: img - 2,
-                      imageUrl: _picture(members[i]),
-                    ),
-                  ),
+                  seed: members[i],
+                  size: img,
+                  imageUrl: _picture(members[i]),
+                  ring: c.avatarRing,
                 ),
               ),
             Positioned(
@@ -186,18 +178,11 @@ class _GroupAvatarStack extends StatelessWidget {
             Positioned(
               left: i * 9.0,
               top: 0,
-              child: Container(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: c.bg, width: 1),
-                ),
-                child: ClipOval(
-                  child: NymAvatar(
-                    seed: members[i],
-                    size: 18,
-                    imageUrl: _picture(members[i]),
-                  ),
-                ),
+              child: NymAvatar(
+                seed: members[i],
+                size: 18,
+                imageUrl: _picture(members[i]),
+                ring: c.avatarRing,
               ),
             ),
           Positioned(

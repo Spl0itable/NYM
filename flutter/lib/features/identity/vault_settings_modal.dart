@@ -262,6 +262,14 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
           _field(c, _off, tr('Password or PIN'),
               last: true, onDone: () => _disable(vault)),
         ],
+        if (ref.read(duressProvider)?.duress.state.account != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            tr('Your duress PIN needs this lock. Turning it off can turn off '
+                'the duress PIN and delete the decoy too.'),
+            style: TextStyle(color: c.textDim, fontSize: 12, height: 1.4),
+          ),
+        ],
         _status(c),
         const SizedBox(height: 24),
         DialogActions(
@@ -468,6 +476,17 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       _busy = true;
       _error = null;
     });
+    final duress = ref.read(duressProvider)?.duress;
+    if (duress != null && await duress.matches(_next.text)) {
+      if (!mounted) return;
+      _next.clear();
+      _next2.clear();
+      setState(() {
+        _busy = false;
+        _error = tr('That is your duress PIN. Choose a different one.');
+      });
+      return;
+    }
     bool ok;
     try {
       ok = await vault.changePassword(_cur.text, _next.text);
@@ -504,6 +523,7 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       } else {
         await vault.disable(_off.text);
       }
+      await ref.read(duressProvider)?.duress.tidy();
       if (!mounted) return;
       Navigator.of(context).pop();
       await showAppAlert(context, tr('Encryption turned off.'));

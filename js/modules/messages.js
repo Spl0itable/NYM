@@ -4810,6 +4810,7 @@ Object.assign(NYM.prototype, {
         const clone = blockquoteEl.cloneNode(true);
         // The author header and truncation toggle are chrome, not quoted text.
         clone.querySelectorAll('.quote-author, .read-more-btn').forEach(n => n.remove());
+        clone.querySelectorAll('[data-ln-invoice]').forEach(n => { n.textContent = n.getAttribute('data-ln-invoice'); });
         const quotedText = (clone.textContent || '').trim().replace(/\s+/g, ' ');
         if (!quotedText) return null;
         const hostMsg = blockquoteEl.closest('.message');
@@ -5998,6 +5999,7 @@ Object.assign(NYM.prototype, {
         }
 
         document.querySelectorAll('#pmList .pm-item[data-pubkey]').forEach(row => this._paintPmNickColor(row));
+        if (typeof this.refreshNickTints === 'function') this.refreshNickTints();
         if (window.NymLayout && typeof window.NymLayout.refreshPreviews === 'function') window.NymLayout.refreshPreviews();
 
         this.updateUserList();
@@ -6510,6 +6512,13 @@ Object.assign(NYM.prototype, {
         this._formatCtxCache = null;
     },
 
+    _lnCardText() {
+        const src = (window.NymFormat && window.NymFormat.LN_TEXT) || {};
+        const out = {};
+        for (const k of Object.keys(src)) out[k] = typeof this.uiText === 'function' ? this.uiText(src[k]) : src[k];
+        return out;
+    },
+
     _buildFormatCtx() {
         const proxyBase = (typeof this._mediaProxyBase === 'function' ? this._mediaProxyBase() : null) || null;
         const currentChannel = this.currentChannel || null;
@@ -6519,6 +6528,8 @@ Object.assign(NYM.prototype, {
         const spoilerLabel = typeof this.uiText === 'function' ? this.uiText('Spoiler, tap to reveal') : null;
         const verifyLabel = typeof this.uiText === 'function' ? this.uiText('bitchat verification link') : null;
 
+        const lnText = typeof this._lnCardText === 'function' ? this._lnCardText() : {};
+
         const cached = this._formatCtxCache;
         if (cached && cached.rev === rev &&
             cached.ctx.proxyBase === proxyBase &&
@@ -6526,7 +6537,8 @@ Object.assign(NYM.prototype, {
             cached.ctx.currentGeohash === currentGeohash &&
             cached.ctx.locale === locale &&
             cached.ctx.spoilerLabel === spoilerLabel &&
-            cached.ctx.verifyLabel === verifyLabel) {
+            cached.ctx.verifyLabel === verifyLabel &&
+            Object.keys(lnText).every((k) => cached.ctx.lnText && cached.ctx.lnText[k] === lnText[k])) {
             return cached.ctx;
         }
 
@@ -6543,6 +6555,7 @@ Object.assign(NYM.prototype, {
             locale,
             spoilerLabel,
             verifyLabel,
+            lnText,
         };
         this._formatCtxCache = { rev, ctx };
         return ctx;

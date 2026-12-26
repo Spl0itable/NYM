@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../tor/tor_route.dart';
 import '../../core/constants/event_kinds.dart';
 import '../../core/constants/relays.dart';
 import '../../core/crypto/bitchat.dart' as bitchat;
@@ -39,6 +40,8 @@ import '../relay/proxy_down_rule.dart';
 import '../relay/queued_sends.dart';
 import '../relay/relay_message.dart';
 import 'event_provenance.dart';
+import '../../features/relays/relay_add.dart';
+import '../relay/publish_tap.dart';
 import '../relay/relay_pool.dart';
 import '../relay/relay_pool_proxy.dart';
 import '../relay/relay_stats.dart';
@@ -427,6 +430,25 @@ class NostrService {
   set attestBadge(String? badge) =>
       setAttestBadge(badge, signer?.pubkey ?? '');
 
+  List<List<String>> withAttest(List<List<String>> tags, {String? author}) {
+    final badge = _attestBadge;
+    if (badge == null ||
+        badge.isEmpty ||
+        _attestBadgeKey == null ||
+        _attestBadgeKey != (author ?? signer?.pubkey) ||
+        tags.any((t) => t.isNotEmpty && t[0] == 'nymattest')) {
+      return tags;
+    }
+    final ends = tags.isNotEmpty &&
+        tags.last.isNotEmpty &&
+        tags.last[0] == 'expiration';
+    return [
+      ...ends ? tags.sublist(0, tags.length - 1) : tags,
+      ['nymattest', badge],
+      if (ends) tags.last,
+    ];
+  }
+
   String? _attestBadge;
   String? _attestBadgeKey;
 
@@ -477,7 +499,7 @@ class NostrService {
         verify: _verifyOffThread,
       ))
     ..setBlockedRelays(_blockedRelays)
-    ..setAddedRelays(_addedRelays)
+    ..setAddedRelays(_pooledAdded)
     ..anonKeys = _anonKeys
     ..anonLane = _anonLane
     ..downRule = ProxyDownRule(link: _link);
@@ -506,14 +528,22 @@ class NostrService {
 
   bool get relayChecksViaPool => isProxyMode || addedRelaysWaitForPool;
 
-  List<String> get _directAdded =>
-      addedRelaysWaitForPool ? const <String>[] : _addedRelays;
+  List<String> get _directAdded => addedRelaysWaitForPool
+      ? const <String>[]
+      : TorRoute.enabled
+          ? _addedRelays
+          : _pooledAdded;
+
+  List<String> get _pooledAdded => [
+        for (final u in _addedRelays)
+          if (!RelayAdd.isOnion(u)) u
+      ];
 
   void setAddedRelays(Iterable<String> urls) {
     _addedRelays = List.unmodifiable(urls);
     final p = _pool;
     if (p is RelayPoolProxy) {
-      p.setAddedRelays(_addedRelays);
+      p.setAddedRelays(_pooledAdded);
     } else if (p is RelayPool) {
       p.setAddedRelays(_directAdded);
     }
@@ -597,7 +627,45 @@ class NostrService {
     while (_sentTiers.length > 4000) {
       _sentTiers.remove(_sentTiers.keys.first);
     }
+    if (!_quietHeld &&
+        !RelayAdd.anonEvent(event.toJson(), _anonKeys?.call() ?? const <String>{},
+            _anonLane?.call() ?? const <String>{})) {
+      PublishTap.offer?.call(event, tier);
+    }
     _dmOutbox.push(event, tier: tier);
+  }
+
+  List<Uint8List>? _ephPubSource;
+  Set<String> _ephPubs = const {};
+
+  bool _addressedToUs(NostrEvent wrap) {
+    if (_isAddressedToSelf(wrap)) return true;
+    if (!identical(_ephPubSource, _ephemeralSks)) {
+      _ephPubSource = _ephemeralSks;
+      _ephPubs = {for (final sk in _ephemeralSks) keys.getPublicKeyHex(sk)};
+    }
+    return wrap.tags
+        .any((t) => t.length > 1 && t[0] == 'p' && _ephPubs.contains(t[1]));
+  }
+
+  void receiveCarried(NostrEvent event) {
+    if (event.kind == EventKind.giftWrap && !_addressedToUs(event)) return;
+    _routeInbound(event);
+  }
+
+  Subscription subscribeForNearby(String pubkey) {
+    final sub = pool.subscribe([
+      NostrFilter(
+        kinds: const [EventKind.giftWrap],
+        since: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 3 * 86400,
+        limit: 60,
+        tags: {
+          'p': [pubkey]
+        },
+      ),
+    ]);
+    markLiveSubscription(sub);
+    return sub;
   }
 
   static int rumorTier(UnsignedEvent rumor, int fanout, {bool toNew = false}) {
@@ -2431,14 +2499,12 @@ class NostrService {
       {EventSigner? signerOverride}) async {
     final sig = signerOverride ?? signer;
     if (sig == null) return null;
-    final signed = await sig.sign(signerOverride == null
-        ? rumor
-        : UnsignedEvent(
-            pubkey: sig.pubkey,
-            createdAt: rumor.createdAt,
-            kind: rumor.kind,
-            tags: rumor.tags,
-            content: rumor.content));
+    final signed = await sig.sign(UnsignedEvent(
+        pubkey: signerOverride == null ? rumor.pubkey : sig.pubkey,
+        createdAt: rumor.createdAt,
+        kind: rumor.kind,
+        tags: withAttest(rumor.tags, author: sig.pubkey),
+        content: rumor.content));
     await pool.publish(signed);
     return signed;
   }
@@ -2453,10 +2519,10 @@ class NostrService {
         pubkey: identity.pubkey,
         createdAt: nowSec,
         kind: EventKind.appData,
-        tags: const [
+        tags: withAttest(const [
           ['d', AppDataTopic.vouches],
           ['t', AppDataTopic.vouches],
-        ],
+        ]),
         content: jsonEncode(vouchedPubkeys),
       ),
     );
@@ -3033,11 +3099,11 @@ class NostrService {
         pubkey: signerOverride?.pubkey ?? identity.pubkey,
         createdAt: nowSec,
         kind: EventKind.channelTyping,
-        tags: [
+        tags: withAttest([
           ...UploadActivity.channelTags(
               status, activity, isGeohash ? 'g' : 'd', channelKey, nym),
           ...TypingThread.marker(status, threadRoot, channel: true),
-        ],
+        ], author: sig.pubkey),
         content: '',
       ),
     );
@@ -3061,12 +3127,12 @@ class NostrService {
         pubkey: identity.pubkey,
         createdAt: nowSec,
         kind: EventKind.channelReceipt,
-        tags: [
+        tags: withAttest([
           ['e', messageId],
           ['p', authorPubkey],
           [isGeohash ? 'g' : 'd', channelKey],
           ...nymTags(nym),
-        ],
+        ], author: sig.pubkey),
         content: '',
       ),
     );
@@ -3128,7 +3194,7 @@ class NostrService {
         pubkey: identity.pubkey,
         createdAt: nowSec,
         kind: EventKind.appData,
-        tags: tags,
+        tags: withAttest(tags),
         content: '',
       ),
     );

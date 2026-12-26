@@ -1,3 +1,4 @@
+import { turnConfigured, turnServers } from "./_turn.js";
 import { ledgerCall } from "./_ledger.js";
 export { NymLedger } from "./_ledger.js";
 import {
@@ -1465,6 +1466,7 @@ async function handlePmAction(context, body) {
       headers: { "Content-Type": "application/json", ...CLIENT_CORS_HEADERS }
     });
   };
+  if (body.action === "pm-cover") return json({ ok: true, added: 1 });
   if (!hasD1(env.DB_PM)) return json({ error: "PM storage is not configured (missing DB_PM binding)." }, 503);
 
   // Public, unauthenticated: wraps are public-by-recipient on relays and payloads stay encrypted.
@@ -2644,6 +2646,7 @@ async function handleZapAction(context, body) {
 
 var REPORT_DETAILS_MAX = 16384;
 var REPORT_DETAILS_IP_RATE = 20;
+var CALL_ICE_IP_RATE = 12;
 
 async function handleReportDetails(context, body) {
   var env = context.env;
@@ -2807,6 +2810,24 @@ async function routeStorageAction(context, body) {
       return new Response(JSON.stringify({ error: "Internal server error" }), {
         status: 500, headers: { "Content-Type": "application/json", ...CLIENT_CORS_HEADERS }
       });
+    }
+  }
+
+  if (body && body.action === "call-ice") {
+    var iceReply = function (obj, status) {
+      return new Response(JSON.stringify(obj), {
+        status: status || 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...CLIENT_CORS_HEADERS }
+      });
+    };
+    if (!turnConfigured(context.env)) return iceReply({ iceServers: [], ttl: 0 });
+    if (!(await cacheRateTake("call-ice", requestIp(context), 1, CALL_ICE_IP_RATE, STORAGE_RATE_WINDOW_MS))) {
+      return iceReply({ error: "Too many requests. Try again in a minute." }, 429);
+    }
+    try {
+      return iceReply(await turnServers(context.env));
+    } catch (e) {
+      console.error("call relay error:", (e && e.message) || e);
+      return iceReply({ iceServers: [], ttl: 0 });
     }
   }
 

@@ -20,6 +20,8 @@ import 'emoji_block_ui.dart';
 import 'emoji_data.dart';
 import '../sync/synced_stores.dart';
 import 'modal_close_chip.dart';
+import 'picker_sheet.dart';
+import '../../widgets/common/nym_sheet.dart';
 import '../../widgets/common/nym_field.dart';
 import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/hit_slop.dart';
@@ -64,6 +66,7 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
   final _searchController = TextEditingController();
   final _headerKey = GlobalKey();
   String _query = '';
+  bool _sheet = false;
 
   late final Map<String, List<String>> _emojiToNames = buildEmojiToNames();
 
@@ -169,6 +172,7 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
       });
     });
     final c = context.nym;
+    _sheet = PickerSheetScope.of(context);
     // The live NIP-30 store, hydrated from cache and updated as packs arrive.
     final custom = ref.watch(visibleCustomEmojiProvider);
     final transparency =
@@ -274,6 +278,38 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
             ? null
             : () => _toggleCategoryFavorite(category),
       ));
+    }
+
+    if (_sheet) {
+      return LayoutBuilder(builder: (context, box) {
+        final wide = math.max(1, (box.maxWidth - 32) ~/ kPickerSheetCell);
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: _fitShort(
+            box.maxHeight,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                NymSheetDragRegion(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [?widget.tabs, _header(c)],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: CustomScrollView(
+                    slivers: [
+                      for (final s in sections) ..._sectionSlivers(c, s, wide),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      });
     }
 
     // Pad up by the keyboard via raw `View.viewInsets`; MediaQuery's insets are already consumed under a resizing Scaffold.
@@ -397,15 +433,16 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
         onChanged: (v) => setState(() => _query = _sanitizeUserText(v).trim()),
         // Light mode uses `--text` for this input.
         style:
-            TextStyle(color: c.isLight ? c.text : c.textBright, fontSize: 12),
+            TextStyle(color: c.isLight ? c.text : c.textBright, fontSize: _sheet ? 16 : 12),
         cursorColor: c.isLight ? c.text : c.textBright,
         decoration: NymField.decoration(c,
             hint: tr('Search emoji...'),
           minHeight: largeFieldMin(context),
-            fontSize: 12,
+            fontSize: _sheet ? 16 : 12,
             radius: NymRadius.rxs,
             contentPadding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 7)),
+                EdgeInsets.symmetric(
+                    horizontal: _sheet ? 14 : 10, vertical: 7)),
       ),
     );
   }
@@ -462,7 +499,7 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
       tip: (_emojiToNames[emoji] ?? const <String>[]).join(', '),
       child: Text(
         emoji,
-        style: const TextStyle(fontSize: 23, height: 1.1),
+        style: TextStyle(fontSize: _sheet ? 28 : 23, height: 1.1),
         textAlign: TextAlign.center,
       ),
     );

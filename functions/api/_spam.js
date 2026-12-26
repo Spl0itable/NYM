@@ -917,6 +917,63 @@ export function badgeTierFor(env, pubkey, tag, nowMs) {
   return tier;
 }
 
+const NYM_LIVE_KINDS = new Set([24420, 24421]);
+const NYM_TRANSFER_KINDS = new Set([25051, 25052]);
+const NYM_TOPICS = new Set(["nym-poll", "nym-poll-vote", "nym-presence", "nym-vouches"]);
+const NYM_STRICT_FROM_SEC = 1801440000;
+const BADGED_SENDERS_MAX = 20000;
+const BAD_BADGE_WINDOW_MS = 10000;
+const BAD_BADGE_MAX = 60;
+const badgedSenders = new Set();
+let badBadges = { at: 0, n: 0 };
+
+export function noteBadgedSender(env, pubkey, tag) {
+  if (!tag || typeof pubkey !== "string") return;
+  if (badgedSenders.has(pubkey) || !badgeTierFor(env, pubkey, tag)) return;
+  if (badgedSenders.size >= BADGED_SENDERS_MAX) badgedSenders.delete(badgedSenders.values().next().value);
+  badgedSenders.add(pubkey);
+}
+
+export function nymOnlyKind(kind) {
+  return NYM_LIVE_KINDS.has(kind) || NYM_TRANSFER_KINDS.has(kind) || kind === 30078;
+}
+
+export function nymOnlyRefused(env, ev, isExempt) {
+  if (!ev || !nymOnlyKind(ev.kind)) return false;
+  if (ev.kind === 30078 && !NYM_TOPICS.has(ev.topic)) return false;
+  if (!NYM_LIVE_KINDS.has(ev.kind) && !(ev.createdAt >= NYM_STRICT_FROM_SEC)) return false;
+  if (typeof ev.pubkey !== "string") return true;
+  if (badgedSenders.has(ev.pubkey) || (typeof isExempt === "function" && isExempt(ev.pubkey))) return false;
+  if (badgeTierFor(env, ev.pubkey, "") === null) return false;
+  if (!ev.badge) return true;
+  const now = Date.now();
+  if (now - badBadges.at >= BAD_BADGE_WINDOW_MS) badBadges = { at: now, n: 0 };
+  if (badBadges.n >= BAD_BADGE_MAX) return true;
+  if (badgeTierFor(env, ev.pubkey, ev.badge, Math.min(now, ev.createdAt * 1000 || now))) {
+    noteBadgedSender(env, ev.pubkey, ev.badge);
+    return false;
+  }
+  badBadges.n++;
+  return true;
+}
+
+const NYM_ONLY_KIND_RE = /"kind":\s*(24420|24421|25051|25052|30078)\b/;
+
+export function frameNymOnlyRefused(env, data, isExempt) {
+  if (typeof data !== "string" || !data.startsWith("[\"EVENT\"")) return false;
+  const channel = CHANNEL_KIND_RE.test(data);
+  if (!channel && !NYM_ONLY_KIND_RE.test(data)) return false;
+  let ev = null;
+  try { const arr = JSON.parse(data); ev = Array.isArray(arr) ? arr[2] : null; } catch (_) { return false; }
+  if (!ev || !Array.isArray(ev.tags)) return false;
+  const tag = (n) => { const t = ev.tags.find((x) => Array.isArray(x) && x[0] === n && typeof x[1] === "string"); return t ? t[1] : ""; };
+  if (ev.kind === 20000 || ev.kind === 23333) {
+    noteBadgedSender(env, ev.pubkey, tag("nymattest"));
+    return false;
+  }
+  return nymOnlyRefused(env, { kind: ev.kind, pubkey: ev.pubkey, topic: tag("t"), badge: tag("nymattest"), createdAt: Number(ev.created_at) || 0 }, isExempt);
+}
+
 const CHANNEL_KIND_RE = /"kind":\s*(20000|23333)\b/;
 
 export function frameBadgeRefused(env, engine, data, verify) {
@@ -1598,6 +1655,7 @@ export function _flushDeferred() {
 }
 
 export function _resetSpamState() {
+  badgedSenders.clear(); badBadges = { at: 0, n: 0 };
   state.settings = null; state.settingsAt = 0; state.settingsLoading = null; state.settingsLoadingAt = 0; state.settingsRetryAt = 0; state.settingsCheckAt = 0; state.settingsVersion = null;
   state.seen.clear(); state.unjudged.clear(); state.exact.clear(); state.muted.clear(); state.hidden.clear(); state.dropped.clear();
   state.restored.clear(); state.restoredValue = null; state.restoredSenders = null;

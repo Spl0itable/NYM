@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
+import '../../services/tor/tor_media.dart';
 import '../../core/theme/nym_colors.dart';
 import '../i18n/i18n.dart';
 import '../layout/chat_cover.dart';
@@ -196,7 +197,12 @@ class _RoundVideoNoteState extends ConsumerState<RoundVideoNote> {
       ], (url) async {
         final uri = Uri.tryParse(url);
         if (uri == null) return false;
-        final c = VideoPlayerController.networkUrl(uri);
+        final VideoPlayerController c;
+        try {
+          c = await openNetworkVideo(uri);
+        } catch (_) {
+          return false;
+        }
         try {
           await c.initialize();
         } catch (_) {

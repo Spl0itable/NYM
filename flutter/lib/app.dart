@@ -41,6 +41,7 @@ import 'services/platform/background_refresh.dart';
 import 'services/platform/deep_link_target.dart';
 import 'services/platform/heartbeat.dart';
 import 'services/platform/deep_links.dart';
+import 'services/tor/tor_service.dart';
 import 'state/app_state.dart';
 import 'state/network_down.dart';
 import 'state/nostr_controller.dart';
@@ -320,6 +321,7 @@ class _NymchatAppState extends ConsumerState<NymchatApp>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _leftForeground = true;
+      TorService.instance.onBackground();
       try {
         ref.read(nostrControllerProvider).onAppLeftForeground();
       } catch (_) {}
@@ -327,6 +329,7 @@ class _NymchatAppState extends ConsumerState<NymchatApp>
     if (state == AppLifecycleState.resumed) {
       final fromBackground = _leftForeground;
       _leftForeground = false;
+      unawaited(TorService.instance.onForeground());
       // Release the keep-alive so the Android notification isn't up while in the foreground.
       unawaited(_backgroundConnectivity.stop());
       try {

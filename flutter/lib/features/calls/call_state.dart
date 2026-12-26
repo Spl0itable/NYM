@@ -10,6 +10,11 @@ class CallParticipant {
     this.connected = false,
     this.hasVideo = false,
     this.sharing = false,
+    this.speaking = false,
+    this.muted = false,
+    this.weak = false,
+    this.lost = false,
+    this.viaMesh = false,
   });
 
   final String pubkey;
@@ -23,11 +28,26 @@ class CallParticipant {
 
   final bool sharing;
 
+  final bool speaking;
+
+  final bool muted;
+
+  final bool weak;
+
+  final bool lost;
+
+  final bool viaMesh;
+
   CallParticipant copyWith({
     String? nym,
     bool? connected,
     bool? hasVideo,
     bool? sharing,
+    bool? speaking,
+    bool? muted,
+    bool? weak,
+    bool? lost,
+    bool? viaMesh,
   }) =>
       CallParticipant(
         pubkey: pubkey,
@@ -35,6 +55,11 @@ class CallParticipant {
         connected: connected ?? this.connected,
         hasVideo: hasVideo ?? this.hasVideo,
         sharing: sharing ?? this.sharing,
+        speaking: speaking ?? this.speaking,
+        muted: muted ?? this.muted,
+        weak: weak ?? this.weak,
+        lost: lost ?? this.lost,
+        viaMesh: viaMesh ?? this.viaMesh,
       );
 }
 

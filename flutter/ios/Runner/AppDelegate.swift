@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import BackgroundTasks
 import CallKit
 import Flutter
@@ -10,6 +11,9 @@ import Speech
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
+#if canImport(NymTor)
+import NymTor
+#endif
 #if canImport(WebRTC) && canImport(flutter_webrtc)
 import WebRTC
 import flutter_webrtc
@@ -160,7 +164,14 @@ import flutter_webrtc
       NearbyShare.register(with: messenger)
       NfcShare.register(with: messenger)
       DuoRegionProbe.register(with: messenger)
+      Self.registerTor(with: messenger)
     }
+  }
+
+  private static func registerTor(with messenger: FlutterBinaryMessenger) {
+    #if canImport(NymTor)
+    NymTor.register(with: messenger)
+    #endif
   }
 
   @objc private func duoRegionsMayHaveChanged() {
@@ -695,6 +706,7 @@ import flutter_webrtc
     let messenger = engine.binaryMessenger
     registerVaultKeyChannel(on: messenger)
     registerAttestChannel(on: messenger)
+    Self.registerTor(with: messenger)
     let channel = FlutterMethodChannel(
       name: "app.nymchat/background_refresh",
       binaryMessenger: messenger
@@ -1257,10 +1269,26 @@ extension AppDelegate: CXProviderDelegate, PKPushRegistryDelegate {
         endCall(uuid, reason: answered ? .answeredElsewhere : .unanswered)
       }
       result(nil)
+    case "setScreen":
+      CallScreen.shared.setScreen(
+        nearEar: args["nearEar"] as? Bool ?? false,
+        stayAwake: args["stayAwake"] as? Bool ?? false
+      )
+      result(nil)
+    case "playTone":
+      guard let wav = (args["wav"] as? FlutterStandardTypedData)?.data else {
+        result(false)
+        return
+      }
+      result(CallScreen.shared.playTone(wav, ringing: args["ringing"] as? Bool ?? false))
+    case "stopTone":
+      CallScreen.shared.stopTone()
+      result(nil)
     case "stopOngoing":
       for uuid in answeredCalls {
         endCall(uuid, reason: .remoteEnded)
       }
+      CallScreen.shared.callEnded()
       result(nil)
     case "startOngoing":
       result(nil)
@@ -1365,6 +1393,7 @@ extension AppDelegate: CXProviderDelegate, PKPushRegistryDelegate {
     let messenger = engine.binaryMessenger
     registerVaultKeyChannel(on: messenger)
     registerAttestChannel(on: messenger)
+    Self.registerTor(with: messenger)
     let channel = FlutterMethodChannel(name: "app.nymchat/call", binaryMessenger: messenger)
     ringChannel = channel
     channel.setMethodCallHandler { [weak self] call, result in
@@ -1555,4 +1584,74 @@ enum CallKitAudio {
       _ = adm.setEngineAvailability(RTCAudioEngineAvailability(isInputAvailable: flag, isOutputAvailable: flag))
     }
   #endif
+}
+
+final class CallScreen {
+  static let shared = CallScreen()
+
+  private var player: AVAudioPlayer?
+  private var heldSession = false
+
+  func setScreen(nearEar: Bool, stayAwake: Bool) {
+    UIDevice.current.isProximityMonitoringEnabled = nearEar
+    UIApplication.shared.isIdleTimerDisabled = stayAwake
+  }
+
+  func playTone(_ wav: Data, ringing: Bool) -> Bool {
+    stopTone()
+    if ringing {
+      guard UIApplication.shared.applicationState == .active else { return true }
+      AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+      let session = AVAudioSession.sharedInstance()
+      if session.category != .playAndRecord && session.category != .soloAmbient {
+        try? session.setCategory(.soloAmbient)
+      }
+    } else {
+      holdCallSession()
+    }
+    guard let next = try? AVAudioPlayer(data: wav) else { return false }
+    guard next.play() else { return false }
+    player = next
+    return true
+  }
+
+  func stopTone() {
+    player?.stop()
+    player = nil
+  }
+
+  func callEnded() {
+    stopTone()
+    setScreen(nearEar: false, stayAwake: false)
+    guard heldSession else { return }
+    heldSession = false
+    #if canImport(WebRTC) && canImport(flutter_webrtc)
+      let rtc = RTCAudioSession.sharedInstance()
+      rtc.lockForConfiguration()
+      try? rtc.setActive(false)
+      rtc.unlockForConfiguration()
+    #else
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    #endif
+  }
+
+  private func holdCallSession() {
+    guard !heldSession else { return }
+    let options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+    #if canImport(WebRTC) && canImport(flutter_webrtc)
+      let rtc = RTCAudioSession.sharedInstance()
+      rtc.lockForConfiguration()
+      if AVAudioSession.sharedInstance().category != .playAndRecord {
+        try? rtc.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+      }
+      heldSession = (try? rtc.setActive(true)) != nil
+      rtc.unlockForConfiguration()
+    #else
+      let session = AVAudioSession.sharedInstance()
+      if session.category != .playAndRecord {
+        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+      }
+      heldSession = (try? session.setActive(true)) != nil
+    #endif
+  }
 }

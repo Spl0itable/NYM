@@ -63,7 +63,10 @@ class RelayAdd {
         '{host} is a local network name. Only public relays can be added.',
     'ip':
         "Enter the relay's domain name, like relay.example.com. IP addresses can't be added.",
-    'onion': "Tor and I2P relays can't be added.",
+    'onion':
+        "That isn't a Tor relay address. Tor relay addresses have 56 characters before .onion, and I2P relays can't be added.",
+    'torOff':
+        'Tor relays need direct mode, with Tor turned on in the app or Nymchat opened in Tor Browser.',
     'excluded': "{relay} can't be added: Nymchat never connects to it.",
     'default': '{relay} is already one of the default relays.',
     'added': 'You already added {relay}.',
@@ -84,6 +87,16 @@ class RelayAdd {
     'restoredCap':
         '{relay} is unblocked and back with your added relays, but not in use yet.',
   };
+
+  static final RegExp _rxOnion =
+      RegExp(r'^(?:[a-z0-9-]+\.)*[a-z2-7]{56}\.onion$');
+  static final RegExp _rxOnionStart = RegExp(
+      r'^(?:[a-z0-9-]+\.)*[a-z2-7]{56}\.onion(?:[:/]|$)',
+      caseSensitive: false);
+  static final RegExp _rxOnionUrl =
+      RegExp(r'^wss?://(?:[a-z0-9-]+\.)*[a-z2-7]{56}\.onion(?:/|$)');
+
+  static bool isOnion(String url) => _rxOnionUrl.hasMatch(url);
 
   static final RegExp _rxScheme = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*):\/\/');
   static final RegExp _rxLabel = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
@@ -190,12 +203,17 @@ class RelayAdd {
     if (s.length > _maxUrl) return _refuse('format');
     if (!_rxPrintable.hasMatch(s)) return _refuse('format');
     var rest = s;
+    var plain = false;
     final m = _rxScheme.firstMatch(s);
     if (m != null) {
       final scheme = m.group(1)!.toLowerCase();
-      if (scheme == 'ws') return _refuse('insecure');
-      if (scheme != 'wss') return _refuse('scheme');
       rest = s.substring(m.group(0)!.length);
+      if (scheme == 'ws') {
+        if (!_rxOnionStart.hasMatch(rest)) return _refuse('insecure');
+        plain = true;
+      } else if (scheme != 'wss') {
+        return _refuse('scheme');
+      }
     } else if (s.contains('://')) {
       return _refuse('format');
     }
@@ -227,7 +245,7 @@ class RelayAdd {
     }
     if (port.isNotEmpty) {
       if (!_rxDigits.hasMatch(port)) return _refuse('format');
-      if (int.tryParse(port) != 443) return _refuse('port');
+      if (int.tryParse(port) != (plain ? 80 : 443)) return _refuse('port');
     }
     host = host.toLowerCase();
     if (v6) {
@@ -250,7 +268,8 @@ class RelayAdd {
     if (labels.length == 1 || _localSuffixes.any(host.endsWith)) {
       return _refuse('local', host);
     }
-    if (host.endsWith('.onion') || host.endsWith('.i2p')) {
+    if (host.endsWith('.i2p') ||
+        (host.endsWith('.onion') && !_rxOnion.hasMatch(host))) {
       return _refuse('onion');
     }
     if (!_rxPath.hasMatch(path)) return _refuse('format');
@@ -260,7 +279,8 @@ class RelayAdd {
     })) {
       return _refuse('format');
     }
-    final url = 'wss://$host${path.replaceAll(_rxTrailing, '')}';
+    final url =
+        '${plain ? 'ws' : 'wss'}://$host${path.replaceAll(_rxTrailing, '')}';
     if (url.length > _maxUrl) return _refuse('format');
     return RelayAddResult(url: url);
   }
@@ -280,6 +300,7 @@ class RelayAdd {
     required Iterable<String> defaults,
     Iterable<String> added = const [],
     Iterable<String> blocked = const [],
+    bool tor = false,
   }) {
     final n = normalize(input);
     if (!n.ok) return RelayAddCheck(n.reason!, host: n.host);
@@ -294,6 +315,7 @@ class RelayAdd {
     final shown =
         listed(added.toList(), defaults: defaults, blocked: blocked);
     if (shown.contains(url)) return RelayAddCheck('added', url: url);
+    if (!tor && isOnion(url)) return RelayAddCheck('torOff', url: url);
     if (shown.length >= cap(defaults)) return RelayAddCheck('cap', url: url);
     return RelayAddCheck('ok', url: url);
   }
@@ -346,7 +368,8 @@ class RelayAdd {
     Iterable<String> blocked = const [],
   }) {
     final current = norm(list, defaults: defaults);
-    final r = check(url, defaults: defaults, added: current, blocked: blocked);
+    final r = check(url,
+        defaults: defaults, added: current, blocked: blocked, tor: true);
     if (r.status != 'ok') return current;
     final blockedSet = _canonSet(blocked);
     final next = [...current];

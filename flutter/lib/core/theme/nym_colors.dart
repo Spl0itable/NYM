@@ -83,7 +83,16 @@ class NymColors extends ThemeExtension<NymColors> {
 
   Color get warningStrong => _warningStrong ?? warning;
 
-  NymColors get gate => copyWith(warning: warningStrong);
+  NymColors get gate => copyWith(
+        warning: warningStrong,
+        secondary: switch (secondary.toARGB32()) {
+          0xFF00FFFF when primary.toARGB32() == 0xFF00FF00 =>
+            const Color(0xFF00D4FF),
+          0xFF007A7A when primary.toARGB32() == 0xFF007A00 =>
+            const Color(0xFF0077A8),
+          _ => secondary,
+        },
+      );
 
   Color get messageText =>
       isLight ? const Color(0xFF4A4A4A) : const Color(0xFFCCCCCC);

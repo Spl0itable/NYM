@@ -55,4 +55,6 @@ abstract class MeshLinkTransport {
   Future<void> broadcastExcept(Uint8List frame, String exceptLinkId);
 
   Future<void> sendTo(String linkId, Uint8List frame);
+
+  Iterable<String> get linkIds;
 }

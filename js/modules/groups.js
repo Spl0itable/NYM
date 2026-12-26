@@ -5004,7 +5004,7 @@ Object.assign(NYM.prototype, {
             : `<img src="${this.escapeHtml(this.getAvatarUrl(pubkey))}" class="group-ctx-member-avatar" data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy">`;
         const youTag = isSelf ? '<span class="group-ctx-you">you</span>' : '';
         const invitedTag = !isSelf && typeof this._gnBadge === 'function' ? this._gnBadge(groupId, pubkey, mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey))) : '';
-        return `<div class="group-ctx-member" data-action="groupCtxMemberClick" data-pubkey="${safePk}" data-nym="${baseNym}">${avatar}<span class="group-ctx-member-name">${window.NymSuffix.sqHtml(mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey)), suffix)}${youTag}</span>${invitedTag}${roleBadge}</div>`;
+        return `<div class="group-ctx-member" data-action="groupCtxMemberClick" data-pubkey="${safePk}" data-nym="${baseNym}">${avatar}<span class="group-ctx-member-name ${typeof this._nickTint === 'function' ? this._nickTint(pubkey) : ''}">${window.NymSuffix.sqHtml(mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey)), suffix)}${youTag}</span>${invitedTag}${roleBadge}</div>`;
     },
 
     closeGroupContextMenu() {

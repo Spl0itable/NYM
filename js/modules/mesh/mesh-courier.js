@@ -233,6 +233,21 @@
                 .filter(([, v]) => v.envelope.copies > 1 && !v.handedTo.has(peerID));
         }
 
+        export() {
+            return [...this.carried].map(([key, v]) => ({ key, at: v.receivedAt, to: [...v.handedTo], bytes: encodeEnvelope(v.envelope) }))
+                .filter((r) => r.bytes);
+        }
+
+        restore(rows) {
+            const now = this.now();
+            for (const r of rows || []) {
+                const envelope = r && r.bytes ? decodeEnvelope(r.bytes) : null;
+                if (!envelope || now >= envelope.expiryMs || this.carried.has(r.key)) continue;
+                this.carried.set(r.key, { envelope, receivedAt: Number(r.at) || now, handedTo: new Set(r.to || []) });
+                while (this.carried.size > this.capacity) this.carried.delete(this.carried.keys().next().value);
+            }
+        }
+
         clear() { this.carried.clear(); }
     }
 

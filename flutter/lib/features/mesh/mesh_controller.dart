@@ -25,7 +25,14 @@ import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common/nym_avatar.dart' show proxiedAvatarUrl;
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
+import '../../core/constants/storage_keys.dart';
+import '../../services/mesh/offline/mesh_notice.dart';
+import '../../services/mesh/offline/mesh_topology.dart';
+import '../../services/mesh/transport/lan_links.dart';
+import '../../services/mesh/transport/multi_transport.dart';
+import '../../services/mesh/transport/rtc_links.dart';
 import 'mesh_bridge.dart';
+import 'mesh_carry.dart';
 import 'mesh_diagnostics.dart';
 import '../share/nearby/nearby_share_entry.dart';
 
@@ -67,6 +74,14 @@ class MeshUiState {
     this.meshPmPubkeys = const {},
     this.meshReach = const {},
     this.meshRecentChannels = const {},
+    this.notices = const [],
+    this.carried = 0,
+    this.helpers = 0,
+    this.gatewayOn = true,
+    this.coverOn = false,
+    this.boxOn = false,
+    this.wifiOn = true,
+    this.edges = const [],
     this.error,
   });
 
@@ -90,6 +105,15 @@ class MeshUiState {
 
   final Set<String> meshRecentChannels;
 
+  final List<MeshNotice> notices;
+  final int carried;
+  final int helpers;
+  final bool gatewayOn;
+  final bool coverOn;
+  final bool boxOn;
+  final bool wifiOn;
+  final List<MeshEdge> edges;
+
   final String? error;
 
   bool isMeshChannelKey(String key) =>
@@ -109,6 +133,14 @@ class MeshUiState {
     Set<String>? meshPmPubkeys,
     Map<String, MeshReach>? meshReach,
     Set<String>? meshRecentChannels,
+    List<MeshNotice>? notices,
+    int? carried,
+    int? helpers,
+    bool? gatewayOn,
+    bool? coverOn,
+    bool? boxOn,
+    bool? wifiOn,
+    List<MeshEdge>? edges,
     String? error,
     bool clearError = false,
   }) {
@@ -124,6 +156,14 @@ class MeshUiState {
       meshPmPubkeys: meshPmPubkeys ?? this.meshPmPubkeys,
       meshReach: meshReach ?? this.meshReach,
       meshRecentChannels: meshRecentChannels ?? this.meshRecentChannels,
+      notices: notices ?? this.notices,
+      carried: carried ?? this.carried,
+      helpers: helpers ?? this.helpers,
+      gatewayOn: gatewayOn ?? this.gatewayOn,
+      coverOn: coverOn ?? this.coverOn,
+      boxOn: boxOn ?? this.boxOn,
+      wifiOn: wifiOn ?? this.wifiOn,
+      edges: edges ?? this.edges,
       error: clearError ? null : (error ?? this.error),
     );
   }
@@ -178,6 +218,57 @@ class MeshController extends StateNotifier<MeshUiState> {
 
   void Function(MeshService? service)? onServiceChanged;
 
+  MeshCarry? _carry;
+  RtcLinks? _rtc;
+  MultiMeshTransport? _transport;
+  Timer? _offlineTimer;
+
+  MeshCarry? get carry => _carry;
+  RtcLinks? get rtc => _rtc;
+
+  bool get wifiOn =>
+      !_ref.read(keyValueStoreProvider).getBool(StorageKeys.meshWifiOff);
+
+  Future<void> setWifi(bool on) async {
+    await _ref
+        .read(keyValueStoreProvider)
+        .setBool(StorageKeys.meshWifiOff, !on);
+    state = state.copyWith(wifiOn: on);
+    await restart();
+  }
+
+  void _refreshOffline() {
+    _offlineTimer ??= Timer(const Duration(milliseconds: 250), () {
+      _offlineTimer = null;
+      final carry = _carry;
+      final service = _service;
+      if (!mounted || carry == null || service == null) return;
+      state = state.copyWith(
+        notices: carry.visibleNotices,
+        carried: carry.carried,
+        helpers: carry.helpers,
+        gatewayOn: carry.gatewayOn,
+        coverOn: carry.coverOn,
+        boxOn: carry.boxOn,
+        wifiOn: wifiOn,
+        edges: service.meshEdges,
+      );
+    });
+  }
+
+  Future<MeshNotice?> postNotice(String content,
+      {bool urgent = false, int? lifetimeMs}) async {
+    final n = await _service?.postNotice(content,
+        urgent: urgent, lifetimeMs: lifetimeMs);
+    _refreshOffline();
+    return n;
+  }
+
+  Future<void> withdrawNotice(MeshNotice notice) async {
+    await _service?.withdrawNotice(notice.idHex);
+    _refreshOffline();
+  }
+
   /// Mesh runs only where BLE central and peripheral are available.
   static bool get isSupportedPlatform =>
       !kIsWeb &&
@@ -228,7 +319,21 @@ class MeshController extends StateNotifier<MeshUiState> {
       _nostrLink = _computeNostrLink(identity);
       // Route radio lifecycle logs into the on-screen diagnostics panel.
       BleMeshTransport.debugLog = MeshDiagnostics.instance.log;
-      final transport = BleMeshTransport(identity.peerID);
+      final radio = BleMeshTransport(identity.peerID);
+      final wifi = !ghost.enabled && wifiOn;
+      final lan = wifi
+          ? LanLinks(identity.peerID, log: MeshDiagnostics.instance.log)
+          : null;
+      final rtc = ghost.enabled
+          ? null
+          : RtcLinks(log: MeshDiagnostics.instance.log);
+      final transport = MultiMeshTransport(
+        radio: radio,
+        parts: [?lan, ?rtc],
+        radioAvailability: radio.availabilityChanged,
+      );
+      _transport = transport;
+      _rtc = rtc;
       final service = MeshService(
         identity: identity,
         transport: transport,
@@ -236,6 +341,8 @@ class MeshController extends StateNotifier<MeshUiState> {
         nostrLinkProvider: () => _nostrLink,
         profileProvider: _buildMyProfile,
       );
+      service.lanAddress = lan == null ? null : () => lan.address;
+      service.onLanHint = lan?.offer;
       _service = service;
       onServiceChanged?.call(service);
 
@@ -262,6 +369,7 @@ class MeshController extends StateNotifier<MeshUiState> {
           meshChannelKeys: Set.of(bridge.meshChannelKeys),
           meshPmPubkeys: Set.of(bridge.meshPmPubkeys),
         );
+        _refreshOffline();
       }));
       _subs.add(service.onProfile.listen(_onProfile));
       _subs.add(service.onPingResult.listen(_onPingResult));
@@ -271,6 +379,10 @@ class MeshController extends StateNotifier<MeshUiState> {
       }));
 
       await bridge.start();
+      final carry =
+          MeshCarry(_ref, service, onChanged: _refreshOffline);
+      _carry = carry;
+      await carry.start();
 
       await service.start();
       state = state.copyWith(
@@ -513,6 +625,11 @@ class MeshController extends StateNotifier<MeshUiState> {
       t.cancel();
     }
     _pingTimeouts.clear();
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    await _carry?.dispose();
+    _carry = null;
+    _rtc = null;
     await _bridge?.dispose();
     _bridge = null;
     if (mounted) refreshReach();
@@ -524,6 +641,8 @@ class MeshController extends StateNotifier<MeshUiState> {
       await service.stop();
       service.dispose();
     }
+    await _transport?.close();
+    _transport = null;
   }
 
   /// Opens OS settings so the user can grant Bluetooth permission.

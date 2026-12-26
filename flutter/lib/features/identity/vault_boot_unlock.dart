@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
-import '../../core/theme/nym_theme.dart' show kMonoFont;
 import '../../services/storage/at_rest_wipe.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/common/app_dialog.dart';
@@ -16,22 +15,13 @@ import '../accounts/account_switcher.dart' show accountDisplayName;
 import '../i18n/i18n.dart';
 import 'biometric_secret_store.dart';
 import 'identity_vault.dart' show IdentityVault, SecureStoreLike;
+import 'gate_buttons.dart';
 import 'modal_chrome.dart';
+import 'nymchat_wordmark.dart';
 import 'panic_overlay.dart';
+import 'setup_backdrop.dart';
 import 'vault_settings_modal.dart' show identityVaultProvider;
 import '../../widgets/common/nym_label.dart' show isolateNymLabel;
-
-const String nymchatWordmark = r'''                                            ##\                  ##\
-                                            ## |                 ## |
-#######\  ##\   ##\ ######\####\   #######\ #######\   ######\ ######\
-##  __##\ ## |  ## |##  _##  _##\ ##  _____|##  __##\  \____##\\_##  _|
-## |  ## |## |  ## |## / ## / ## |## /      ## |  ## | ####### | ## |
-## |  ## |## |  ## |## | ## | ## |## |      ## |  ## |##  __## | ## |##\
-## |  ## |\####### |## | ## | ## |\#######\ ## |  ## |\####### | \####  |
-\__|  \__| \____## |\__| \__| \__| \_______|\__|  \__| \_______|  \____/
-          ##\   ## |
-          \######  |
-           \______/''';
 
 /// Blocks launch until the identity vault unlocks, so secrets are decrypted before identity restore reads them.
 class VaultBootUnlock extends ConsumerStatefulWidget {
@@ -88,6 +78,17 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _readKind();
+    _usePassedPin();
+  }
+
+  void _usePassedPin() {
+    if (_isBiometric) return;
+    final pin = ref.read(duressProvider)?.takeDuressPin();
+    if (pin == null) return;
+    _pw.text = pin;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _unlock();
+    });
   }
 
   @override
@@ -129,6 +130,11 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
       if (mounted) widget.onUnlocked(secrets);
     } catch (e) {
       if (!mounted) return;
+      if (!_isBiometric && _pw.text.isNotEmpty) {
+        final duress = ref.read(duressProvider);
+        if (duress != null && await duress.duressTry(_pw.text)) return;
+        if (!mounted) return;
+      }
       final invalidated = e is BiometricVaultException &&
           e.failure == BiometricVaultFailure.invalidated;
       _pw.clear();
@@ -193,7 +199,7 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     if (accounts == null) return null;
     final plan = AccountLogic.plan(accounts.changes.value, const LogoutOp());
     final next = plan.ok ? plan.index.activeAccount : null;
-    return next == null ? null : accountDisplayName(next);
+    return next == null || (next.isDecoy && next.isPlaceholder) ? null : accountDisplayName(next);
   }
 
   Future<bool> _confirmForget() {
@@ -228,31 +234,24 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final c = context.nym.gate;
-    final isBio = _isBiometric;
-    return Theme(
-      data: theme.copyWith(extensions: [
-        ...theme.extensions.values.where((e) => e is! NymColors),
-        c,
-      ]),
-      child: _gateBody(c, isBio),
-    );
+    return GateTheme(child: _gateBody(context.nym.gate, _isBiometric));
   }
 
   Widget _gateBody(NymColors c, bool isBio) {
     return Material(
       color: c.bg,
-      child: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: _promptChildren(c, isBio),
+      child: SetupBackdrop(
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 500),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _promptChildren(c, isBio),
+                ),
               ),
             ),
           ),
@@ -270,44 +269,13 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     startLockScreenPanic(context, ref, onComplete: widget.onForget);
   }
 
-  Widget _wordmark(NymColors c) {
+  Widget _wordmark() {
     return PanicHoldDetector(
       key: const Key('vaultWordmarkPanic'),
       onHold: _panic,
-      child: _wordmarkText(c),
-    );
-  }
-
-  Widget _wordmarkText(NymColors c) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Center(
-        child: Semantics(
-          label: 'Nymchat',
-          excludeSemantics: true,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              nymchatWordmark,
-              style: TextStyle(
-                fontFamily: kMonoFont,
-                fontFamilyFallback: const [
-                  'Menlo',
-                  'SF Mono',
-                  'Roboto Mono',
-                  'Droid Sans Mono',
-                  'DejaVu Sans Mono',
-                  'Liberation Mono',
-                  'Courier New',
-                ],
-                fontSize: 10,
-                height: 1.08,
-                letterSpacing: 0,
-                color: c.primary,
-              ),
-            ),
-          ),
-        ),
+      child: const Padding(
+        padding: EdgeInsets.only(bottom: NymSpace.s6),
+        child: NymchatWordmark(),
       ),
     );
   }
@@ -317,6 +285,7 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
       padding: const EdgeInsets.only(bottom: 8),
       child: Text(
         text,
+        textAlign: TextAlign.center,
         style: TextStyle(
           color: c.textDim,
           fontSize: NymType.xl,
@@ -330,70 +299,11 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
   Widget _lede(NymColors c, String text, {bool error = false}) {
     return Text(
       text,
+      textAlign: TextAlign.center,
       style: TextStyle(
         color: error ? c.danger : c.textDim,
         fontSize: 14,
         height: 1.5,
-      ),
-    );
-  }
-
-  Widget _primary(NymColors c, String label, VoidCallback? onTap,
-      {Widget? child}) {
-    final enabled = onTap != null;
-    return Opacity(
-      opacity: enabled ? 1 : 0.6,
-      child: Material(
-        color: c.primaryA(0.1),
-        shape: RoundedRectangleBorder(
-          borderRadius: NymRadius.rxs,
-          side: BorderSide(color: c.primary),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: SizedBox(
-            height: 44,
-            child: Center(
-              child: child ??
-                  Text(
-                    label,
-                    style: TextStyle(
-                      color: c.primary,
-                      fontSize: NymType.lg,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _ghost(NymColors c, String label, VoidCallback? onTap) {
-    return Material(
-      color: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: NymRadius.rxs,
-        side: BorderSide(color: c.glassBorder),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(
-          height: 44,
-          child: Center(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: c.textDim,
-                fontSize: NymType.lg,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -431,31 +341,29 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
         _ => Icons.fingerprint,
       };
 
-  Widget _primaryLabel(NymColors c, bool isBio) {
-    final style = TextStyle(
-      color: c.primary,
-      fontSize: NymType.lg,
-      fontWeight: FontWeight.w500,
-    );
-    if (_invalidated) return Text(tr("Can't unlock?"), style: style);
-    if (!isBio) return Text(tr('Unlock'), style: style);
+  Widget _primary(bool isBio) {
     final kind = _kind ?? BiometricKind.generic;
-    return Opacity(
-      opacity: _kind == null ? 0 : 1,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(_bioIcon(kind), size: 18, color: c.primary),
-          const SizedBox(width: 8),
-          Flexible(child: Text(_bioButton(kind), style: style)),
-        ],
-      ),
+    final bio = isBio && !_invalidated;
+    return GateButton.primary(
+      label: _invalidated
+          ? tr("Can't unlock?")
+          : isBio
+              ? _bioButton(kind)
+              : tr('Unlock'),
+      icon: bio ? _bioIcon(kind) : null,
+      labelOpacity: bio && _kind == null ? 0 : 1,
+      busy: _busy,
+      onTap: _busy
+          ? null
+          : _invalidated
+              ? _forget
+              : _unlock,
     );
   }
 
   List<Widget> _promptChildren(NymColors c, bool isBio) {
     return [
-      _wordmark(c),
+      _wordmark(),
       _title(c, tr('Unlock your identity')),
       if (isBio)
         Opacity(
@@ -487,33 +395,19 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
           padding: const EdgeInsets.only(top: 10),
           child: Text(
             _error!,
+            textAlign: TextAlign.center,
             style: TextStyle(color: c.danger, fontSize: NymType.md, height: 1.4),
           ),
         ),
       const SizedBox(height: 16),
-      _primary(
-        c,
-        tr('Unlock'),
-        _busy
-            ? null
-            : _invalidated
-                ? _forget
-                : _unlock,
-        child: _busy
-            ? SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2, color: c.primary),
-              )
-            : _primaryLabel(c, isBio),
-      ),
+      _primary(isBio),
       if (!_invalidated) ...[
         const SizedBox(height: 8),
-        _ghost(
-            c,
-            isBio ? tr("Can't unlock?") : tr('Forgot your password or PIN?'),
-            _busy ? null : _forget),
+        GateButton(
+          label:
+              isBio ? tr("Can't unlock?") : tr('Forgot your password or PIN?'),
+          onTap: _busy ? null : _forget,
+        ),
       ],
       if (_busy)
         Padding(

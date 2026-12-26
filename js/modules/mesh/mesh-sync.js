@@ -10,6 +10,7 @@
     // 24h, matching bitchat: bundles must be available while the owner is away.
     const PREKEY_BUNDLE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
     const CAPACITY = 1000;
+    const GROUP_CAPACITY = 200;
     const GCS_MAX_BYTES = 400;
     const GCS_TARGET_FPR = 0.01;
     const SYNC_INTERVAL_MS = 15 * 1000;
@@ -206,10 +207,10 @@
     }
 
     // Matches bitchat exactly; directed types, REQUEST_SYNC and our 0x5x extensions are deliberately absent.
-    const SYNC_BIT_TO_TYPE = { 0: 0x01, 1: 0x02, 2: 0x03, 3: 0x10, 4: 0x11, 5: 0x20, 6: 0x21, 7: 0x22, 9: 0x24 };
+    const SYNC_BIT_TO_TYPE = { 0: 0x01, 1: 0x02, 2: 0x03, 3: 0x10, 4: 0x11, 5: 0x20, 6: 0x21, 7: 0x22, 8: 0x23, 9: 0x24, 10: 0x25 };
     const SYNC_KNOWN_MASK = Object.keys(SYNC_BIT_TO_TYPE).reduce((m, b) => m | (1 << Number(b)), 0);
     // Announces (the signing keys), public messages, and prekey bundles (needed while their owner is away).
-    const SYNC_PUBLIC = (1 << 0) | (1 << 1) | (1 << 9);
+    const SYNC_PUBLIC = (1 << 0) | (1 << 1) | (1 << 8) | (1 << 9) | (1 << 10);
 
     function syncFlagsContains(raw, meshType) {
         for (const [bit, type] of Object.entries(SYNC_BIT_TO_TYPE)) {
@@ -278,6 +279,7 @@
         return type === 0x01 /* announce */
             || type === 0x02 /* public message */
             || type === 0x54 /* nymChannelMessage */
+            || type === 0x25 /* groupMessage */
             // Bundles must reach senders while the owner is away; they're signed, so gossip can't forge one.
             || type === 0x24 /* prekeyBundle */;
     }
@@ -303,6 +305,8 @@
             this.announces = new Map();
             // senderHex -> { packet, hash }; one bundle per device, newest only.
             this.prekeyBundles = new Map();
+            this.groups = new Map();
+            this.notices = new Map();
             this.refused = new Map();
             this.lastAsked = new Map();
             this.lastAnswered = new Map();
@@ -342,12 +346,21 @@
                 return true;
             }
             const key = hexOf(id);
-            if (this.messages.has(key)) return false;
-            this.messages.set(key, { packet, hash });
-            while (this.messages.size > this.capacity) {
-                this.messages.delete(this.messages.keys().next().value);
-            }
+            const into = packet.type === 0x25 ? this.groups : this.messages;
+            const cap = packet.type === 0x25 ? GROUP_CAPACITY : this.capacity;
+            if (into.has(key)) return false;
+            into.set(key, { packet, hash });
+            while (into.size > cap) into.delete(into.keys().next().value);
             return true;
+        }
+
+        async setNotices(packets) {
+            const next = new Map();
+            for (const packet of packets) {
+                const id = await packetId(packet);
+                next.set(hexOf(id), { packet, hash: await h64(id) });
+            }
+            this.notices = next;
         }
 
         async noteRefused(packet) {
@@ -363,9 +376,10 @@
 
         /// Drops what has aged out. Returns whether anything went.
         prune() {
-            const size = () => this.messages.size + this.announces.size + this.prekeyBundles.size;
+            const size = () => this.messages.size + this.groups.size + this.announces.size + this.prekeyBundles.size;
             const before = size();
             for (const [k, v] of [...this.messages]) if (!this._fresh(v.packet)) this.messages.delete(k);
+            for (const [k, v] of [...this.groups]) if (!this._fresh(v.packet)) this.groups.delete(k);
             for (const [k, v] of [...this.announces]) if (!this._fresh(v.packet)) this.announces.delete(k);
             for (const [k, v] of [...this.prekeyBundles]) if (!this._fresh(v.packet)) this.prekeyBundles.delete(k);
             for (const [k, v] of [...this.refused]) if (!this._fresh(v.packet)) this.refused.delete(k);
@@ -399,6 +413,10 @@
             }
             if (syncFlagsContains(want, 0x24)) {
                 for (const v of this.prekeyBundles.values()) if (this._fresh(v.packet)) candidates.push(v);
+            }
+            if (syncFlagsContains(want, 0x23)) candidates.push(...this.notices.values());
+            if (syncFlagsContains(want, 0x25)) {
+                for (const v of this.groups.values()) if (this._fresh(v.packet)) candidates.push(v);
             }
             for (const v of this.refused.values()) {
                 const t = v.packet.type;
@@ -450,6 +468,16 @@
                 for (const v of this.prekeyBundles.values()) {
                     if (!this._fresh(v.packet)) continue;
                     if (mightContain(v.hash)) continue;
+                    out.push({ ...v.packet, ttl: 0 });
+                }
+            }
+            if (syncFlagsContains(want, 0x23)) {
+                for (const v of this.notices.values()) if (!mightContain(v.hash)) out.push({ ...v.packet, ttl: 0 });
+            }
+            if (syncFlagsContains(want, 0x25)) {
+                const since = request.sinceTimestamp;
+                for (const v of this.groups.values()) {
+                    if (!this._fresh(v.packet) || (since && v.packet.timestamp < since) || mightContain(v.hash)) continue;
                     out.push({ ...v.packet, ttl: 0 });
                 }
             }

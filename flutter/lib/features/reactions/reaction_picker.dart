@@ -11,13 +11,13 @@ import '../../state/nostr_controller.dart';
 import '../../widgets/chat/list_anchor.dart';
 import '../../widgets/context_menu/interaction_hooks.dart';
 import '../emoji/emoji_block.dart';
+import '../emoji/emoji_picker.dart';
+import '../emoji/picker_sheet.dart';
+import '../../widgets/common/nym_sheet.dart';
 import 'enhanced_emoji_modal.dart';
 import 'reaction_burst.dart';
 
-/// Breakpoint at or below which the picker centers.
-const double _kReactionPickerMobileMax = 768;
-
-/// Opens the emoji picker as a reaction picker, anchored to [anchorRect] on wide windows and centered otherwise.
+/// Opens the emoji picker as a reaction picker, anchored to [anchorRect] on wide windows and in a bottom sheet otherwise.
 void showReactionPicker(
   BuildContext context,
   WidgetRef ref,
@@ -26,47 +26,63 @@ void showReactionPicker(
 }) {
   final recents = ref.read(visibleRecentEmojisProvider);
   final screen = MediaQuery.of(context).size;
-  final anchored =
-      anchorRect != null && screen.width > _kReactionPickerMobileMax;
+
+  Future<void> react(String emoji) async {
+    final controller = ref.read(nostrControllerProvider);
+    if (!controller.anonLaneRecentsQuiet(messageId: message.id)) {
+      ref.read(recentEmojisProvider.notifier).record(emoji);
+    }
+    final view = ref.read(currentViewProvider);
+    final already = (ref.read(reactionsProvider)[message.id] ??
+            const <MessageReaction>[])
+        .any((r) => r.emoji == emoji && r.userReacted);
+    final ok = await controller.toggleReaction(
+      message.id,
+      emoji,
+      target: reactionTargetFor(message),
+      kind: inferOriginalKind(message, view: view),
+    );
+    if (ok && !already) {
+      Haptics.light();
+      if (context.mounted) {
+        // Anchor at the message's reaction badge, which mounts this frame from the optimistic add.
+        ReactionBurst.playAtBadge(context, message.id, emoji);
+      }
+    }
+  }
+
+  if (useNymSheet(context)) {
+    unawaited(ListHold.instance.during(showPickerSheet(
+      context,
+      (sheetCtx) => EmojiPicker(
+        recents: recents,
+        onClose: () => Navigator.of(sheetCtx).maybePop(),
+        onSelect: (emoji) {
+          Navigator.of(sheetCtx).maybePop();
+          unawaited(react(emoji));
+        },
+      ),
+    )));
+    return;
+  }
 
   unawaited(ListHold.instance.during(showDialog<void>(
     context: context,
     // No backdrop; an outside tap closes it.
     barrierColor: Colors.transparent,
     builder: (dialogCtx) {
-      // Mobile caps it at 90% width and 80% height.
       final card = EnhancedEmojiModal(
-        width: anchored ? 350 : math.min(350, screen.width * 0.9),
-        height: anchored ? 400 : screen.height * 0.8,
+        width: 350,
+        height: anchorRect != null ? 400 : math.min(560, screen.height * 0.8),
         recents: recents,
         onClose: () => Navigator.of(dialogCtx).maybePop(),
-        onSelect: (emoji) async {
+        onSelect: (emoji) {
           Navigator.of(dialogCtx).maybePop();
-          final controller = ref.read(nostrControllerProvider);
-          if (!controller.anonLaneRecentsQuiet(messageId: message.id)) {
-            ref.read(recentEmojisProvider.notifier).record(emoji);
-          }
-          final view = ref.read(currentViewProvider);
-          final already = (ref.read(reactionsProvider)[message.id] ??
-                  const <MessageReaction>[])
-              .any((r) => r.emoji == emoji && r.userReacted);
-          final ok = await controller.toggleReaction(
-            message.id,
-            emoji,
-            target: reactionTargetFor(message),
-            kind: inferOriginalKind(message, view: view),
-          );
-          if (ok && !already) {
-            Haptics.light();
-            if (context.mounted) {
-              // Anchor at the message's reaction badge, which mounts this frame from the optimistic add.
-              ReactionBurst.playAtBadge(context, message.id, emoji);
-            }
-          }
+          unawaited(react(emoji));
         },
       );
 
-      if (!anchored) {
+      if (anchorRect == null) {
         return Center(child: card);
       }
       return _AnchoredPicker(

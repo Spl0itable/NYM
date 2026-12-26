@@ -163,7 +163,9 @@
             const S = A();
             if (!S || typeof S.read !== 'function') return [];
             const cache = this._sendAsCache;
-            return S.read().accounts.map((a) => {
+            const idx = S.read();
+            const cover = typeof S.inDecoy === 'function' && S.inDecoy(idx);
+            return idx.accounts.filter((a) => !!a.decoy === cover).map((a) => {
                 const p = cache ? cache.rows.get(a.id) : null;
                 return {
                     id: a.id, pubkey: a.pubkey, method: a.method, avatar: a.avatar,

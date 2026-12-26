@@ -7,7 +7,7 @@ import { isBridgeBlockedEvent, isBridgeBlockedFrame } from './_bridge-block.js';
 import { isNymchatClient, clientOriginAllowed } from './_client.js';
 import { closestRelayUrls, loadGeoDirectory } from './_georelays.js';
 import { filterSet, frameHit, eventHit, noteReport, packHit, reportEventIds, reportIdsCheckable, reportTargetsArchived } from './_filters.js';
-import { spamEngine, ioReserve, reviewSpamReport, hiddenEventIds, badgeGateRefuses, badgeTierFor, nymbotPubkeys, nymbotWhoHereReply } from './_spam.js';
+import { spamEngine, ioReserve, reviewSpamReport, hiddenEventIds, badgeGateRefuses, badgeTierFor, noteBadgedSender, nymOnlyKind, nymOnlyRefused, nymbotPubkeys, nymbotWhoHereReply } from './_spam.js';
 import { outboundGate } from './_outbound.js';
 import { parse as parseBitchatReaction } from './_bitchat-react.js';
 
@@ -78,6 +78,15 @@ class TokenBucket {
     this.tokens -= units;
     return true;
   }
+}
+
+const COVER_WAITING_MAX = 40;
+
+function coverFrame(length) {
+  const bytes = crypto.getRandomValues(new Uint8Array(Math.max(1, Math.ceil((length - 12) / 2))));
+  let pad = '';
+  for (const b of bytes) pad += (b < 16 ? '0' : '') + b.toString(16);
+  return '["COVER","' + pad + '"]';
 }
 
 const EVENT_FRAME_KEYS = ['id', 'pubkey', 'created_at', 'kind', 'tags', 'content', 'sig'];
@@ -446,6 +455,8 @@ export async function onRequest(context) {
   const FORGED_FRAME_LIMIT = 10;
   const eventBucket = eventBudget();
   const reqBucket = new TokenBucket(200, 120);
+  const coverBucket = new TokenBucket(48, 24);
+  let coverWaiting = 0;
   const relaysBucket = new TokenBucket(10, 10);
   const connectBucket = new TokenBucket(128, 64);
   const subActivity = new Map();
@@ -577,6 +588,19 @@ export async function onRequest(context) {
     } catch {
       return false;
     }
+  }
+
+  function answerCover(size) {
+    const reply = (ms, length) => {
+      if (coverWaiting >= COVER_WAITING_MAX) return;
+      coverWaiting++;
+      setTimeout(() => {
+        coverWaiting--;
+        sendToClient(coverFrame(length));
+      }, ms);
+    };
+    reply(60 + Math.random() * 300, 96 + Math.floor(Math.random() * 24));
+    if (Math.random() < 0.5) reply(1500 + Math.random() * 20000, size);
   }
 
   function sendPoolStatus() {
@@ -1748,6 +1772,23 @@ export async function onRequest(context) {
     return true;
   }
 
+  function nymOnlyFrameRefused(raw, kind) {
+    if (kind === 20000 || kind === 23333) {
+      noteBadgedSender(env, extractEventStringField(raw, 'pubkey'), extractTagValue(raw, 'nymattest') || '');
+      return false;
+    }
+    if (!nymOnlyKind(kind)) return false;
+    const refused = nymOnlyRefused(env, {
+      kind,
+      pubkey: extractEventStringField(raw, 'pubkey'),
+      topic: extractTagValue(raw, 't') || '',
+      badge: extractTagValue(raw, 'nymattest') || '',
+      createdAt: extractEventCreatedAt(raw) || 0
+    }, (pk) => nymbotPubkeys(env).has(pk) || spam.isExempt(pk));
+    if (refused) droppedUnbadgedCount++;
+    return refused;
+  }
+
   function lacksChannel(raw, kind) {
     if (kind !== 20000 && kind !== 23333) return false;
     return !channelKeyFor(kind, (n) => extractTagValue(raw, n));
@@ -2123,6 +2164,7 @@ export async function onRequest(context) {
             return;
           }
           if (badgeGateRefused(raw, evKind)) return;
+          if (nymOnlyFrameRefused(raw, evKind)) return;
           const relayTail = ',' + JSON.stringify(relayUrl) + ']';
           const spamVerdict = spamEngineVerdict(raw, eventId, evKind, relayTail, verified);
           if (spamVerdict === 'drop') {
@@ -2728,6 +2770,8 @@ export async function onRequest(context) {
               });
             };
             if (!reportWaits(dmEvt, sendDm)) sendDm();
+          } else if (msgType === 'COVER') {
+            if (coverBucket.take()) answerCover(event.data.length);
           } else if (msgType === 'REQ') {
             const subId = msg[1];
             if (typeof subId !== 'string' || !subId || subId.length > MAX_SUB_ID) return;

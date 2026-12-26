@@ -68,6 +68,14 @@ class MeshPeer {
   Uint8List? authSigningPublicKey;
   List<Uint8List>? directNeighbors;
   String? bridgeGeohash;
+  int nymCaps = 0;
+  int hops = 0;
+
+  bool get carriesEvents => (nymCaps & 0x01) != 0;
+  bool get hasInternet => (nymCaps & 0x02) != 0;
+  bool get isBox => (nymCaps & 0x08) != 0;
+  bool get takesCalls => (nymCaps & 0x10) != 0;
+  bool get takesVoice => (nymCaps & 0x20) != 0;
 
   DateTime lastSeen;
 

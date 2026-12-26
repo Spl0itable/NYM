@@ -5,14 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart' show AppleLogoPainter;
 
 import '../../core/theme/nym_colors.dart';
+import '../../core/theme/nym_metrics.dart';
 import '../../features/i18n/i18n.dart';
 
 const double brandGroupGap = 28;
 
-const double brandPasskeyGap = 16;
+const double brandButtonGap = 16;
 
-double get brandButtonHeight =>
-    defaultTargetPlatform == TargetPlatform.android ? 48 : 44;
+const double brandButtonHeight = 48;
 
 class BrandButton extends StatelessWidget {
   const BrandButton({
@@ -39,7 +39,8 @@ class BrandButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    final shape = StadiumBorder(
+    final shape = RoundedRectangleBorder(
+      borderRadius: NymRadius.rsm,
       side: border == null ? BorderSide.none : BorderSide(color: border!),
     );
     return Semantics(

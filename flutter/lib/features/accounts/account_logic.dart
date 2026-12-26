@@ -15,6 +15,7 @@ class AccountEntry {
     this.notifyInactive = false,
     this.unread = 0,
     this.returnTo,
+    this.decoy = 0,
   });
 
   final String id;
@@ -27,8 +28,11 @@ class AccountEntry {
   final bool notifyInactive;
   final int unread;
   final String? returnTo;
+  final int decoy;
 
   bool get isPlaceholder => pubkey.isEmpty;
+
+  bool get isDecoy => decoy != 0;
 
   AccountEntry copyWith({
     String? pubkey,
@@ -39,6 +43,7 @@ class AccountEntry {
     int? unread,
     String? returnTo,
     bool clearReturnTo = false,
+    int? decoy,
   }) =>
       AccountEntry(
         id: id,
@@ -51,6 +56,7 @@ class AccountEntry {
         notifyInactive: notifyInactive ?? this.notifyInactive,
         unread: unread ?? this.unread,
         returnTo: clearReturnTo ? null : (returnTo ?? this.returnTo),
+        decoy: decoy ?? this.decoy,
       );
 
   Map<String, Object?> toJson() => {
@@ -64,6 +70,7 @@ class AccountEntry {
         'notifyInactive': notifyInactive,
         'unread': unread,
         'returnTo': returnTo,
+        if (decoy != 0) 'decoy': decoy,
       };
 }
 
@@ -96,6 +103,21 @@ class AccountIndex {
     }
     return null;
   }
+
+  bool get inDecoy => activeAccount?.isDecoy ?? false;
+
+  List<AccountEntry> get visible =>
+      inDecoy ? decoys : accounts;
+
+  List<AccountEntry> get decoys => [
+        for (final a in accounts)
+          if (a.isDecoy) a,
+      ];
+
+  List<AccountEntry> get reals => [
+        for (final a in accounts)
+          if (!a.isDecoy && a.pubkey.isNotEmpty) a,
+      ];
 
   AccountIndex withJournal(AccountJournal? journal) =>
       AccountIndex(active: active, accounts: accounts, journal: journal);
@@ -193,6 +215,37 @@ class NotifyOp extends AccountOp {
   final bool on;
 }
 
+class DecoyOp extends AccountOp {
+  const DecoyOp({
+    required this.id,
+    required this.pubkey,
+    required this.method,
+    required this.nym,
+    this.now = 0,
+    this.mode = AccountLogic.decoyHide,
+  });
+  final String id;
+  final String pubkey;
+  final String method;
+  final String nym;
+  final int now;
+  final int mode;
+}
+
+class DecoyModeOp extends AccountOp {
+  const DecoyModeOp(this.mode);
+  final int mode;
+}
+
+class DecoyOffOp extends AccountOp {
+  const DecoyOffOp();
+}
+
+class DecoyEraseOp extends AccountOp {
+  const DecoyEraseOp(this.id);
+  final String id;
+}
+
 class UnknownOp extends AccountOp {
   const UnknownOp();
 }
@@ -208,6 +261,29 @@ class AccountLogic {
   AccountLogic._();
 
   static const int maxAccounts = 10;
+  static const int decoyHide = 1;
+  static const int decoyErase = 2;
+
+  static int decoyMode(Object? v) => v == decoyErase
+      ? decoyErase
+      : v == decoyHide
+          ? decoyHide
+          : 0;
+
+  static String blankId(String id) =>
+      id.length < 32 ? '${id}x' : id.substring(0, 12);
+
+  static AccountEntry _blankDecoy(AccountEntry gone) {
+    final id = blankId(gone.id);
+    return AccountEntry(
+      id: id,
+      ns: id,
+      addedAt: gone.addedAt,
+      returnTo: gone.returnTo,
+      decoy: gone.decoy,
+    );
+  }
+
   static const String indexKey = 'nymacct:index';
   static const String nsPrefix = 'nymacct:';
   static const List<String> methods = [
@@ -252,6 +328,10 @@ class AccountLogic {
     'nym_installed',
     'nym_mesh_enabled',
     'nym_mesh_prefer',
+    'nym_mesh_cover',
+    'nym_mesh_box',
+    'nym_cover_traffic',
+    'nym_tor',
     'nym_ghost_mode',
     'nym_heartbeat_token',
     'nym_geo_relays',
@@ -364,7 +444,7 @@ class AccountLogic {
 
   static bool hasOtherIdentity(AccountIndex? index) =>
       index != null &&
-      index.accounts.any((a) => a.pubkey.isNotEmpty && a.id != index.active);
+      index.visible.any((a) => a.pubkey.isNotEmpty && a.id != index.active);
 
   static String classifyNative(String key) {
     if (nativeDeviceKeys.contains(key) ||
@@ -432,6 +512,7 @@ class AccountLogic {
         notifyInactive: a['notifyInactive'] == true,
         unread: unread < 0 ? 0 : unread,
         returnTo: a['returnTo'] is String ? a['returnTo'] as String : null,
+        decoy: decoyMode(a['decoy']),
       ));
     }
     final rawActive = j['active'];
@@ -491,15 +572,44 @@ class AccountLogic {
         index: AccountIndex(active: index.active, accounts: rest),
       );
     }
+    final side = [
+      for (final a in index.accounts)
+        if (a.isDecoy == gone.isDecoy) a,
+    ];
+    final at = side.indexOf(gone);
+    final left = [
+      for (final a in side)
+        if (a.id != id) a,
+    ];
+    if (left.isEmpty && side.length < index.accounts.length) {
+      if (gone.isDecoy) {
+        final blank = _blankDecoy(gone);
+        return AccountPlan(
+          ok: true,
+          effects: ['clear', 'wipe:$id', 'reload'],
+          index: AccountIndex(active: blank.id, accounts: [...rest, blank]),
+        );
+      }
+      return AccountPlan(
+        ok: true,
+        effects: [
+          'clear',
+          'wipe:$id',
+          for (final a in rest) 'wipe:${a.id}',
+          'reload',
+        ],
+        index: emptyIndex(),
+      );
+    }
     String? next;
     if (gone.isPlaceholder &&
         gone.returnTo != null &&
-        rest.any((a) => a.id == gone.returnTo)) {
+        left.any((a) => a.id == gone.returnTo)) {
       next = gone.returnTo;
-    } else if (pos < rest.length) {
-      next = rest[pos].id;
-    } else if (pos - 1 >= 0 && pos - 1 < rest.length) {
-      next = rest[pos - 1].id;
+    } else if (at < left.length) {
+      next = left[at].id;
+    } else if (at - 1 >= 0 && at - 1 < left.length) {
+      next = left[at - 1].id;
     }
     final effects = ['clear', 'wipe:$id', if (next != null) 'restore:$next', 'reload'];
     return AccountPlan(
@@ -516,13 +626,14 @@ class AccountLogic {
     final cur = index.activeAccount;
     switch (op) {
       case AddAccountOp(:final id, :final now):
-        if (index.accounts.length >= maxAccounts) return _refuse(index, 'cap');
+        if (index.visible.length >= maxAccounts) return _refuse(index, 'cap');
         if (cur != null && cur.isPlaceholder) return _refuse(index, 'pending');
         final acct = AccountEntry(
           id: id,
           ns: _freeNs(index, id),
           addedAt: now,
           returnTo: cur?.id,
+          decoy: cur?.decoy ?? 0,
         );
         return AccountPlan(
           ok: true,
@@ -601,7 +712,7 @@ class AccountLogic {
                       pubkey: pubkey,
                       method: method,
                       nym: nym,
-                      clearReturnTo: true)
+                      clearReturnTo: !a.isDecoy)
                   : a,
           ]),
         );
@@ -638,7 +749,11 @@ class AccountLogic {
               if (cur != null && a.id == cur.id)
                 a.copyWith(unread: kept)
               else if (a.id == target.id)
-                a.copyWith(unread: 0)
+                a.copyWith(
+                    unread: 0,
+                    returnTo: cur != null && a.isDecoy && !cur.isDecoy
+                        ? cur.id
+                        : null)
               else
                 a,
           ]),
@@ -651,7 +766,99 @@ class AccountLogic {
       case LogoutOp():
         if (cur == null) return _refuse(index, 'none');
         return _removePlan(index, cur.id);
+      case DecoyOp(
+          :final id,
+          :final pubkey,
+          :final method,
+          :final nym,
+          :final now,
+          :final mode
+        ):
+        if (index.accounts.length >= maxAccounts) return _refuse(index, 'cap');
+        if (cur == null || cur.isDecoy || cur.isPlaceholder) {
+          return _refuse(index, 'none');
+        }
+        if (index.decoys.isNotEmpty) return _refuse(index, 'exists');
+        return AccountPlan(
+          ok: true,
+          effects: const [],
+          index: AccountIndex(active: index.active, accounts: [
+            ...index.accounts,
+            AccountEntry(
+              id: id,
+              ns: id,
+              addedAt: now,
+              pubkey: pubkey,
+              method: method,
+              nym: nym,
+              decoy: mode == decoyErase ? decoyErase : decoyHide,
+            ),
+          ]),
+        );
+      case DecoyModeOp(:final mode):
+        if (index.decoys.isEmpty || (cur?.isDecoy ?? false)) {
+          return _refuse(index, 'none');
+        }
+        return AccountPlan(
+          ok: true,
+          effects: const [],
+          index: AccountIndex(active: index.active, accounts: [
+            for (final a in index.accounts)
+              a.isDecoy
+                  ? a.copyWith(
+                      decoy: mode == decoyErase ? decoyErase : decoyHide)
+                  : a,
+          ]),
+        );
+      case DecoyOffOp():
+        final gone = index.decoys;
+        if (gone.isEmpty || (cur?.isDecoy ?? false)) {
+          return _refuse(index, 'none');
+        }
+        return AccountPlan(
+          ok: true,
+          effects: [for (final a in gone) 'wipe:${a.id}'],
+          index: AccountIndex(active: index.active, accounts: [
+            for (final a in index.accounts)
+              if (!a.isDecoy) a,
+          ]),
+        );
+      case DecoyEraseOp(:final id):
+        final target = index.byId(id);
+        if (target == null || !target.isDecoy || (cur?.isDecoy ?? false)) {
+          return _refuse(index, 'none');
+        }
+        return AccountPlan(
+          ok: true,
+          effects: [
+            'clear',
+            for (final a in index.accounts)
+              if (!a.isDecoy) 'wipe:${a.id}',
+            'restore:${target.id}',
+            'reload',
+          ],
+          index: AccountIndex(active: target.id, accounts: [
+            for (final a in index.decoys)
+              a.copyWith(decoy: 0, unread: a.id == target.id ? 0 : null),
+          ]),
+        );
       case LogoutAllOp():
+        if (cur != null && cur.isDecoy) {
+          final blank = _blankDecoy(cur);
+          return AccountPlan(
+            ok: true,
+            effects: [
+              'clear',
+              for (final a in index.decoys) 'wipe:${a.id}',
+              'reload',
+            ],
+            index: AccountIndex(active: blank.id, accounts: [
+              for (final a in index.accounts)
+                if (!a.isDecoy) a,
+              blank,
+            ]),
+          );
+        }
         return AccountPlan(
           ok: true,
           effects: [

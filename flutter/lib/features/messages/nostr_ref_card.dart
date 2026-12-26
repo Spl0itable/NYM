@@ -386,6 +386,7 @@ class _NostrRefCardState extends ConsumerState<NostrRefCard> {
             seed: data.pubkey,
             size: 20,
             imageUrl: users[data.pubkey]?.profile?.picture,
+            ring: context.nym.avatarRing,
           ),
           const SizedBox(width: 6),
         ],

@@ -4152,11 +4152,12 @@ Object.assign(NYM.prototype, {
                 ? `<span class="verified-badge" data-tip="${this.verifiedBot.title}">✓</span>`
                 : '';
         const supporterMark = this._supporterMarkFor(pubkey);
-        const pmHeaderSig = `${safePk}|${baseNym}|${suffix}|${flairHtml}|${ringCls}|${verifiedBadge}|${supporterMark}|${friendBadge}`;
+        const tint = this._nickTint(pubkey);
+        const pmHeaderSig = `${tint}|${safePk}|${baseNym}|${suffix}|${flairHtml}|${ringCls}|${verifiedBadge}|${supporterMark}|${friendBadge}`;
         if (channelEl.dataset.pmHeaderSig === pmHeaderSig) return;
         const pmAvatarSrc = this.getAvatarUrl(pubkey);
         const lastSeenHtml = typeof this._pmLastSeenHtml === 'function' ? this._pmLastSeenHtml(pubkey) : '';
-        const displayNym = `<span class="pm-name-text">${this.escapeHtml(window.NymSuffix.shown(baseNym))}</span><span class="nym-suffix">#${suffix}</span>${flairHtml}${verifiedBadge}${supporterMark}${friendBadge}`;
+        const displayNym = `<span class="pm-name-text ${tint}">${this.escapeHtml(window.NymSuffix.shown(baseNym))}</span><span class="nym-suffix ${tint}">#${suffix}</span>${flairHtml}${verifiedBadge}${supporterMark}${friendBadge}`;
         channelEl.innerHTML = `<span class="pm-header-row">${this._pmHeaderAvatarHtml(pubkey, pmAvatarSrc, safePk, ringCls)}${displayNym}</span>${lastSeenHtml}`;
         channelEl.dataset.pmHeaderSig = pmHeaderSig;
         if (typeof this._meshRefreshHeaderGlyph === 'function') this._meshRefreshHeaderGlyph();
@@ -4459,6 +4460,31 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
         }
     },
 
+    _nickTint(pubkey) {
+        if (!pubkey || pubkey === this.pubkey) return '';
+        if (typeof this._personMask === 'function' && this._personMask(pubkey)) return '';
+        return this.getUserColorClass(pubkey) || '';
+    },
+
+    _tintNick(el, pubkey) {
+        if (!el) return;
+        const want = this._nickTint(pubkey);
+        const stale = [...el.classList].filter((cls) => cls.startsWith('bitchat-user-') && cls !== want);
+        if (stale.length) el.classList.remove(...stale);
+        if (want && !el.classList.contains(want)) el.classList.add(want);
+    },
+
+    refreshNickTints() {
+        if (this.inPMMode && this.currentPM) {
+            const convo = this.pmConversations && this.pmConversations.get(this.currentPM);
+            this._renderPMHeaderForPubkey(this.currentPM, convo && convo.nym);
+        }
+        if (typeof this._cvRefreshColumnTitles === 'function') this._cvRefreshColumnTitles();
+        document.querySelectorAll('.group-ctx-member[data-pubkey] .group-ctx-member-name').forEach((el) => this._tintNick(el, el.parentElement.dataset.pubkey));
+        document.querySelectorAll('.call-chat-from[data-pubkey]').forEach((el) => this._tintNick(el, el.dataset.pubkey));
+        if (typeof this._refreshCallTitle === 'function') this._refreshCallTitle({ noFetch: true });
+    },
+
     _paintPmNickColor(item) {
         const pk = item && item.dataset ? item.dataset.pubkey : '';
         const name = pk ? item.querySelector('.pm-name') : null;
@@ -4560,14 +4586,15 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
             : this.isVerifiedBot(pubkey)
                 ? `<span class="verified-badge" data-tip="${this.verifiedBot.title}">✓</span>`
                 : '';
+        const tint = this._nickTint(pubkey);
         const supporterMark = this._supporterMarkFor(pubkey);
-        const displayNym = `<span class="pm-name-text">${this.escapeHtml(window.NymSuffix.shown(baseNym))}</span><span class="nym-suffix">#${suffix}</span>${flairHtml}${verifiedBadge}${supporterMark}${friendBadge}`;
+        const displayNym = `<span class="pm-name-text ${tint}">${this.escapeHtml(window.NymSuffix.shown(baseNym))}</span><span class="nym-suffix ${tint}">#${suffix}</span>${flairHtml}${verifiedBadge}${supporterMark}${friendBadge}`;
         const lastSeenHtml = this._pmLastSeenHtml(pubkey);
         const pmHeaderHtml = `<span class="pm-header-row">${this._pmHeaderAvatarHtml(pubkey, pmAvatarSrc, safePk, ringCls)}${displayNym}</span>${lastSeenHtml}`;
 
         const _pmHeaderEl = document.getElementById('currentChannel');
         _pmHeaderEl.innerHTML = pmHeaderHtml;
-        _pmHeaderEl.dataset.pmHeaderSig = `${safePk}|${baseNym}|${suffix}|${flairHtml}|${ringCls}|${verifiedBadge}|${supporterMark}|${friendBadge}`;
+        _pmHeaderEl.dataset.pmHeaderSig = `${tint}|${safePk}|${baseNym}|${suffix}|${flairHtml}|${ringCls}|${verifiedBadge}|${supporterMark}|${friendBadge}`;
         delete _pmHeaderEl.dataset.groupHeaderSig;
 
         const _pmHeaderRow = _pmHeaderEl.querySelector('.pm-header-row');

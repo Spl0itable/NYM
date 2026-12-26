@@ -26,6 +26,8 @@ class SyncTypeFlags {
     7: MeshMessageType.fileTransfer,
     // Bit 9 is bitchat's prekey-bundle bit.
     9: MeshMessageType.prekeyBundle,
+    8: MeshMessageType.boardPost,
+    10: MeshMessageType.groupMessage,
   };
 
   static final int _knownMask = () {
@@ -45,7 +47,7 @@ class SyncTypeFlags {
 
   /// Announces, public messages and prekey bundles, which must travel while their owner is away.
   static SyncTypeFlags get publicMessages => SyncTypeFlags.masked(
-        (1 << 0) | (1 << 1) | (1 << 9),
+        (1 << 0) | (1 << 1) | (1 << 8) | (1 << 9) | (1 << 10),
       );
 
   bool contains(int meshType) {

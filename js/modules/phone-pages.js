@@ -535,7 +535,7 @@
         if (!A || typeof A.read !== 'function') return true;
         try {
             var idx = A.read();
-            return !(idx.accounts || []).some(function (a) { return a.pubkey && a.id !== A.pageId; });
+            return !(typeof A.visible === 'function' ? A.visible(idx) : idx.accounts || []).some(function (a) { return a.pubkey && a.id !== A.pageId; });
         } catch (_) {
             return true;
         }

@@ -38,3 +38,12 @@ final callStateProvider = StreamProvider<CallState>((ref) {
 final currentCallStateProvider = Provider<CallState>((ref) {
   return ref.watch(callStateProvider).valueOrNull ?? CallState.idle;
 });
+
+final minimizedCallProvider = StateProvider<String?>((ref) => null);
+
+final callMinimizedProvider = Provider<bool>((ref) {
+  final id = ref.watch(minimizedCallProvider);
+  return id != null &&
+      ref.watch(currentCallStateProvider
+          .select((s) => s.isActiveCall && s.callId == id));
+});

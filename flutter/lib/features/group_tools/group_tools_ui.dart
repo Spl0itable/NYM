@@ -1232,7 +1232,8 @@ class _JoinRequestsBody extends ConsumerWidget {
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Row(
               children: [
-                NymAvatar(seed: r.pubkey, size: 28),
+                NymAvatar(
+                    seed: r.pubkey, size: 28, ring: context.nym.avatarRing),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(

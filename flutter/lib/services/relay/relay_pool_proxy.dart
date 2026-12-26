@@ -16,7 +16,9 @@ import '../../models/nostr_event.dart';
 import '../../core/utils/revisioned_list.dart';
 import '../../core/utils/utf8_length.dart';
 import '../api/api_config.dart';
+import 'cover_traffic.dart';
 import 'held_publishes.dart';
+import 'publish_tap.dart';
 import 'live_sub_retry.dart';
 import 'relay_connection.dart'
     show WebSocketChannelFactory, defaultRelayChannelFactory, relayClock;
@@ -1076,7 +1078,7 @@ class _ShardSocket {
 }
 
 /// Relay-pool proxy transport: [RelayPool]'s surface over `wss://<host>/api/relay-pool`, one socket per shard.
-class RelayPoolProxy implements PoolTransport {
+class RelayPoolProxy implements PoolTransport, CoverSender {
   RelayPoolProxy({
     required List<String> relays,
     EventVerifier? verify,
@@ -1544,6 +1546,11 @@ class RelayPoolProxy implements PoolTransport {
     _reconcileShards();
   }
 
+  bool _isAnon(NostrEvent event) => RelayAdd.anonEvent(
+      event.toJson(),
+      anonKeys?.call() ?? const <String>{},
+      anonLane?.call() ?? const <String>{});
+
   String? _addedFrame(String frame) {
     if (frame.startsWith('["REQ"')) return _addedReq(frame);
     if (!frame.startsWith('["EVENT"') &&
@@ -1698,6 +1705,7 @@ class RelayPoolProxy implements PoolTransport {
   /// Broadcasts `["EVENT",e]` to every shard; returns sockets written, since OKs arrive async.
   @override
   Future<int> publish(NostrEvent event) async {
+    if (!PublishTap.take(event, anon: _isAnon(event))) return 0;
     if (_mustHold) return _held.hold((via) => via.publish(event), event: event);
     // Remember the kind so an attributed OK rejection can blacklist it.
     _trackSentEventKind(event);
@@ -1712,13 +1720,25 @@ class RelayPoolProxy implements PoolTransport {
       return _held.hold((via) => via.publishDm(event), event: event);
     }
     _trackSentEventKind(event);
-    return _broadcast(PoolFrame.dmEvent(event), eventId: event.id);
+    final frame = PoolFrame.dmEvent(event);
+    CoverTraffic.onSent?.call(frame.length);
+    return _broadcast(frame, eventId: event.id);
   }
+
+  @override
+  bool get coverViaProxy => true;
+
+  @override
+  bool get coverReady => !_disposed && _sockets.any((s) => s.isOpen);
+
+  @override
+  int sendCover(String frame) => _broadcast(frame);
 
   /// `["GEO_EVENT",e,[urls]]` prioritizing the closest geo relays; plain EVENT when none are known.
   @override
   Future<int> publishGeo(
       NostrEvent event, List<String> closestRelayUrls) async {
+    if (!PublishTap.take(event, anon: _isAnon(event))) return 0;
     if (_mustHold) {
       return _held.hold((via) => via.publishGeo(event, closestRelayUrls),
           event: event);

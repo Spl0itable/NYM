@@ -70,14 +70,45 @@ class IdentityVault {
   /// Vault enabled and its session key is in memory.
   bool get isUnlocked => _sessionKey != null;
 
-  Future<SecretKey> _deriveKey(String password, List<int> salt) {
+  static Future<bool> opens(String pin, String saltB64, String check) async {
+    try {
+      final key = await _derive(pin, base64.decode(saltB64));
+      return await _open(key, check) == _checkPlaintext;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<({String salt, String check, Map<String, String> blobs})> seal(
+      String pin, Map<String, String> secrets) async {
+    final rng = Random.secure();
+    final salt = [for (var i = 0; i < 16; i++) rng.nextInt(256)];
+    final key = await _derive(pin, salt);
+    return (
+      salt: base64.encode(salt),
+      check: await _seal(key, _checkPlaintext),
+      blobs: {
+        for (final e in secrets.entries) e.key: await _seal(key, e.value),
+      },
+    );
+  }
+
+  Future<SecretKey> _deriveKey(String password, List<int> salt) =>
+      _derive(password, salt);
+
+  Future<String> _encrypt(SecretKey key, String plaintext) =>
+      _seal(key, plaintext);
+
+  Future<String> _decrypt(SecretKey key, String blob) => _open(key, blob);
+
+  static Future<SecretKey> _derive(String password, List<int> salt) {
     return _pbkdf2.deriveKey(
       secretKey: SecretKey(utf8.encode(password)),
       nonce: salt,
     );
   }
 
-  Future<String> _encrypt(SecretKey key, String plaintext) async {
+  static Future<String> _seal(SecretKey key, String plaintext) async {
     final nonce = _aes.newNonce(); // 12-byte IV
     final box = await _aes.encrypt(
       utf8.encode(plaintext),
@@ -89,7 +120,7 @@ class IdentityVault {
     return 'enc:v1:${base64.encode(nonce)}:${base64.encode(ct)}';
   }
 
-  Future<String> _decrypt(SecretKey key, String blob) async {
+  static Future<String> _open(SecretKey key, String blob) async {
     final parts = blob.split(':');
     if (parts.length != 4 || parts[0] != 'enc' || parts[1] != 'v1') {
       throw const FormatException('bad blob');

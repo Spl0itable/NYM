@@ -184,6 +184,32 @@ class AccountRuntime {
     if (plan.needsBoot) activateScope(next.activeAccount?.ns ?? '');
   }
 
+  Future<void> addDecoy(
+    AccountPlan plan, {
+    required Map<String, Object> prefs,
+    required Map<String, String> secrets,
+  }) async {
+    if (!plan.ok) return;
+    final id = plan.index.accounts.last.id;
+    for (final e in prefs.entries) {
+      final key = AccountLogic.nsKey(id, e.key);
+      final v = e.value;
+      if (v is bool) {
+        await this.prefs.setBool(key, v);
+      } else if (v is int) {
+        await this.prefs.setInt(key, v);
+      } else if (v is double) {
+        await this.prefs.setDouble(key, v);
+      } else {
+        await this.prefs.setString(key, '$v');
+      }
+    }
+    for (final e in secrets.entries) {
+      await _secrets.write(AccountLogic.nsKey(id, e.key), e.value);
+    }
+    await commit(plan);
+  }
+
   Future<void> touchActive({String? avatar}) async {
     final a = active;
     if (a == null || avatar == null || avatar == a.avatar) return;

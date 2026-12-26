@@ -276,14 +276,14 @@ class _SupportLabel extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: c.primaryA(0.10),
-        border: Border.all(color: c.primaryA(0.25)),
+        color: const Color(0xFF0080FF).withValues(alpha: 0.1),
+        border: Border.all(color: const Color(0xFF0080FF).withValues(alpha: 0.25)),
         borderRadius: const BorderRadius.all(Radius.circular(20)),
       ),
       child: Text(
         tr('Nymbot support'),
         style: TextStyle(
-          color: c.primary,
+          color: c.blue,
           fontSize: 9,
           fontWeight: FontWeight.w500,
           height: 1.2,

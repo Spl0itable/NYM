@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../services/tor/tor_media.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../widgets/common/app_dialog.dart';
 import '../calls/call_providers.dart';
@@ -289,7 +290,8 @@ class _VoiceNotePlayerState extends ConsumerState<VoiceNotePlayer> {
     ];
     for (final u in urls) {
       try {
-        await p.setSource(UrlSource(proxiedMedia(u), mimeType: widget.note.mime));
+        await p.setSource(await openNetworkAudio(proxiedMedia(u),
+            mimeType: widget.note.mime));
         s.sourceSet = true;
         return true;
       } catch (_) {}

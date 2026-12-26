@@ -1,5 +1,6 @@
 // Full-screen active-call UI: title, video grid, chat, reactions, presenter menu and controls; nothing when idle.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../../widgets/chat/nick_tint.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/utils/haptics.dart';
 import '../../core/theme/nym_metrics.dart';
@@ -36,6 +38,7 @@ import 'call_service.dart';
 import 'call_signaling.dart';
 import 'call_state.dart';
 import '../chat_lock/chat_lock_providers.dart';
+import '../emoji/picker_sheet.dart';
 import '../../widgets/common/nym_field.dart';
 import '../../widgets/common/nym_tooltip.dart';
 import '../settings/settings_widgets.dart' show SettingsToggleRow;
@@ -46,30 +49,16 @@ void showCallEmojiPicker(
   required List<String> recents,
   required ValueChanged<String> onPick,
 }) {
-  final c = context.nym;
-  showModalBottomSheet<void>(
-    context: context,
-    backgroundColor: Colors.transparent,
-    isScrollControlled: true,
-    builder: (sheetCtx) => SafeArea(
-      child: Container(
-        height: MediaQuery.of(sheetCtx).size.height * 0.55,
-        decoration: BoxDecoration(
-          color: c.bgSecondary,
-          border: Border(top: BorderSide(color: c.glassBorder)),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: EmojiPicker(
-          recents: recents,
-          onSelect: (emoji) {
-            Navigator.of(sheetCtx).maybePop();
-            onPick(emoji);
-          },
-        ),
-      ),
+  unawaited(showPickerSheetOrCard(
+    context,
+    (sheetCtx) => EmojiPicker(
+      recents: recents,
+      onSelect: (emoji) {
+        Navigator.of(sheetCtx).maybePop();
+        onPick(emoji);
+      },
     ),
-  );
+  ));
 }
 
 /// Opens the profile-only user context menu for a nick tapped in the call UI; no-op for self or empty pubkey.
@@ -158,6 +147,23 @@ class _CallOverlayState extends ConsumerState<CallOverlay> {
     if (!call.isActiveCall) return const SizedBox.shrink();
 
     final service = ref.read(callServiceProvider);
+    if (ref.watch(callMinimizedProvider)) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 74, 12, 0),
+            child: _MiniBar(
+              call: call,
+              onOpen: () =>
+                  ref.read(minimizedCallProvider.notifier).state = null,
+              onMute: service.toggleMute,
+              onEnd: service.end,
+            ),
+          ),
+        ),
+      );
+    }
     final rail = DuoScope.railOf(context);
     final switchCam = call.kind == CallKind.video &&
         !call.sharing &&
@@ -198,7 +204,17 @@ class _CallOverlayState extends ConsumerState<CallOverlay> {
       child: SafeArea(
         child: Column(
           children: [
-            _Top(call: call),
+            _Top(
+              call: call,
+              onMinimize: () {
+                setState(() {
+                  _chatOpen = false;
+                  _reactionsOpen = false;
+                  _presenterOpen = false;
+                });
+                ref.read(minimizedCallProvider.notifier).state = call.callId;
+              },
+            ),
             Expanded(
               child: Stack(
                 children: [
@@ -294,8 +310,9 @@ class _CallOverlayState extends ConsumerState<CallOverlay> {
 }
 
 class _Top extends ConsumerWidget {
-  const _Top({required this.call});
+  const _Top({required this.call, required this.onMinimize});
   final CallState call;
+  final VoidCallback onMinimize;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -303,7 +320,62 @@ class _Top extends ConsumerWidget {
     final kindLabel =
         call.kind == CallKind.video ? tr('Video call') : tr('Audio call');
 
-    Widget id;
+    final id = _CallIdentity(call: call);
+
+    return Stack(
+      children: [
+        Padding(
+      padding: const EdgeInsets.fromLTRB(64, 18, 64, 6),
+      child: SizedBox(
+        width: double.infinity,
+        child: Column(
+        children: [
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('$kindLabel · ',
+                  style: TextStyle(
+                      color: c.textDim,
+                      fontSize: 16.8,
+                      fontWeight: FontWeight.w500)),
+              id,
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(call.statusText,
+              style: TextStyle(color: c.textDim, fontSize: 13.6)),
+        ],
+      ),
+      ),
+    ),
+        Positioned(
+          left: 14,
+          top: 12,
+          child: _RoundBtn(
+            key: const ValueKey('callMinimizeBtn'),
+            svg: NymIcons.chevronDown,
+            tooltip: tr('Minimize call'),
+            size: 42,
+            iconSize: 20,
+            background: c.bgTertiary,
+            foreground: c.textBright,
+            onTap: onMinimize,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CallIdentity extends ConsumerWidget {
+  const _CallIdentity({required this.call, this.fontSize = 16.8});
+  final CallState call;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = context.nym;
     if (call.isGroup) {
       // Group name (fallback "Group call") and roster.
       final app = ref.watch(appStateProvider);
@@ -324,7 +396,7 @@ class _Top extends ConsumerWidget {
       // Up to 4 member avatars between the group icon and name.
       final users = ref.watch(usersProvider);
       final members = others.take(4).toList();
-      id = Row(
+      return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           NymSvgIcon(NymIcons.groupGlyph, size: 18, color: c.textBright),
@@ -337,6 +409,7 @@ class _Top extends ConsumerWidget {
                   seed: pk,
                   size: 20,
                   imageUrl: callPersonPicture(app, users, pk),
+                  ring: c.avatarRing,
                 ),
               ),
           ],
@@ -345,7 +418,7 @@ class _Top extends ConsumerWidget {
             child: Text(name,
                 style: TextStyle(
                     color: c.textBright,
-                    fontSize: 16.8,
+                    fontSize: fontSize,
                     fontWeight: FontWeight.w600),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis),
@@ -354,13 +427,14 @@ class _Top extends ConsumerWidget {
       );
     } else if (call.peerPubkey != null && call.peerPubkey!.isNotEmpty) {
       final users = ref.watch(usersProvider);
-      id = Row(
+      return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           NymAvatar(
             seed: call.peerPubkey!,
             size: 22,
             imageUrl: users[call.peerPubkey!]?.profile?.picture, // Rule 4
+            ring: c.avatarRing,
             ringId: ref.watch(appStateProvider.select(
                     (s) => s.personMaskLabel(call.peerPubkey!).isNotEmpty))
                 ? null
@@ -372,41 +446,180 @@ class _Top extends ConsumerWidget {
             child: CallNym(
               pubkey: call.peerPubkey!,
               nym: call.peerNym,
-              baseColor: c.textBright,
+              baseColor:
+                  nickTint(context, ref, call.peerPubkey!) ?? c.textBright,
               baseStyle:
-                  const TextStyle(fontSize: 16.8, fontWeight: FontWeight.w600),
+                  TextStyle(fontSize: fontSize, fontWeight: FontWeight.w600),
             ),
           ),
         ],
       );
     } else {
-      id = Text(call.peerNym ?? tr('Call'),
+      return Text(call.peerNym ?? tr('Call'),
           style: TextStyle(
               color: c.textBright,
-              fontSize: 16.8,
+              fontSize: fontSize,
               fontWeight: FontWeight.w600));
     }
+  }
+}
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 6),
-      child: Column(
-        children: [
-          Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text('$kindLabel · ',
-                  style: TextStyle(
-                      color: c.textDim,
-                      fontSize: 16.8,
-                      fontWeight: FontWeight.w500)),
-              id,
-            ],
+class _RoundBtn extends StatelessWidget {
+  const _RoundBtn({
+    super.key,
+    required this.svg,
+    required this.tooltip,
+    required this.background,
+    required this.foreground,
+    required this.onTap,
+    this.size = 40,
+    this.iconSize = 18,
+    this.rotation = 0,
+  });
+
+  final String svg;
+  final String tooltip;
+  final Color background;
+  final Color foreground;
+  final VoidCallback onTap;
+  final double size;
+  final double iconSize;
+  final double rotation;
+
+  @override
+  Widget build(BuildContext context) {
+    return NymTooltip(
+      message: tooltip,
+      child: Material(
+        color: background,
+        shape: CircleBorder(side: BorderSide(color: context.nym.border)),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Center(
+              child: Transform.rotate(
+                angle: rotation * 2 * math.pi,
+                child: NymSvgIcon(svg, color: foreground, size: iconSize),
+              ),
+            ),
           ),
-          const SizedBox(height: 2),
-          Text(call.statusText,
-              style: TextStyle(color: c.textDim, fontSize: 13.6)),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniBar extends StatelessWidget {
+  const _MiniBar({
+    required this.call,
+    required this.onOpen,
+    required this.onMute,
+    required this.onEnd,
+  });
+
+  final CallState call;
+  final VoidCallback onOpen;
+  final VoidCallback onMute;
+  final VoidCallback onEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.nym;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: Material(
+        key: const ValueKey('callMiniBar'),
+        color: c.bgTertiary,
+        elevation: 8,
+        shape: StadiumBorder(side: BorderSide(color: c.border)),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Semantics(
+                button: true,
+                label: tr('Return to the call'),
+                child: InkWell(
+                  key: const ValueKey('callMiniOpen'),
+                  onTap: onOpen,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle, color: c.primary),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                            child: _CallIdentity(call: call, fontSize: 14)),
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 130),
+                          child: Text(
+                            call.statusText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: c.textDim,
+                                fontSize: 13,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ]),
+                          ),
+                        ),
+                        if (call.chatUnread > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            constraints: const BoxConstraints(minWidth: 18),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                                color: c.danger,
+                                borderRadius: BorderRadius.circular(9)),
+                            child: Text(
+                              call.chatUnread > 9 ? '9+' : '${call.chatUnread}',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            _RoundBtn(
+              key: const ValueKey('callMiniMute'),
+              svg: NymIcons.callMic,
+              tooltip:
+                  call.muted ? tr('Unmute microphone') : tr('Mute microphone'),
+              background: call.muted ? c.danger : c.bgSecondary,
+              foreground: call.muted ? Colors.white : c.textBright,
+              onTap: onMute,
+            ),
+            const SizedBox(width: 6),
+            _RoundBtn(
+              key: const ValueKey('callMiniEnd'),
+              svg: NymIcons.phone,
+              rotation: 0.375,
+              tooltip: tr('End call'),
+              background: c.danger,
+              foreground: Colors.white,
+              onTap: onEnd,
+            ),
+            const SizedBox(width: 5),
+          ],
+        ),
       ),
     );
   }
@@ -428,6 +641,7 @@ class _Grid extends StatelessWidget {
             (call.kind == CallKind.video && !call.cameraOff) || call.sharing,
         seed: 'You',
         self: true,
+        muted: call.muted,
         mirror: !call.sharing && call.facingMode == 'user',
         sharing: call.sharing,
       ),
@@ -439,6 +653,9 @@ class _Grid extends StatelessWidget {
           hasVideo: p.hasVideo,
           seed: p.pubkey,
           sharing: p.sharing,
+          speaking: p.speaking,
+          muted: p.muted,
+          lost: p.lost,
         ),
       for (final pk in call.ringing)
         Opacity(
@@ -456,20 +673,50 @@ class _Grid extends StatelessWidget {
     ];
 
     final count = tiles.length;
-    final width = MediaQuery.of(context).size.width;
-    final wide = width >= 700;
+    final size = MediaQuery.of(context).size;
+    final wide = size.width >= 700;
+    final showing = tiles
+        .where((t) => t is _Tile && t.sharing && t.hasVideo)
+        .firstOrNull;
+
+    if (!call.isGroup &&
+        call.kind == CallKind.video &&
+        showing == null &&
+        count == 2) {
+      return Padding(
+        padding: const EdgeInsets.all(14),
+        child: LayoutBuilder(
+          builder: (context, box) => Stack(
+            children: [
+              Positioned.fill(child: tiles[1]),
+              Positioned(
+                right: 12,
+                bottom: 12,
+                width: box.maxWidth > box.maxHeight ? 184 : 104,
+                height: 138,
+                child: tiles[0],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final people = showing == null
+        ? tiles
+        : [
+            for (final t in tiles)
+              if (!identical(t, showing)) t
+          ];
+    final shown = people.length;
 
     final int columns;
-    if (count >= 5 && count <= 9) {
+    if (shown <= 2 && !wide && showing == null) {
+      columns = 1;
+    } else if (shown >= 5 && shown <= 9 && wide) {
       columns = 3;
-    } else if (wide) {
-      columns = 2;
-    } else if (count <= 2) {
-      columns = 1;
-    } else if (count <= 4) {
-      columns = 2;
     } else {
-      columns = 1;
+      columns = 2;
     }
 
     final grid = GridView.count(
@@ -479,7 +726,7 @@ class _Grid extends StatelessWidget {
       childAspectRatio: 4 / 3,
       shrinkWrap: true,
       physics: const ClampingScrollPhysics(),
-      children: tiles,
+      children: people,
     );
 
     return Center(
@@ -490,12 +737,38 @@ class _Grid extends StatelessWidget {
             constraints: BoxConstraints(
               maxWidth: wide && count <= 2 ? 1100 : double.infinity,
             ),
-            child: grid,
+            child: showing == null
+                ? grid
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      LayoutBuilder(
+                        builder: (context, box) => SizedBox(
+                          width: double.infinity,
+                          height: math.min(
+                              box.maxWidth * 9 / 16, size.height * 0.6),
+                          child: showing,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      grid,
+                    ],
+                  ),
           ),
         ),
       ),
     );
   }
+}
+
+RTCVideoViewObjectFit callVideoFit(Size box, double aspect,
+    {bool whole = false}) {
+  final tall = box.height > box.width * 1.15;
+  final crops = aspect > 0 &&
+      ((tall && aspect > 1.15) || (box.width > box.height * 1.5 && aspect < 0.87));
+  return whole || crops
+      ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+      : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover;
 }
 
 class _Tile extends StatelessWidget {
@@ -509,6 +782,9 @@ class _Tile extends StatelessWidget {
     this.mirror = false,
     this.sharing = false,
     this.ringing = false,
+    this.speaking = false,
+    this.muted = false,
+    this.lost = false,
   });
 
   final String pubkey;
@@ -520,6 +796,9 @@ class _Tile extends StatelessWidget {
   final bool mirror;
   final bool sharing;
   final bool ringing;
+  final bool speaking;
+  final bool muted;
+  final bool lost;
 
   @override
   Widget build(BuildContext context) {
@@ -530,7 +809,8 @@ class _Tile extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: c.bgTertiary,
-          border: Border.all(color: sharing ? c.primary : c.border, width: 1),
+          border: Border.all(
+              color: sharing || speaking ? c.primary : c.border, width: 1),
           borderRadius: BorderRadius.circular(14),
           boxShadow: c.isLight
               ? const [
@@ -546,10 +826,20 @@ class _Tile extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             if (hasVideo && renderer != null)
-              RTCVideoView(
-                renderer!,
-                mirror: mirror,
-                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+              LayoutBuilder(
+                builder: (context, box) => ValueListenableBuilder<RTCVideoValue>(
+                  valueListenable: renderer!,
+                  builder: (context, video, _) => ColoredBox(
+                    color: Colors.black,
+                    child: RTCVideoView(
+                      renderer!,
+                      mirror: mirror,
+                      objectFit: callVideoFit(
+                          box.biggest, video.aspectRatio,
+                          whole: sharing),
+                    ),
+                  ),
+                ),
               )
             else
               // 84px with a 2px ring, so the avatar is 80px.
@@ -590,10 +880,35 @@ class _Tile extends StatelessWidget {
                 right: 8,
                 child: _Badge(text: tr('Ringing…'), color: c.textDim, fg: c.bg),
               ),
+            if (lost)
+              Positioned(
+                top: 8,
+                left: 8,
+                child: _Badge(
+                    text: tr('Reconnecting…'),
+                    color: Colors.black.withValues(alpha: 0.55)),
+              ),
+            if (muted)
+              Positioned(
+                right: 8,
+                bottom: 8,
+                child: Tooltip(
+                  message: tr('Microphone off'),
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child:
+                        const Icon(Icons.mic_off, size: 14, color: Colors.white),
+                  ),
+                ),
+              ),
             // Pinned left and right to cap width; Align shrink-wraps the pill.
             Positioned(
               left: 8,
-              right: 8,
+              right: muted ? 38 : 8,
               bottom: 8,
               child: Align(
                 alignment: Alignment.centerLeft,
@@ -1016,7 +1331,7 @@ class _ChatRow extends ConsumerWidget {
 
     Widget row = Stack(
       children: [
-        _buildRow(context, c, base),
+        _buildRow(context, ref, c, base),
         Positioned(
           top: 0,
           right: 0,
@@ -1081,7 +1396,8 @@ class _ChatRow extends ConsumerWidget {
     );
   }
 
-  Widget _buildRow(BuildContext context, NymColors c, TextStyle base) {
+  Widget _buildRow(
+      BuildContext context, WidgetRef ref, NymColors c, TextStyle base) {
     // 500ms hold (cancelled past 10px drift) buzzes and opens quick-react at the press point.
     return RawGestureDetector(
       gestures: <Type, GestureRecognizerFactory>{
@@ -1117,7 +1433,8 @@ class _ChatRow extends ConsumerWidget {
                 onTap: () => showCallUserMenu(context, msg.pubkey),
                 child: CallNym(
                   pubkey: msg.pubkey,
-                  baseColor: c.primary,
+                  baseColor:
+                      nickTint(context, ref, msg.pubkey) ?? c.primary,
                   baseStyle: const TextStyle(
                       fontSize: 12, fontWeight: FontWeight.w600),
                   badgeSize: 11,
@@ -1344,7 +1661,7 @@ class _Receipt extends ConsumerWidget {
                     child: Container(
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        border: Border.all(color: c.bg, width: 1.5),
+                        border: Border.all(color: c.avatarRing, width: 1.5),
                       ),
                       child: Opacity(
                         opacity: 0.85,
@@ -1713,6 +2030,7 @@ class _MentionAutocompleteState extends State<_MentionAutocomplete> {
                         builder: (context, ref, _) => NymAvatar(
                           seed: widget.pubkeys[i],
                           size: 22,
+                          ring: c.avatarRing,
                           ringId:
                               ref.watch(ringPeekProvider(widget.pubkeys[i])),
                         ),

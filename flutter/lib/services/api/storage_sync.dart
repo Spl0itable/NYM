@@ -35,7 +35,8 @@ import '../../features/sync/sync_merge.dart'
         setRowStamp,
         setShed,
         setWires,
-        tsMapNorm;
+        tsMapNorm, marksMerge, tsMapMerge;
+import '../../features/pms/pm_logic.dart';
 import '../../features/away/away_sync.dart';
 import '../../features/toasts/event_toast_settings_store.dart';
 import '../../features/media_notes/media_notes.dart' show parseSpeed, speedWire;
@@ -1283,11 +1284,25 @@ class StorageSync {
     Map<String, int> channelLastRead, {
     Map<String, int> threadLastRead = const {},
     Map<String, dynamic> seenMarks = const {},
+    Map<String, dynamic> seenNotifications = const {},
     bool Function(String key)? keep,
     bool Function(String key)? quiet,
+    bool Function(String key)? quietSeen,
   }) async {
     final map = readStateCapped(channelLastRead, keep: keep);
-    if (map.isEmpty && threadLastRead.isEmpty && seenMarks.isEmpty) {
+    final cutoff = _nowMs() - readStateRecentMs;
+    final comparing = _rowMode == SyncRowMode.snapshot;
+    final seen = tsMapNorm({
+      for (final e in seenNotifications.entries)
+        if (e.value is num &&
+            (e.value as num) > cutoff &&
+            !(comparing && (quietSeen?.call(e.key) ?? false)))
+          e.key: e.value,
+    }, readStateSeenMax);
+    if (map.isEmpty &&
+        threadLastRead.isEmpty &&
+        seenMarks.isEmpty &&
+        seen.isEmpty) {
       return false;
     }
     const dTag = 'nymchat-readstate';
@@ -1296,16 +1311,17 @@ class StorageSync {
       'channelLastRead': map,
       'threadLastRead': tsMapNorm(threadLastRead, SyncMergeCaps.threadLastRead),
       'seenMarks': markStoreNorm(seenMarks),
+      if (seen.isNotEmpty) 'seenNotifications': seen,
     });
     final json = jsonEncode(_withCat(payload, dTag));
     if (json == _readStateJson) return false;
     final sent = _readStateSent;
-    if (quiet != null &&
-        sent != null &&
-        _readStateLoud(payload, quiet) == _readStateLoud(sent, quiet)) {
-      return false;
-    }
-    final r = await _putRow(dTag, json, payload: payload);
+    final settled = sent != null &&
+        !readStateAhead(payload, sent, _pubkey,
+            nowMs: _nowMs(), quiet: quiet, quietSeen: quietSeen);
+    if (settled && !comparing) return false;
+    final r = await _putRow(dTag, json,
+        payload: settled ? _lastInboundSections[dTag] ?? payload : payload);
     if (r == _rowSame) {
       _readStateJson = json;
       _readStateSent = payload;
@@ -1322,18 +1338,70 @@ class StorageSync {
   String? _readStateJson;
   Map<String, dynamic>? _readStateSent;
 
-  static String _readStateLoud(
-      Map<String, dynamic> payload, bool Function(String key) quiet) {
-    Map<String, dynamic> strip(Object? m) => {
-          if (m is Map)
-            for (final e in m.entries)
-              if (!quiet('${e.key}')) '${e.key}': e.value,
-        };
-    return jsonEncode([
-      strip(payload['channelLastRead']),
-      strip(payload['threadLastRead']),
-      strip(payload['seenMarks']),
-    ]);
+  static const int readStateMax = 2000;
+  static const int readStateSeenMax = 300;
+  static const int readStateRecentMs = 47 * 60 * 60 * 1000;
+  static final RegExp _bareHex = RegExp(r'^[0-9a-f]{64}$');
+
+  static bool readStateAhead(
+      Map<String, dynamic> local, Map<String, dynamic> remote, String self,
+      {required int nowMs,
+      bool Function(String key)? quiet,
+      bool Function(String key)? quietSeen}) {
+    Map<String, int> mapped(Object? raw, String Function(String k) key) {
+      final out = <String, int>{};
+      if (raw is Map) {
+        raw.forEach((k, v) {
+          if (v is! num) return;
+          final to = key('$k');
+          if (v.toInt() > (out[to] ?? 0)) out[to] = v.toInt();
+        });
+      }
+      return out;
+    }
+
+    bool ahead(String field, String Function(String k) key, int cap,
+        bool Function(String k, int v) skip) {
+      final ours = mapped(local[field], key);
+      final theirs = mapped(remote[field], key);
+      final merged = tsMapMerge(theirs, ours, cap);
+      for (final e in ours.entries) {
+        if (e.value <= (theirs[e.key] ?? 0)) continue;
+        if (merged.containsKey(e.key) && !skip(e.key, e.value)) return true;
+      }
+      return false;
+    }
+
+    bool hushed(String k) => quiet?.call(k) ?? false;
+    final recent = nowMs - readStateRecentMs;
+    if (ahead('channelLastRead', (k) => PmLogic.readMarkToWire(k, self),
+        readStateMax, (k, v) => _bareHex.hasMatch(k) || hushed(k))) {
+      return true;
+    }
+    if (ahead('threadLastRead', (k) => PmLogic.threadReadToWire(k, self),
+        SyncMergeCaps.threadLastRead,
+        (k, v) => v <= recent ~/ 1000 || hushed(k))) {
+      return true;
+    }
+    if (ahead('seenNotifications', (k) => k, readStateSeenMax,
+        (k, v) => v <= recent || (quietSeen?.call(k) ?? false))) {
+      return true;
+    }
+    final ours = PmLogic.seenMarksToWire(local['seenMarks'], self);
+    final theirs = PmLogic.seenMarksToWire(remote['seenMarks'], self);
+    final merged = marksMerge(theirs, ours);
+    for (final k in ours.keys) {
+      final top = merged[k];
+      final was = theirs[k];
+      if (top == null || hushed(k)) continue;
+      if (was != null &&
+          was['at'] == top['at'] &&
+          (was['ids'] as List).length == (top['ids'] as List).length) {
+        continue;
+      }
+      return true;
+    }
+    return false;
   }
 
   static Map<String, int> readStateCapped(Map<String, int> channelLastRead,
@@ -1343,7 +1411,7 @@ class StorageSync {
         if (e.value > 0) MapEntry(e.key, e.value),
     ];
     entries.sort((a, b) => b.value.compareTo(a.value));
-    const maxEntries = 2000;
+    const maxEntries = readStateMax;
     if (keep != null && entries.length > maxEntries) {
       entries = [
         ...entries.where((e) => keep(e.key)),
@@ -2414,7 +2482,11 @@ class StorageSync {
         // Copied for carry-forward in [notificationsWrapSet].
         _lastInboundNotifications = Map<String, dynamic>.of(d.payload);
       }
-      if (c == 'nymchat-readstate') readStatePayload = d.payload;
+      if (c == 'nymchat-readstate') {
+        readStatePayload = d.payload;
+        _readStateJson = null;
+        _readStateSent = Map<String, dynamic>.of(d.payload);
+      }
       if (c == 'nymchat-groups') {
         final gc = d.payload['groupConversations'];
         if (gc is Map) {

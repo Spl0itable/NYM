@@ -247,7 +247,19 @@ int chatLockUnread(WidgetRef ref, String lockKey) {
 Future<bool> openLockedChats(BuildContext context, WidgetRef ref) async {
   final service = ref.read(chatLockProvider);
   if (!service.unlocked) {
-    if (!await service.authenticate()) return false;
+    service.showEmpty = false;
+    if (!await service.authenticate()) {
+      if (!service.showEmpty || !context.mounted) return false;
+      await showNymSheet<void>(
+        context,
+        (_) => const LockedChatsPanel(empty: true),
+        barrierColor: context.nym.isLight
+            ? const Color(0x73000000)
+            : const Color(0xBF000000),
+      );
+      service.showEmpty = false;
+      return false;
+    }
     service.sessionEvent('unlock');
   }
   service.revealed = true;
@@ -270,7 +282,9 @@ Future<bool> openLockedChats(BuildContext context, WidgetRef ref) async {
 }
 
 class LockedChatsPanel extends ConsumerWidget {
-  const LockedChatsPanel({super.key});
+  const LockedChatsPanel({super.key, this.empty = false});
+
+  final bool empty;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -278,7 +292,7 @@ class LockedChatsPanel extends ConsumerWidget {
     ref.watch(unreadCountsProvider);
     final c = context.nym;
     final service = ref.read(chatLockProvider);
-    final keys = service.lockedKeys;
+    final keys = empty ? const <String>[] : service.lockedKeys;
     final size = MediaQuery.of(context).size;
     final body = Column(
       mainAxisSize: MainAxisSize.min,

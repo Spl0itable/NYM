@@ -8,6 +8,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Each released version corresponds to a tag on
 [github.com/Spl0itable/NYM](https://github.com/Spl0itable/NYM/releases).
 
+## [3.76.545] - 2026-12-26
+
+### Added
+- Private messages, groups and channel messages travel from phone to phone
+  with no internet until they arrive. If someone nearby has internet, their
+  phone can pass sealed messages on for you.
+- Phones on the same Wi-Fi or hotspot join the mesh by themselves, and two
+  phones can link by scanning a code.
+- SOS alerts with your location, and notices that stay up for people nearby
+  for up to 7 days.
+- Mail packs: save sealed messages to a file and hand it over any way you like.
+- A mesh map that shows who hears whom.
+- Drop boxes: leave an old phone somewhere as a mailbox. It keeps sealed
+  messages for up to 6 days for people who pass by. There is also an
+  experimental box for a Raspberry Pi with a LoRa radio.
+- Duress PIN: a second PIN that opens a decoy identity instead of yours. It can
+  also erase your real identities from the device.
+- Decoy Traffic: sends fake messages at random times, online and on the mesh,
+  so it's harder to tell when you are really writing. Off by default.
+- Use Tor: sends the app's connections through Tor, with the proxy or with
+  direct relays. Off by default. Needs Android 8 or iOS 16. Calls and direct
+  file transfers are turned off while Tor is on.
+- `.onion` relays can be added in direct mode while Tor is on.
+- Voice calls work without internet, over Bluetooth and through other phones in
+  between. Video works when everyone is on the same Wi-Fi or hotspot.
+- Hold the phone to your ear during a voice call: the screen turns off, and you
+  hear the ringing in the earpiece.
+- Put a call aside in a small bar and keep using the app.
+- A Lightning invoice in a message shows as a payment card with the amount, the
+  note and when it expires. Tap Pay for the QR code or to open your wallet.
+
+### Changed
+- The emoji and GIF pickers slide up like the app's other sheets.
+- In columns view, profiles and group details open over the columns.
+- People nearby show their nym suffix in the mesh list.
+- A shorter first-run tour.
+- A new first screen: create a key, or tap "I already have one" to sign in with
+  your key or a remote signer. Your nickname, photo and bio fold away until you
+  want them.
+- Buttons have rounded corners instead of pill ends.
+- The unlock screen has a new background and buttons in your theme's colors.
+- In a one-to-one video call the other person fills the screen, and a shared
+  screen is never cropped. Larger calls fit two people per row on phones.
+- Calls show who is speaking, who is muted and who has a weak connection.
+- In the Bitchat theme, names in chat headers, column titles, the group member
+  list and calls use each person's own color.
+- Avatars with a see-through background no longer show a color behind them in
+  the chat header.
+- Every avatar has the same thin border, including your own at the top of the
+  sidebar and in the call log.
+- Channel names in a message have the same color as other links.
+- The first-run tour points out the network status and mesh status buttons.
+- Typing dots and read signals are shown only when they come from a Nymchat
+  app, so other software can't flood you with fake ones. Polls, statuses and
+  direct file transfers follow in February 2027.
+
+### Fixed
+- Unread counts for private messages, groups, channels, threads and the bell now
+  agree between your devices, and read items no longer come back as unread
+  after a restart. "Mark all as read" clears the sidebar counts too.
+- The "Nymbot support" label is the same blue as on the web app.
+- Calls reconnect after a network change instead of dropping, and larger group
+  calls use less data.
+- Two mesh messages sent at the same moment no longer lose one of them.
+
 ## [3.75.543] - 2026-08-26
 
 ### Added

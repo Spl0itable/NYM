@@ -24,9 +24,10 @@ import '../i18n/i18n.dart';
 import '../identity/modal_chrome.dart';
 import 'ghost_mode.dart';
 import 'ghost_mode_button.dart';
-import 'mesh_bridge.dart' show kMeshNearbyChannel;
+import 'mesh_bridge.dart' show kMeshNearbyChannel, meshStablePubkeyForPeerId;
 import 'mesh_controller.dart';
 import 'mesh_diagnostics.dart';
+import 'mesh_offline_ui.dart';
 import 'mesh_sheets.dart';
 
 String meshStatusSubtitle(MeshUiState mesh,
@@ -68,7 +69,18 @@ String meshPeerLine(MeshPeer peer, MeshPingState? ping) {
     if (hops == 1) return tr('1 hop · {ms} ms', {'ms': ms});
     return tr('{hops} hops · {ms} ms', {'hops': hops, 'ms': ms});
   }
-  return peer.isVerified ? tr('Verified') : tr('Not verified yet');
+  return [
+    peer.isBox
+        ? tr('Drop box')
+        : peer.isVerified
+            ? tr('Verified')
+            : tr('Not verified yet'),
+    if (peer.isDirectLink || peer.hops == 1)
+      tr('direct')
+    else if (peer.hops > 1)
+      tr('{hops} hops away', {'hops': peer.hops}),
+    if (peer.hasInternet) tr('has internet'),
+  ].join(' · ');
 }
 
 String _sanitizeGroupName(String raw) {
@@ -382,11 +394,37 @@ class _MeshBody extends ConsumerWidget {
                   ],
                 ),
               ),
+            if (enabled && mesh.running) ...[
+              _SectionTitle(tr('Notices nearby')),
+              for (final n in mesh.notices)
+                MeshNoticeCard(n, key: ValueKey('meshNotice-${n.idHex}')),
+              _MeshRow(
+                key: const ValueKey('meshSosRow'),
+                textSize: textSize,
+                leading: SidebarChannelTile(geohash: false, svg: MeshIcons.sos),
+                title: _title(c, textSize, tr('Send an SOS')),
+                sub: tr(
+                    'Alerts every phone in reach, with your place'),
+                onTap: () =>
+                    showMeshSheet<void>(context, (_) => const MeshSosSheet()),
+              ),
+              _MeshRow(
+                key: const ValueKey('meshNoticeRow'),
+                textSize: textSize,
+                leading: SidebarChannelTile(geohash: false, svg: MeshIcons.pin),
+                title: _title(c, textSize, tr('Pin a notice')),
+                sub: tr(
+                    'Stays up to 7 days, also for late arrivals'),
+                onTap: () => showMeshSheet<void>(
+                    context, (_) => const MeshNoticeSheet()),
+              ),
+            ],
             _SectionTitle(tr('Channels')),
             _MeshRow(
               key: const ValueKey('meshChannelRow'),
               textSize: textSize,
-              leading: const SidebarChannelTile(geohash: true),
+              leading:
+                  SidebarChannelTile(geohash: true, svg: NymIcons.bluetooth),
               title: Text('#mesh',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -418,14 +456,113 @@ class _MeshBody extends ConsumerWidget {
                   peer: peer,
                   ping: mesh.pings[peer.peerID],
                   textSize: textSize,
-                  onTap: () => onOpenPeer(peer),
+                  onTap: peer.isBox ? null : () => onOpenPeer(peer),
                 ),
+            if (enabled && mesh.running) ...[
+              if (!ref.watch(ghostModeProvider.select((s) => s.enabled)))
+                _MeshRow(
+                  key: const ValueKey('meshLinkRow'),
+                  textSize: textSize,
+                  leading:
+                      SidebarChannelTile(geohash: false, svg: NymIcons.qrScan),
+                  title: _title(c, textSize, tr('Link phones by code')),
+                  sub: tr('Over the same Wi-Fi or hotspot, no internet needed'),
+                  onTap: () => showMeshSheet<void>(
+                      context, (_) => const MeshLinkSheet()),
+                ),
+              if (peers.isNotEmpty) ...[
+                _SectionTitle(tr('Mesh map')),
+                MeshMap(mesh: mesh),
+              ],
+              _SectionTitle(tr('Messages without internet')),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                child: Text(
+                    mesh.helpers > 0
+                        ? tr('Someone nearby has internet and is passing your messages on.')
+                        : peers.any((p) => p.isBox)
+                            ? tr('There is a drop box nearby. It keeps messages for up to 6 days and hands them on to people who pass by.')
+                            : tr('Private messages and groups travel from phone to phone until they arrive.'),
+                    key: const ValueKey('meshCarryHint'),
+                    style: TextStyle(
+                        color: c.textDim, fontSize: NymType.sm, height: 1.4)),
+              ),
+              MeshToggleRow(
+                switchKey: const ValueKey('meshGatewaySwitch'),
+                title: tr('Share my internet with the mesh'),
+                sub: tr(
+                    'Delivers sealed messages for people nearby who are offline'),
+                value: mesh.gatewayOn,
+                onChanged: (v) => ref
+                    .read(meshControllerProvider.notifier)
+                    .carry
+                    ?.setGateway(v),
+              ),
+              MeshToggleRow(
+                switchKey: const ValueKey('meshCoverSwitch'),
+                title: tr('Decoy traffic'),
+                sub: tr(
+                    'Sends fake messages to Nymchat phones nearby and passes yours through them, so nobody listening can tell when you write. Uses more battery.'),
+                value: mesh.coverOn,
+                onChanged: (v) => ref
+                    .read(meshControllerProvider.notifier)
+                    .carry
+                    ?.setCover(v),
+              ),
+              MeshToggleRow(
+                switchKey: const ValueKey('meshBoxSwitch'),
+                title: tr('Use this phone as a drop box'),
+                sub: tr(
+                    'Leave an old phone plugged in where people pass by. It keeps sealed messages for up to 6 days instead of 3, and phones nearby see it as a drop box.'),
+                value: mesh.boxOn,
+                onChanged: (v) => ref
+                    .read(meshControllerProvider.notifier)
+                    .carry
+                    ?.setBox(v),
+              ),
+              MeshToggleRow(
+                switchKey: const ValueKey('meshWifiSwitch'),
+                title: tr('Use Wi-Fi too'),
+                sub: tr(
+                    'Links phones on the same Wi-Fi or hotspot by themselves. It reaches further and moves files faster.'),
+                value: mesh.wifiOn,
+                onChanged: (v) =>
+                    ref.read(meshControllerProvider.notifier).setWifi(v),
+              ),
+              _MeshRow(
+                key: const ValueKey('meshPackOutRow'),
+                textSize: textSize,
+                leading:
+                    SidebarChannelTile(geohash: false, svg: MeshIcons.packOut),
+                title: _title(c, textSize, tr('Save a mail pack')),
+                sub: mesh.carried > 0
+                    ? tr('Carrying {count} for others',
+                        {'count': mesh.carried})
+                    : tr('A file of sealed messages to hand over any way you like'),
+                onTap: () => saveMeshMailPack(context, ref),
+              ),
+              _MeshRow(
+                key: const ValueKey('meshPackInRow'),
+                textSize: textSize,
+                leading:
+                    SidebarChannelTile(geohash: false, svg: MeshIcons.packIn),
+                title: _title(c, textSize, tr('Open a mail pack')),
+                sub: tr('Reads your messages and carries the rest'),
+                onTap: () => openMeshMailPack(ref),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 }
+
+
+Widget _title(NymColors c, double size, String text) => Text(text,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: _nameStyle(c, size));
 
 TextStyle _nameStyle(NymColors c, double textSize) => TextStyle(
       color: c.text,
@@ -479,7 +616,7 @@ class _MeshRow extends StatelessWidget {
   final Widget leading;
   final Widget title;
   final String sub;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final double textSize;
   final Widget? trailing;
   final String? tooltip;
@@ -513,13 +650,13 @@ class _MeshRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       child: SidebarRowGestures(
-          onTap: onTap,
+          onTap: onTap ?? () {},
           onShowMenu: (_) => false,
           builder: (context, hovered) => Container(
             constraints: const BoxConstraints(minHeight: _kMeshRowMinH),
-            padding: EdgeInsets.fromLTRB(hovered ? 14 : 12, 6, 6, 6),
+            padding: EdgeInsets.fromLTRB(hovered && onTap != null ? 14 : 12, 6, 6, 6),
             decoration: BoxDecoration(
-              color: hovered ? hoverFill : Colors.transparent,
+              color: hovered && onTap != null ? hoverFill : Colors.transparent,
               borderRadius: NymRadius.rxs,
             ),
             child: Row(
@@ -552,7 +689,7 @@ class _PeerRow extends ConsumerWidget {
   final MeshPeer peer;
   final MeshPingState? ping;
   final double textSize;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   static final RegExp _hex64Re = RegExp(r'^[0-9a-f]{64}$', caseSensitive: false);
 
@@ -560,11 +697,21 @@ class _PeerRow extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
     final pk = peer.nostrPubkey;
-    final display = (pk != null && _hex64Re.hasMatch(pk))
-        ? getNymFromPubkey(peer.displayName, pk)
-        : (peer.nickname == null || peer.nickname!.isEmpty
-            ? peer.peerID.substring(0, peer.peerID.length > 8 ? 8 : peer.peerID.length)
-            : peer.displayName);
+    final linked =
+        peer.nostrLinkVerified && pk != null && _hex64Re.hasMatch(pk);
+    final named = peer.nickname != null && peer.nickname!.isNotEmpty;
+    final display = named || linked
+        ? getNymFromPubkey(
+            named ? peer.nickname! : 'nym',
+            linked
+                ? pk
+                : (ref
+                        .read(meshControllerProvider.notifier)
+                        .bridge
+                        ?.pubkeyForPeer(peer) ??
+                    meshStablePubkeyForPeerId(peer.peerID)))
+        : peer.peerID
+            .substring(0, peer.peerID.length > 8 ? 8 : peer.peerID.length);
     final parts = splitNymSuffix(display);
     final waiting = ping?.isWaiting ?? false;
     return _MeshRow(
@@ -575,6 +722,7 @@ class _PeerRow extends ConsumerWidget {
         size: _kMeshIcon,
         imageUrl: peer.avatarUrl,
         label: peer.displayName,
+        ring: context.nym.avatarRing,
       ),
       title: NymLabel(
         parts.base,

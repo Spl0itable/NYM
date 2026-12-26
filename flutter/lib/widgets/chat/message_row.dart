@@ -3223,7 +3223,10 @@ class _MessageRowState extends ConsumerState<MessageRow>
       child: Align(
         alignment: Alignment.centerRight,
         child: Text(
-          tr(ComposerConnStrings.queued),
+          QueuedSends.instance.isOnMesh(message.id) ||
+                  QueuedSends.instance.isOnMesh(message.nymMessageId)
+              ? tr('On the mesh')
+              : tr(ComposerConnStrings.queued),
           style: TextStyle(color: context.nym.textDim, fontSize: 11),
         ),
       ),
@@ -3620,7 +3623,7 @@ class _SystemActionButtonState extends State<_SystemActionButton> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             color: _pressed ? c.primaryA(0.16) : c.primaryA(0.10),
-            borderRadius: const BorderRadius.all(Radius.circular(20)),
+            borderRadius: NymRadius.rxs,
             border: Border.all(color: c.primaryA(_pressed ? 0.5 : 0.3)),
           ),
           child: Text(

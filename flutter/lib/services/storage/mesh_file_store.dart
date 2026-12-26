@@ -45,6 +45,14 @@ class MeshFileStore {
     }
   }
 
+  Future<void> replace(File file, Uint8List bytes) async {
+    final dir = file.parent;
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final staging = File('${file.path}.sealing');
+    await staging.writeAsBytes(await _crypto.encryptBytes(bytes), flush: true);
+    await staging.rename(file.path);
+  }
+
   Future<Uint8List> read(String path) async {
     final file = File(path);
     final stored = await file.readAsBytes();

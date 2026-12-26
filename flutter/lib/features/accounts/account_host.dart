@@ -15,6 +15,7 @@ import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../i18n/i18n.dart';
+import '../identity/duress.dart';
 import '../toasts/toast_center.dart';
 import 'account_logic.dart';
 import 'account_runtime.dart';
@@ -46,6 +47,17 @@ abstract class AccountsController {
   String? savedElsewhere(String pubkey);
 }
 
+abstract class DuressHost {
+  DuressStore get duress;
+  Future<bool> duressTry(String pin);
+  String? takeDuressPin();
+}
+
+final duressProvider = Provider<DuressHost?>((ref) {
+  final api = ref.watch(accountsProvider);
+  return api is DuressHost ? api as DuressHost : null;
+});
+
 final accountsProvider = Provider<AccountsController?>((ref) => null);
 
 class AccountAlreadySaved implements Exception {
@@ -63,7 +75,8 @@ typedef InactiveNotifier = Future<void> Function({
   String? conversationKey,
 });
 
-class AccountSession extends ChangeNotifier implements AccountsController {
+class AccountSession extends ChangeNotifier
+    implements AccountsController, DuressHost {
   AccountSession({
     required this.runtime,
     this.overrides,
@@ -120,9 +133,32 @@ class AccountSession extends ChangeNotifier implements AccountsController {
     }
     final active = runtime.index.active;
     w.sync([
-      for (final a in runtime.index.accounts)
+      for (final a in runtime.index.visible)
         if (a.id != active && a.notifyInactive) a,
     ]);
+  }
+
+  @override
+  late final DuressStore duress = DuressStore(runtime);
+
+  String? _duressPin;
+
+  @override
+  String? takeDuressPin() {
+    final pin = _duressPin;
+    _duressPin = null;
+    return pin;
+  }
+
+  @override
+  Future<bool> duressTry(String pin) async {
+    if (_busy) return false;
+    final hit = await duress.find(pin);
+    if (hit == null || _busy) return false;
+    _duressPin = pin;
+    final ok = await _execute(duress.planFor(hit));
+    if (!ok) _duressPin = null;
+    return ok;
   }
 
   final AccountRuntime runtime;
@@ -342,7 +378,7 @@ class AccountSession extends ChangeNotifier implements AccountsController {
   String? savedElsewhere(String pubkey) {
     final cur = runtime.active;
     if (cur == null || cur.isPlaceholder) return null;
-    for (final a in runtime.index.accounts) {
+    for (final a in runtime.index.visible) {
       if (a.id != cur.id && a.pubkey == pubkey) {
         return getNymFromPubkey(a.nym.isEmpty ? 'nym' : a.nym, a.pubkey);
       }
@@ -356,7 +392,7 @@ class AccountSession extends ChangeNotifier implements AccountsController {
     if (p == null || _probing || _busy) return;
     _probing = true;
     try {
-      for (final a in runtime.index.accounts) {
+      for (final a in runtime.index.visible) {
         if (a.id == runtime.index.active || !a.notifyInactive) continue;
         final fresh = await p.probe(a);
         if (fresh <= 0) continue;
@@ -517,6 +553,8 @@ class _AccountReporterState extends ConsumerState<_AccountReporter> {
   void initState() {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 2), (_) => _report());
+    final duress = ref.read(duressProvider)?.duress;
+    if (duress != null) unawaited(duress.tidy());
   }
 
   @override

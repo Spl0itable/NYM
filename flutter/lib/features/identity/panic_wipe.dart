@@ -4,6 +4,9 @@ import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/constants/storage_keys.dart';
+import '../../services/tor/tor_route.dart';
+import '../../services/tor/tor_service.dart';
 import '../../services/storage/at_rest_cipher.dart';
 import '../../services/storage/cache_store.dart';
 import '../../services/storage/key_value_store.dart';
@@ -66,6 +69,10 @@ class _SharedPrefsAdapter implements PanicPrefsStore {
       } catch (_) {}
     }
     await prefs.clear();
+    if (TorRoute.enabled) {
+      await prefs.setString(StorageKeys.tor, 'true');
+    }
+    await TorService.instance.wipe();
   }
 }
 

@@ -3,6 +3,7 @@
     var mode = localStorage.getItem('nym_color_mode') || 'auto';
     var isLight = mode === 'light' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: light)').matches);
     if (isLight) document.body.classList.add('light-mode');
+    document.body.classList.toggle('theme-green', /^(bitchat|matrix)$/.test(localStorage.getItem('nym_theme') || 'bitchat'));
     if (localStorage.getItem('nym_transparency_enabled') !== 'true') {
         document.body.classList.add('solid-ui');
     }

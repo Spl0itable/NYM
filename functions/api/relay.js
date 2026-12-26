@@ -3,7 +3,7 @@
 import { isNymchatClient } from './_client.js';
 import { ipv6Blocked, earlyHoldTake, earlyHoldGive } from './_shared.js';
 import { filterSet, frameHit, eventHit, noteReport, reportEventIds, reportIdsCheckable, reportTargetsArchived } from './_filters.js';
-import { reviewSpamReport, spamEngine, frameBadgeRefused } from './_spam.js';
+import { reviewSpamReport, spamEngine, frameBadgeRefused, frameNymOnlyRefused } from './_spam.js';
 import { verifySignedEvent, clientIpKey, connectLimiter, CONNECT_LIMIT_CODE, CONNECT_LIMIT_REASON, eventBudget } from './relay-pool.js';
 import { isEncryptedBlobChannelEvent } from './_encrypted-blob.js';
 import { isBridgeBlockedEvent, isBridgeBlockedFrame } from './_bridge-block.js';
@@ -214,6 +214,7 @@ export async function onRequest(context) {
       if (isBlobFrame(event.data)) return;
       if (isBridgeBlockedFrame(event.data)) return;
       if (frameBadgeRefused(env, spam, event.data, verifySignedEvent)) return;
+      if (frameNymOnlyRefused(env, event.data, (pk) => spam.isExempt(pk))) return;
       if (server.readyState === 1) {
         server.send(event.data);
       }

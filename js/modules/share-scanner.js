@@ -31,7 +31,8 @@
     }
 
     Object.assign(NYM.prototype, {
-        openShareScanner() {
+        openShareScanner(onText) {
+            this._scanTake = typeof onText === 'function' ? onText : null;
             const { modal, body } = this._shareModal('shareScanModal', 'Scan a code');
             body.textContent = '';
             const video = document.createElement('video');
@@ -125,7 +126,7 @@
                     if (text) {
                         this._scanStop();
                         window.closeModal('shareScanModal');
-                        this.shareInbound(text, 'scan');
+                        this._scanDone(text, 'scan');
                         return;
                     }
                 }
@@ -153,7 +154,15 @@
             }
             this._scanStop();
             window.closeModal('shareScanModal');
-            this.shareInbound(text, 'photo');
+            this._scanDone(text, 'photo');
+        },
+
+        _scanDone(text, source) {
+            const take = this._scanTake;
+            this._scanTake = null;
+            if (take) { take(text); return; }
+            if (window.NymMeshLinks && window.NymMeshLinks.decodeSignal(text)) { this.meshTakeCode(text); return; }
+            this.shareInbound(text, source);
         },
     });
 })();

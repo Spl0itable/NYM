@@ -343,12 +343,14 @@ Object.assign(NYM.prototype, {
     } catch (e) { return false; }
   },
 
-  async unlockVault(password) {
+  async unlockVault(password, given) {
     if (!this.vaultEnabled()) return true;
     let salt;
     try { salt = this._vb64d(localStorage.getItem('nym_vault_salt') || ''); } catch (e) { throw this._vaultErr('Vault metadata is corrupt.'); }
     const method = this.vaultMethod();
-    if (this._vaultIsWebAuthn(method)) {
+    if (given) {
+      this._vaultKey = given;
+    } else if (this._vaultIsWebAuthn(method)) {
       const credId = localStorage.getItem('nym_vault_cred');
       if (!credId) throw this._vaultErr('Passkey credential is missing.');
       this._vaultKey = await this._webauthnDeriveKey(credId, salt, method);
@@ -391,6 +393,7 @@ Object.assign(NYM.prototype, {
   async changeVaultPassword(current, next) {
     if (!this.vaultEnabled() || this._vaultIsWebAuthn(this.vaultMethod())) return false;
     if (String(next || '').length < 4) throw this._vaultErr('Use at least 4 characters.');
+    if (typeof this.duressMatches === 'function' && await this.duressMatches(next)) throw this._vaultErr('That is your duress PIN. Choose a different one.');
     const saltB64 = localStorage.getItem('nym_vault_salt');
     const check = localStorage.getItem('nym_vault_check');
     if (!saltB64 || !check || !current) return false;
@@ -483,6 +486,10 @@ Object.assign(NYM.prototype, {
   async unlockVaultAtBoot() {
     if (!this.vaultEnabled() || this._vaultKey) return;
     try { this.applyColorMode(); } catch (e) {}
+    try {
+      const pass = typeof this._duressTakePass === 'function' ? await this._duressTakePass() : null;
+      if (pass && await this.unlockVault('', pass)) return;
+    } catch (e) { this._vaultKey = null; }
     const result = await this._vaultPromptModal();
     if (result === 'reset') this._forgetIdentityAndReload();
   },
@@ -536,6 +543,7 @@ Object.assign(NYM.prototype, {
           await this.unlockVault(inp ? (inp.value || '') : '');
         } catch (e) {
           this._vaultKey = null;
+          if (inp && typeof this.duressTry === 'function' && await this.duressTry(inp.value)) return;
           setWorking(false);
           err.textContent = this._vt(e && e.vaultText ? e.vaultText : 'Unlock failed.');
           err.hidden = false;
@@ -744,7 +752,10 @@ Object.assign(NYM.prototype, {
         status('');
         lock(true);
         let ok = false;
-        try { ok = await this.changeVaultPassword(cur.value, next.value); } catch (e) { ok = false; }
+        try { ok = await this.changeVaultPassword(cur.value, next.value); } catch (e) {
+          if (e && e.vaultText) { lock(false); next.value = ''; next2.value = ''; next.focus(); status(e.vaultText); return; }
+          ok = false;
+        }
         lock(false);
         if (!ok) { cur.value = ''; cur.focus(); status('Your current password or PIN is incorrect.'); return; }
         o.close();
@@ -763,6 +774,8 @@ Object.assign(NYM.prototype, {
           ? '<p class="form-hint nm-vault-text">Confirm with your passkey or biometric to turn off identity encryption.</p>'
           : '<p class="form-hint nm-vault-text">Enter your password or PIN to turn off identity encryption.</p>' +
             field('nymVOffPw', 'Password or PIN', 'current-password')) +
+        (typeof this.duressState === 'function' && this.duressState().id
+          ? '<p class="form-hint nm-vault-text">Your duress PIN needs this lock. Turning it off can turn off the duress PIN and delete the decoy too.</p>' : '') +
         statusLine +
         '</div>' +
         '<div class="modal-actions">' +
@@ -790,6 +803,7 @@ Object.assign(NYM.prototype, {
           return;
         }
         o.close();
+        if (typeof this.duressTidy === 'function') await this.duressTidy().catch(() => {});
         this._vaultAlert(this._vt('Encryption turned off.'));
       };
       view.querySelector('#nymVCancel').onclick = o.close;

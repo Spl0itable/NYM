@@ -143,6 +143,7 @@ class SendAsService {
     final index = api.changes.value;
     final out = <SendAsAccount>[];
     for (final a in index.accounts) {
+      if (a.isDecoy != index.inDecoy) continue;
       final stash = SendAsStash(a, StashKeyValueStore(p, a.id).getString);
       if (a.id == index.active) {
         out.add(SendAsAccount(id: a.id, pubkey: a.pubkey, method: a.method));

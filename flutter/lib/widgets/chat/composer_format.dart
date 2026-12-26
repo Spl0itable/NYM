@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../services/tor/tor_media.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../features/i18n/i18n.dart';
@@ -1014,7 +1015,7 @@ class _VideoThumbState extends State<_VideoThumb> {
   Future<void> _load() async {
     try {
       final controller =
-          VideoPlayerController.networkUrl(Uri.parse(proxiedMedia(widget.url)));
+          await openNetworkVideo(Uri.parse(proxiedMedia(widget.url)));
       await controller.initialize();
       // Park on the first frame; never autoplay a composer thumbnail.
       await controller.seekTo(Duration.zero);

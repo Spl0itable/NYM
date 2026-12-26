@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../../core/constants/app_distribution.dart';
+import '../../core/constants/event_kinds.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../models/nostr_event.dart';
 import '../../services/storage/key_value_store.dart';
@@ -453,7 +454,69 @@ class EnrollRefused implements Exception {
 }
 
 /// Verified badge tiers per pubkey, keeping the strongest seen so senders stay verified without the tag.
+const Set<int> _liveOnlyKinds = {
+  EventKind.channelTyping,
+  EventKind.channelReceipt,
+};
+const Set<int> _transferKinds = {
+  EventKind.p2pSignaling,
+  EventKind.p2pFileStatus,
+};
+const Set<String> _nymTopics = {
+  AppDataTopic.poll,
+  AppDataTopic.pollVote,
+  AppDataTopic.presence,
+  AppDataTopic.vouches,
+};
+const int kNymOnlyStrictFromSec = 1801440000;
+
+bool isNymOnlyEvent(int kind, List<List<String>> tags) {
+  if (_liveOnlyKinds.contains(kind) || _transferKinds.contains(kind)) {
+    return true;
+  }
+  if (kind != EventKind.appData) return false;
+  for (final t in tags) {
+    if (t.length > 1 && t[0] == 't') return _nymTopics.contains(t[1]);
+  }
+  return false;
+}
+
 class AttestRegistry {
+  static const int _badWindowMs = 10000;
+  static const int _badMax = 40;
+  int _badAt = 0;
+  int _badCount = 0;
+
+  bool acceptsNymOnly(
+    NostrEvent event, {
+    required String authorityPubkey,
+    required bool Function(String pubkey) trusted,
+    DateTime? now,
+  }) {
+    if (!isNymOnlyEvent(event.kind, event.tags)) return true;
+    if (authorityPubkey.length != 64) return true;
+    if (!_liveOnlyKinds.contains(event.kind) &&
+        event.createdAt < kNymOnlyStrictFromSec) {
+      return true;
+    }
+    if (_tiers.containsKey(event.pubkey) || trusted(event.pubkey)) return true;
+    if (AttestBadge.badgeFromTags(event.tags) == null) return false;
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    if (nowMs - _badAt >= _badWindowMs) {
+      _badAt = nowMs;
+      _badCount = 0;
+    }
+    if (_badCount >= _badMax) return false;
+    final atMs = event.createdAt * 1000 < nowMs ? event.createdAt * 1000 : nowMs;
+    if (ingest(event, authorityPubkey,
+            now: DateTime.fromMillisecondsSinceEpoch(atMs)) !=
+        null) {
+      return true;
+    }
+    _badCount++;
+    return false;
+  }
+
   final Map<String, AttestTier> _tiers = <String, AttestTier>{};
   final Map<String, AttestTier?> _badgeCache = <String, AttestTier?>{};
 
@@ -470,7 +533,9 @@ class AttestRegistry {
     if (badge == null) return null;
 
     // Keyed by authority too, so misses before enrollment don't outlive the key's arrival.
-    final cacheKey = '$authorityPubkey|${event.pubkey}|$badge';
+    final day =
+        (now ?? DateTime.now()).millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    final cacheKey = '$day|$authorityPubkey|${event.pubkey}|$badge';
     final AttestTier? tier;
     if (_badgeCache.containsKey(cacheKey)) {
       tier = _badgeCache[cacheKey];
@@ -504,5 +569,7 @@ class AttestRegistry {
   void clear() {
     _tiers.clear();
     _badgeCache.clear();
+    _badAt = 0;
+    _badCount = 0;
   }
 }

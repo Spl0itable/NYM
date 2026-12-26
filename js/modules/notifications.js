@@ -110,7 +110,7 @@ Object.assign(NYM.prototype, {
             || seenNow
             || receivedAt <= (this.notificationLastReadTime || 0)
             || this._notificationAlreadySeen(channelInfo, this._notifReadTs(entry), true);
-        if (entry.viewed) this._rememberNotificationSeen(entry);
+        if (entry.viewed) this._rememberNotificationSeen(entry, true, !seenNow);
         if (seenNow) this._noteThreadRead(channelInfo, ts);
         this.notificationHistory.push(entry);
         const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
@@ -510,7 +510,7 @@ Object.assign(NYM.prototype, {
         entry.viewed = this._isNotificationSeen(entry)
             || receivedAt <= (this.notificationLastReadTime || 0)
             || this._notificationAlreadySeen(channelInfo, ts);
-        if (entry.viewed) this._rememberNotificationSeen(entry);
+        if (entry.viewed) this._rememberNotificationSeen(entry, true, true);
         this.notificationHistory.push(entry);
         this.notificationHistory = this.notificationHistory.filter(n => n.timestamp > cutoff24h);
         this._saveNotificationHistorySoon();
@@ -621,7 +621,7 @@ Object.assign(NYM.prototype, {
         const merged = this._notifMergeEntries(cur, entry);
         list[i] = merged;
         if (JSON.stringify(merged) !== before) {
-            if (merged.viewed) this._rememberNotificationSeen(merged);
+            if (merged.viewed) this._rememberNotificationSeen(merged, true, true);
             this._saveNotificationHistorySoon();
             this._refreshNotificationsModalIfOpen();
         }
@@ -646,7 +646,7 @@ Object.assign(NYM.prototype, {
             else if (keys.length && !n.channelInfo) n.quoted = keys;
             const held = this._notifQuoted(n.channelInfo).length ? this._notifQuoted(n.channelInfo) : this._notifQuoted(n);
             if (typeof body === 'string' && body && n.locked !== true) n.body = this._notifPreviewText(this._notifCleanBody(body, keys.length ? keys : held));
-            if (n.viewed) this._rememberNotificationSeen(n, false);
+            if (n.viewed) this._rememberNotificationSeen(n, false, true);
             hit = true;
         }
         if (!hit) return false;
@@ -721,7 +721,7 @@ Object.assign(NYM.prototype, {
             .filter((n) => n.timestamp > cutoff);
         let seenAdded = false;
         for (const n of merged) {
-            if (n.viewed) seenAdded = this._rememberNotificationSeen(n, false) || seenAdded;
+            if (n.viewed) seenAdded = this._rememberNotificationSeen(n, false, true) || seenAdded;
         }
         if (seenAdded) this._saveSeenNotificationKeys();
         if (JSON.stringify(merged) === before) return false;
@@ -905,12 +905,17 @@ Object.assign(NYM.prototype, {
         return !!(key && this.seenNotificationKeys.has(key));
     },
 
-    _rememberNotificationSeen(n, save = true) {
+    _rememberNotificationSeen(n, save = true, derived = false) {
         const key = this._notificationSeenKey(n);
         if (!key) return false;
         if (!this.seenNotificationKeys) this.seenNotificationKeys = new Map();
         if (this.seenNotificationKeys.has(key)) return false;
         this.seenNotificationKeys.set(key, n.timestamp || Date.now());
+        const convKey = derived ? '' : this._notificationConvKey(n.channelInfo);
+        if (derived || (convKey && typeof this._readMarkQuiet === 'function' && this._readMarkQuiet(convKey))) {
+            if (!this._seenKeysDerived) this._seenKeysDerived = new Set();
+            this._seenKeysDerived.add(key);
+        }
         if (save) this._saveSeenNotificationKeys();
         return true;
     },
@@ -1069,6 +1074,7 @@ Object.assign(NYM.prototype, {
             this._saveNotificationHistory();
             this._updateNotificationBadge();
             this._refreshNotificationsModalIfOpen();
+            if (typeof this._syncReadStateToD1 === 'function') this._syncReadStateToD1(false, convKey);
             if (typeof this._debouncedNostrSettingsSave === 'function') this._debouncedNostrSettingsSave(4000);
         }
         if (typeof this._refreshThreadNewMarks === 'function') this._refreshThreadNewMarks();
@@ -1134,6 +1140,7 @@ Object.assign(NYM.prototype, {
             this._saveNotificationHistory();
             this._updateNotificationBadge();
             this._refreshNotificationsModalIfOpen();
+            if (typeof this._syncReadStateToD1 === 'function') this._syncReadStateToD1(false, convKey);
             if (typeof this._debouncedNostrSettingsSave === 'function') this._debouncedNostrSettingsSave(4000);
         }
     },
@@ -1163,15 +1170,58 @@ Object.assign(NYM.prototype, {
             this._saveNotificationHistory();
             this._updateNotificationBadge();
             this._refreshNotificationsModalIfOpen();
+            if (typeof this._syncReadStateToD1 === 'function') this._syncReadStateToD1(false, convKey);
             if (typeof this._debouncedNostrSettingsSave === 'function') this._debouncedNostrSettingsSave(4000);
         }
     },
 
-    markAllNotificationsRead() {
-        if (!Array.isArray(this.notificationHistory)) return;
+    _markSyncedConversationsSeen(advanced) {
+        if (!Array.isArray(this.notificationHistory) || !this.notificationHistory.length) return;
+        const marks = new Map(advanced);
         let changed = false;
         for (const n of this.notificationHistory) {
+            if (!n || n.viewed) continue;
+            const { key, root } = this._notifEvent(n.channelInfo);
+            const at = key && !root ? marks.get(key) || 0 : 0;
+            if (!at || Math.floor((n.timestamp || 0) / 1000) > at) continue;
+            n.viewed = true;
+            this._rememberNotificationSeen(n, false, true);
+            changed = true;
+        }
+        if (!changed) return;
+        this._saveSeenNotificationKeys();
+        this._saveNotificationHistory();
+        this._updateNotificationBadge();
+        this._refreshNotificationsModalIfOpen();
+    },
+
+    _sidebarUnreadKeys() {
+        const keys = [];
+        if (this._readStateKnown === false) return keys;
+        const closed = typeof this.isConversationLocked === 'function' && !(typeof this.chatLockUnlocked === 'function' && this.chatLockUnlocked());
+        for (const [k, v] of (this.unreadCounts || [])) {
+            if (k && v > 0 && !(closed && this.isConversationLocked(k))) keys.push(k);
+        }
+        return keys;
+    },
+
+    _markAllChatsRead() {
+        const at = Math.floor(Date.now() / 1000);
+        const keys = this._sidebarUnreadKeys();
+        for (const k of keys) this.clearUnreadCount(k);
+        if (typeof this._cnMentions !== 'function' || typeof this._cnPruneRemoteRead !== 'function') return;
+        const chats = (this._cnMentions() || {}).chats || {};
+        const marked = Object.keys(chats).map((k) => [k, at]);
+        if (marked.length) this._cnPruneRemoteRead(marked);
+    },
+
+    markAllNotificationsRead() {
+        const nowSec = Math.floor(Date.now() / 1000);
+        let changed = false;
+        for (const n of (this.notificationHistory || [])) {
             if (!n || n.viewed === true) continue;
+            const { key, root } = this._notifEvent(n.channelInfo);
+            if (key && root) this._setThreadLastRead(key, root, nowSec);
             n.viewed = true;
             this._rememberNotificationSeen(n, false);
             changed = true;
@@ -1179,15 +1229,17 @@ Object.assign(NYM.prototype, {
         const btn = document.getElementById('markAllNotificationsReadBtn');
         if (btn) btn.classList.add('nm-hidden');
         if (this._notifNewKeys) this._notifNewKeys.clear();
-        if (!changed) return;
-        this._saveSeenNotificationKeys();
-        this._saveNotificationHistory();
-        this._updateNotificationBadge();
+        this._markAllChatsRead();
         const body = document.getElementById('notificationsModalBody');
         if (body) {
             body.querySelectorAll('.notification-item-unread')
                 .forEach(el => el.classList.remove('notification-item-unread'));
         }
+        if (!changed) return;
+        this._saveSeenNotificationKeys();
+        this._saveNotificationHistory();
+        this._updateNotificationBadge();
+        if (typeof this._syncReadStateToD1 === 'function') this._syncReadStateToD1();
         if (typeof this._debouncedNostrSettingsSave === 'function') this._debouncedNostrSettingsSave(2000, { wanted: true });
     },
 
@@ -1464,7 +1516,7 @@ Object.assign(NYM.prototype, {
         if (typeof this._ensureBubbleRelativeTimer === 'function') this._ensureBubbleRelativeTimer();
         this._markListedNotificationsSeen(recent);
         const markAllBtn = document.getElementById('markAllNotificationsReadBtn');
-        if (markAllBtn) markAllBtn.classList.toggle('nm-hidden', !recent.some(n => !n.viewed));
+        if (markAllBtn) markAllBtn.classList.toggle('nm-hidden', !recent.some(n => !n.viewed) && !this._sidebarUnreadKeys().length);
     },
 
     _bindNotificationTimeLongPress(timeEl) {
@@ -1532,6 +1584,7 @@ Object.assign(NYM.prototype, {
         this._saveSeenNotificationKeys();
         if (typeof this._saveNotificationHistory === 'function') this._saveNotificationHistory();
         this._updateNotificationBadge();
+        if (typeof this._syncReadStateToD1 === 'function') this._syncReadStateToD1();
         if (typeof this._debouncedNostrSettingsSave === 'function') this._debouncedNostrSettingsSave(2000);
     },
 

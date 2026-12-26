@@ -47,6 +47,7 @@ import '../../nymbot/nymbot_threads.dart' show threadChainFor;
 import '../../shop/cosmetics.dart';
 import '../../toasts/toast_center.dart';
 import '../expanded_messages.dart';
+import '../../zaps/ln_invoice_card.dart';
 import '../nostr_ref_card.dart';
 import '../inline_network_image.dart';
 import '../media_fallbacks.dart';
@@ -292,6 +293,7 @@ class MessageContent extends ConsumerWidget {
         case CodeBlock():
         case MediaBlock():
         case AudioBlock():
+        case InvoiceBlock():
           break;
       }
     }
@@ -417,6 +419,7 @@ class MessageContent extends ConsumerWidget {
         case CodeBlock():
         case MediaBlock():
         case AudioBlock():
+        case InvoiceBlock():
           break;
       }
     }
@@ -505,6 +508,8 @@ class MessageContent extends ConsumerWidget {
             items: items, blur: blurImages, scope: hostMessageId);
       case AudioBlock():
         return audioOrMediaNote(block);
+      case InvoiceBlock(:final invoice):
+        return LnInvoiceCard(invoice: invoice);
     }
   }
 }
@@ -513,6 +518,7 @@ class MessageContent extends ConsumerWidget {
 double _blockMargin(FormatBlock block) => switch (block) {
       MediaBlock() ||
       AudioBlock() ||
+      InvoiceBlock() ||
       CodeBlock() ||
       QuoteBlock() ||
       ListBlock() ||
@@ -536,6 +542,7 @@ double markdownBlockGap(FormatBlock a, FormatBlock b) {
 double _blockEdgeMargin(FormatBlock block) => switch (block) {
       MediaBlock() ||
       AudioBlock() ||
+      InvoiceBlock() ||
       CodeBlock() ||
       QuoteBlock() ||
       ListBlock() ||
@@ -1034,6 +1041,14 @@ class _RichInlineState extends State<_RichInline> {
     }
   }
 
+  TextStyle _linkStyle(BuildContext context, NymColors c, TextStyle base) =>
+      base.merge(TextStyle(
+        color: context.highContrast
+            ? legibleOnAll(c.secondary, [bubbleBgFor(c), c.bg])
+            : c.secondary,
+        decoration: TextDecoration.underline,
+      ));
+
   InlineSpan _span(
     BuildContext context,
     NymColors c,
@@ -1147,12 +1162,7 @@ class _RichInlineState extends State<_RichInline> {
           ),
         );
       case LinkNode(:final url, :final shown, :final children):
-        final linkStyle = base.merge(TextStyle(
-          color: context.highContrast
-              ? legibleOnAll(c.secondary, [bubbleBgFor(c), c.bg])
-              : c.secondary,
-          decoration: TextDecoration.underline,
-        ));
+        final linkStyle = _linkStyle(context, c, base);
         if (children != null && children.isNotEmpty) {
           return TextSpan(children: [
             for (final ch in children)
@@ -1181,11 +1191,9 @@ class _RichInlineState extends State<_RichInline> {
           ),
         );
       case ChannelRefNode(:final name, :final isGeohash):
-        // Underlined in the body color, with no fill.
         return TextSpan(
           text: '#$name',
-          style:
-              base.merge(const TextStyle(decoration: TextDecoration.underline)),
+          style: _linkStyle(context, c, base),
           recognizer: onChannelRef == null
               ? null
               : _ChannelRefTap(name, isGeohash, onChannelRef!),
@@ -1226,10 +1234,7 @@ class _RichInlineState extends State<_RichInline> {
         // Plain underlined secondary text with the full URL label.
         return TextSpan(
           text: label,
-          style: base.merge(TextStyle(
-            color: c.secondary,
-            decoration: TextDecoration.underline,
-          )),
+          style: _linkStyle(context, c, base),
           recognizer:
               onChannelRef == null ? null : _ChannelLinkTap(ref, onChannelRef!),
         );
@@ -1237,6 +1242,11 @@ class _RichInlineState extends State<_RichInline> {
         return WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: _InviteChip(name: name, token: token, size: size),
+        );
+      case LnInvoiceNode(:final invoice):
+        return WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: LnInvoiceChip(invoice: invoice, size: size),
         );
       case CallLinkChip(:final name, :final video, :final token):
         return WidgetSpan(
@@ -2966,6 +2976,7 @@ int _blockTextLength(FormatBlock block) {
       return _quoteTextLength(block);
     case MediaBlock():
     case AudioBlock():
+    case InvoiceBlock():
       return 0;
   }
 }
@@ -3058,6 +3069,10 @@ void _appendBlockText(StringBuffer buf, FormatBlock block) {
     case MediaBlock():
     case AudioBlock():
       break;
+    case InvoiceBlock(:final invoice):
+      buf
+        ..write(invoice.pr)
+        ..write(' ');
   }
 }
 
@@ -3092,6 +3107,8 @@ void _appendInlineText(StringBuffer buf, InlineNode node) {
       buf.write(label);
     case NostrRefNode(:final token):
       buf.write(token);
+    case LnInvoiceNode(:final invoice):
+      buf.write(invoice.pr);
     case CustomEmojiNode():
     case GroupInviteChip():
       break;
@@ -3510,6 +3527,8 @@ class _QuoteBox extends ConsumerWidget {
         return _MediaGallery(items: items, blur: blurMedia, scope: scope);
       case AudioBlock():
         return audioOrMediaNote(child);
+      case InvoiceBlock(:final invoice):
+        return LnInvoiceCard(invoice: invoice);
     }
   }
 }

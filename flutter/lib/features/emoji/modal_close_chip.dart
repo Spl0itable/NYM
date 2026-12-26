@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'picker_sheet.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../widgets/common/hit_slop.dart';
 import '../../widgets/common/nym_sheet.dart';
@@ -40,8 +41,8 @@ class _ModalCloseChipState extends State<ModalCloseChip> {
           child: GestureDetector(
             onTap: widget.onTap,
             child: Container(
-              width: 28,
-              height: 28,
+              width: PickerSheetScope.of(context) ? 40 : 28,
+              height: PickerSheetScope.of(context) ? 40 : 28,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
@@ -56,7 +57,7 @@ class _ModalCloseChipState extends State<ModalCloseChip> {
               ),
               child: Icon(
                 Icons.close,
-                size: 14,
+                size: PickerSheetScope.of(context) ? 18 : 14,
                 color: _hover ? c.danger : c.textDim,
               ),
             ),

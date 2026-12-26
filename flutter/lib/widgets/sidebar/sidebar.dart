@@ -45,6 +45,7 @@ import '../../models/channel.dart';
 import '../../models/group.dart';
 import '../../models/message.dart';
 import '../../models/user.dart';
+import '../../services/tor/tor_route.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../features/layout/layout_model.dart' show kPhoneMax;
@@ -1413,6 +1414,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
                                     .users[self]
                                     ?.profile
                                     ?.picture,
+                                ring: c.avatarRing,
                               ),
                               const SizedBox(width: 10),
                               Expanded(
@@ -1456,7 +1458,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
 
   List<DuoRailItem> _railItems(BuildContext context) {
     final unread =
-        ref.watch(notificationHistoryProvider.select((s) => s.unread));
+        ref.watch(bellUnreadProvider);
     final notifEnabled =
         ref.watch(settingsProvider.select((s) => s.notificationsEnabled));
     final missedCalls = ref.watch(callHistoryMissedProvider);
@@ -1584,7 +1586,9 @@ class _ConnectionStatusIndicator extends StatelessWidget {
                 {'count': connectedCount}))
         : down
             ? tr('Offline')
-            : tr('Connecting...');
+            : TorRoute.enabled && !TorRoute.ready
+                ? tr('Connecting to Tor…')
+                : tr('Connecting...');
     final dotColor = connected ? c.primary : (down ? c.textDim : c.warning);
     return _StatusRow(
       key: TutorialTargets.keyFor(TutorialTarget.statusIndicator),
@@ -1765,6 +1769,7 @@ class _MeshStatusIndicator extends ConsumerWidget {
         : null;
     final color = active ? c.primary : c.textDim;
     return _StatusRow(
+      key: TutorialTargets.keyFor(TutorialTarget.meshIndicator),
       selected: ref.watch(meshScreenOpenProvider),
       rowKey: const ValueKey('sidebarMeshRow'),
       onTap: () {
@@ -1796,7 +1801,7 @@ class _SidebarActions extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
     final unread =
-        ref.watch(notificationHistoryProvider.select((s) => s.unread));
+        ref.watch(bellUnreadProvider);
     final notifEnabled =
         ref.watch(settingsProvider.select((s) => s.notificationsEnabled));
     final missedCalls = ref.watch(callHistoryMissedProvider);
@@ -1915,7 +1920,7 @@ class _ActionButtonState extends State<_ActionButton> {
             ? Colors.black.withValues(alpha: 0.05)
             : c.primaryA(0.1))
         : Colors.transparent;
-    final fg = c.isLight || _hover ? c.primary : c.text;
+    final fg = _hover ? c.primary : c.textDim;
     return Expanded(
       child: MouseRegion(
         onEnter: (_) => setState(() => _hover = true),
@@ -3320,7 +3325,7 @@ class _IdentityBellState extends ConsumerState<_IdentityBell> {
   Widget build(BuildContext context) {
     final c = context.nym;
     final unread =
-        ref.watch(notificationHistoryProvider.select((s) => s.unread));
+        ref.watch(bellUnreadProvider);
     final enabled =
         ref.watch(settingsProvider.select((s) => s.notificationsEnabled));
     final count = enabled ? unread : 0;

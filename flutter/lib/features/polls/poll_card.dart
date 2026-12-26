@@ -879,13 +879,8 @@ class _VoterStack extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         for (final pk in visible)
-          Container(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: c.glassBorder),
-            ),
-            child: NymAvatar(seed: pk, size: 20, imageUrl: avatarFor(pk)),
-          ),
+          NymAvatar(
+              seed: pk, size: 20, imageUrl: avatarFor(pk), ring: c.avatarRing),
         if (extra > 0)
           Padding(
             padding: const EdgeInsets.only(left: 2),
@@ -1135,7 +1130,10 @@ class _PollVotersModal extends ConsumerWidget {
         child: Row(
           children: [
             NymAvatar(
-                seed: pk, size: 18, imageUrl: users[pk]?.profile?.picture),
+                seed: pk,
+                size: 18,
+                imageUrl: users[pk]?.profile?.picture,
+                ring: context.nym.avatarRing),
             const SizedBox(width: 6),
             Expanded(
               child: Align(

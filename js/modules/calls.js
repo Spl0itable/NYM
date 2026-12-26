@@ -101,7 +101,8 @@ Object.assign(NYM.prototype, {
     },
 
     async startCall(kind) {
-        if (!this.connected || !this.pubkey) {
+        const offline = !this.connected;
+        if (!this.pubkey || (offline && !this._callMeshOn())) {
             this.displaySystemMessage('Must be connected to start a call');
             return;
         }
@@ -133,7 +134,12 @@ Object.assign(NYM.prototype, {
         } else {
             return;
         }
+        if (offline && !targets.some(pk => this._callMeshPeer(pk))) {
+            this.displaySystemMessage('You are offline and nobody you are calling is in range of the Bluetooth mesh');
+            return;
+        }
 
+        this._warmCallRelays();
         this._callStarting = true;
         let stream;
         try { stream = await this._getLocalMedia(kind); } finally { this._callStarting = false; }
@@ -162,7 +168,7 @@ Object.assign(NYM.prototype, {
         if (typeof this._chBegin === 'function') this._chBegin(this.activeCall, 'out', isGroup ? '' : targets[0]);
 
         this._broadcastCallSignal(targets, { type: 'invite', callId, kind, isGroup, groupId, members: this.activeCall.members });
-        this._ringWakes(targets);
+        if (!offline) this._ringWakes(targets);
         this._showCallOverlay();
         this._setCallStatus(isGroup ? 'Ringing group…' : 'Calling…');
         this._startRingback();
@@ -178,6 +184,12 @@ Object.assign(NYM.prototype, {
 
     async _sendCallSignal(targetPubkey, payload) {
         if (this._callPeerBlocked(targetPubkey)) return;
+        const near = this._callMeshPeer(targetPubkey);
+        if (near) {
+            payload = { ...payload, sid: this._genCallId() };
+            this._mesh.sendCallSignal(near.peerID, { ...payload, nym: this.nym, t: Math.floor(Date.now() / 1000) }).catch(() => { });
+            if (!this.connected) return;
+        }
         if (!this._canSendGiftWraps()) {
             console.error('Call signal error: gift-wrap signing unavailable');
             return;
@@ -302,7 +314,8 @@ Object.assign(NYM.prototype, {
         if (this._callSignalExpired(event.tags, Math.floor(Date.now() / 1000))) return;
         let data;
         try { data = JSON.parse(event.content); } catch (e) { return; }
-        if (data && data.wake !== undefined) this._rememberWake(sender, data.wake);
+        if (!data || this._callSignalSeen(sender, data.sid)) return;
+        if (data.wake !== undefined) this._rememberWake(sender, data.wake);
         switch (data.type) {
             case 'invite': this._onCallInvite(sender, data, event); break;
             case 'accept': this._onCallAccept(sender, data); break;
@@ -314,6 +327,7 @@ Object.assign(NYM.prototype, {
             case 'ice': this._onCallIce(sender, data); break;
             case 'share': this._onCallShare(sender, data); break;
             case 'video': this._onCallVideo(sender, data); break;
+            case 'mute': this._onCallMute(sender, data); break;
             case 'present-state': this._onPresentState(sender, data); break;
             case 'present-request': this._onPresentRequest(sender, data); break;
             case 'reaction': this._onCallReaction(sender, data); break;
@@ -506,6 +520,7 @@ Object.assign(NYM.prototype, {
             this.acceptCall();
             return;
         }
+        this._warmCallRelays();
         this._showIncomingCallUI();
         this._startRingtone();
         this.incomingCall.timeout = setTimeout(() => {
@@ -767,7 +782,7 @@ Object.assign(NYM.prototype, {
         if (this._callPeerBlocked(peerPubkey)) return;
         if (this.activeCall.peers.has(peerPubkey)) return;
 
-        const pc = new RTCPeerConnection({ iceServers: this.p2pIceServers });
+        const pc = new RTCPeerConnection({ iceServers: this._callIceServers() });
         const early = this.activeCall.earlyIce && this.activeCall.earlyIce.get(peerPubkey);
         if (early) this.activeCall.earlyIce.delete(peerPubkey);
         const entry = {
@@ -776,6 +791,8 @@ Object.assign(NYM.prototype, {
             pendingCandidates: early || [],
             haveRemote: false,
             videoSender: null,
+            audioSender: null,
+            muted: !!(this.activeCall.mutedPeers && this.activeCall.mutedPeers.has(peerPubkey)),
             nym: this._nymForPubkey(peerPubkey)
         };
         if (this.activeCall.peerVideo && this.activeCall.peerVideo.has(peerPubkey)) entry.videoOn = this.activeCall.peerVideo.get(peerPubkey);
@@ -784,7 +801,9 @@ Object.assign(NYM.prototype, {
         this.activeCall.localStream.getTracks().forEach(t => {
             const sender = pc.addTrack(t, this.activeCall.localStream);
             if (t.kind === 'video') entry.videoSender = sender;
+            if (t.kind === 'audio') entry.audioSender = sender;
         });
+        if (this.activeCall.muted) this._sendCallSignal(peerPubkey, { type: 'mute', callId: this.activeCall.callId, on: true });
         if (this.activeCall.sharing && this.activeCall.screenStream) {
             const st = this.activeCall.screenStream.getVideoTracks()[0];
             if (st) {
@@ -813,37 +832,293 @@ Object.assign(NYM.prototype, {
         };
         pc.onconnectionstatechange = () => {
             const ac = this.activeCall;
-            if (ac && !ac.isGroup && ac.peers.get(peerPubkey) === entry) {
-                if (pc.connectionState === 'connected') {
-                    entry.restarting = false;
-                    this._clearCallWatchdog(ac);
-                } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-                    this._armCallWatchdog(ac);
-                    if (!entry.restarting && this.pubkey < peerPubkey) {
-                        entry.restarting = true;
-                        this._makeOffer(peerPubkey, { iceRestart: true });
-                    }
-                }
-            }
-            if (pc.connectionState === 'connected') {
-                this._onPeerConnected();
-            } else if ((pc.connectionState === 'failed' || pc.connectionState === 'closed') && this.activeCall) {
-                if (this.activeCall.isGroup) {
-                    if (pc.connectionState === 'failed') { this._removePeer(peerPubkey); this._renderCallGrid(); }
-                }
-            }
+            if (!ac || ac.peers.get(peerPubkey) !== entry) return;
+            if (pc.connectionState === 'connected') this._onCallPeerUp(ac, entry);
+            else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') this._onCallPeerDown(ac, peerPubkey, entry);
         };
 
         this._renderCallGrid();
 
         if (this.pubkey < peerPubkey) this._makeOffer(peerPubkey);
+        this._tuneCallSenders(this.activeCall);
     },
 
-    async _makeOffer(peerPubkey, opts) {
+    _CALL_RETRY_MS: 7000,
+    _CALL_STATS_MS: 1000,
+    _CALL_SPEAKING_LEVEL: 0.02,
+    _CALL_WEAK_LOSS: 0.08,
+    _CALL_WEAK_RTT: 0.8,
+
+    _onCallPeerUp(ac, entry) {
+        this._stopCallRetry(entry);
+        if (!ac.isGroup) this._clearCallWatchdog(ac);
+        const back = entry.lost;
+        entry.lost = false;
+        this._onPeerConnected();
+        this._watchCallStats(ac);
+        this._tuneCallSenders(ac);
+        if (back) {
+            this._setCallStatus(this._callTimerText());
+            this._renderCallGrid();
+        }
+    },
+
+    _onCallPeerDown(ac, peerPubkey, entry) {
+        const again = entry.lost;
+        entry.lost = true;
+        entry.speaking = false;
+        if (!ac.isGroup) this._armCallWatchdog(ac);
+        else if (!entry.dropTimer) entry.dropTimer = setTimeout(() => this._dropLostCallPeer(ac, peerPubkey, entry), this._CALL_LOST_MS);
+        if (again) return;
+        const offers = this.pubkey < peerPubkey;
+        if (offers) this._makeOffer(peerPubkey, { iceRestart: true });
+        clearInterval(entry.retryTimer);
+        entry.retryTimer = setInterval(() => {
+            if (this.activeCall !== ac || ac.peers.get(peerPubkey) !== entry || !entry.lost) { this._stopCallRetry(entry); return; }
+            this._makeOffer(peerPubkey, { iceRestart: true }, offers);
+        }, this._CALL_RETRY_MS);
+        if (ac.status === 'active') this._setCallStatus(this._callTimerText());
+        this._renderCallGrid();
+    },
+
+    _stopCallRetry(entry) {
+        if (entry.retryTimer) { clearInterval(entry.retryTimer); entry.retryTimer = null; }
+        if (entry.dropTimer) { clearTimeout(entry.dropTimer); entry.dropTimer = null; }
+    },
+
+    _dropLostCallPeer(ac, peerPubkey, entry) {
+        entry.dropTimer = null;
+        if (this.activeCall !== ac || ac.peers.get(peerPubkey) !== entry || !entry.lost) return;
+        this._removePeer(peerPubkey);
+        if (!ac.peers.size && ac.status === 'active' && Date.now() - ac.startedAt > 45000) {
+            this.displaySystemMessage('Call connection lost');
+            this.hangupCall();
+            return;
+        }
+        this._renderCallGrid();
+    },
+
+    _callNetworkChanged() {
+        if (!this.activeCall) return;
+        clearTimeout(this._callNetTimer);
+        this._callNetTimer = setTimeout(() => {
+            const ac = this.activeCall;
+            if (ac) ac.peers.forEach((_e, pk) => this._makeOffer(pk, { iceRestart: true }));
+        }, 800);
+    },
+
+    _watchCallNetwork(on) {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+        const conn = typeof navigator !== 'undefined' ? navigator.connection : null;
+        if (on && !this._callNetWatch) {
+            this._callNetWatch = () => this._callNetworkChanged();
+            window.addEventListener('online', this._callNetWatch);
+            if (conn && typeof conn.addEventListener === 'function') conn.addEventListener('change', this._callNetWatch);
+        } else if (!on && this._callNetWatch) {
+            window.removeEventListener('online', this._callNetWatch);
+            if (conn && typeof conn.removeEventListener === 'function') conn.removeEventListener('change', this._callNetWatch);
+            this._callNetWatch = null;
+            clearTimeout(this._callNetTimer);
+        }
+    },
+
+    _CALL_CAPS: Object.freeze({
+        camera: [[1, 2000000, 30, 1], [2, 1000000, 30, 1], [4, 500000, 24, 2], [6, 300000, 20, 2], [Infinity, 150000, 15, 4]],
+        screen: [[1, 2500000, 15, 1], [4, 1200000, 10, 1], [Infinity, 600000, 8, 1]]
+    }),
+
+    _callSendCap(peers, sharing) {
+        return this._CALL_CAPS[sharing ? 'screen' : 'camera'].find(c => peers <= c[0]);
+    },
+
+    _tuneCallSenders(ac) {
+        if (!ac || this.activeCall !== ac) return;
+        const cap = this._callSendCap(ac.peers.size, ac.sharing);
+        const apply = (sender, set) => {
+            if (!sender || typeof sender.getParameters !== 'function') return;
+            try {
+                const p = sender.getParameters();
+                if (!p.encodings || !p.encodings.length) return;
+                p.encodings.forEach(set);
+                const done = sender.setParameters(p);
+                if (done && done.catch) done.catch(() => { });
+            } catch (e) { }
+        };
+        ac.peers.forEach(entry => {
+            apply(entry.videoSender, e => { e.maxBitrate = cap[1]; e.maxFramerate = cap[2]; e.scaleResolutionDownBy = cap[3]; });
+            apply(entry.audioSender, e => { e.maxBitrate = 48000; });
+        });
+    },
+
+    _callLinkSample(report) {
+        const out = { received: 0, lost: 0, rtt: 0, level: 0 };
+        report.forEach(v => {
+            if (v.type === 'inbound-rtp') {
+                out.received += v.packetsReceived || 0;
+                out.lost += v.packetsLost || 0;
+                if ((v.kind || v.mediaType) === 'audio' && v.audioLevel > out.level) out.level = v.audioLevel;
+            } else if (v.type === 'candidate-pair' && v.nominated && (!v.state || v.state === 'succeeded') && v.currentRoundTripTime > out.rtt) {
+                out.rtt = v.currentRoundTripTime;
+            }
+        });
+        return out;
+    },
+
+    _callLinkWeak(before, now) {
+        if (now.rtt > this._CALL_WEAK_RTT) return true;
+        if (!before) return false;
+        const got = now.received - before.received;
+        const lost = now.lost - before.lost;
+        return got >= 0 && lost > 0 && got + lost >= 20 && lost / (got + lost) > this._CALL_WEAK_LOSS;
+    },
+
+    _watchCallStats(ac) {
+        if (this.activeCall !== ac || ac.statsTimer) return;
+        ac.statsTimer = setInterval(() => this._pollCallStats(ac), this._CALL_STATS_MS);
+    },
+
+    async _pollCallStats(ac) {
+        if (this.activeCall !== ac || ac.polling) return;
+        ac.polling = true;
+        try {
+            for (const [pk, entry] of Array.from(ac.peers.entries())) {
+                if (entry.lost || entry.pc.connectionState !== 'connected' || typeof entry.pc.getStats !== 'function') continue;
+                let now;
+                try { now = this._callLinkSample(await entry.pc.getStats()); } catch (e) { continue; }
+                if (this.activeCall !== ac || ac.peers.get(pk) !== entry) return;
+                entry.weakRuns = this._callLinkWeak(entry.sample, now) ? (entry.weakRuns || 0) + 1 : 0;
+                entry.weak = entry.weakRuns >= 2 || (!!entry.weak && entry.weakRuns > 0);
+                entry.sample = now;
+                const speaking = !entry.muted && now.level > this._CALL_SPEAKING_LEVEL;
+                if (speaking === !!entry.speaking) continue;
+                entry.speaking = speaking;
+                this._markCallTile(pk, entry);
+            }
+        } finally { ac.polling = false; }
+    },
+
+    _markCallTile(pubkey, entry) {
+        const grid = typeof document !== 'undefined' && document.getElementById('callGrid');
+        const tile = grid && grid.querySelector(`[data-tile="pk-${this._safePubkey(pubkey)}"]`);
+        if (!tile) return;
+        tile.classList.toggle('speaking', !!entry.speaking);
+        tile.classList.toggle('muted', !!entry.muted);
+        tile.classList.toggle('lost', !!entry.lost);
+    },
+
+    _onCallMute(sender, data) {
+        const ac = this.activeCall;
+        if (!ac || ac.callId !== data.callId || !this._isCallParticipant(ac, sender)) return;
+        if (!ac.mutedPeers) ac.mutedPeers = new Set();
+        if (data.on === true) ac.mutedPeers.add(sender); else ac.mutedPeers.delete(sender);
+        const entry = ac.peers.get(sender);
+        if (!entry) return;
+        entry.muted = data.on === true;
+        if (entry.muted) entry.speaking = false;
+        this._markCallTile(sender, entry);
+    },
+
+    _callSignalSeen(sender, sid) {
+        if (typeof sid !== 'string' || !sid) return false;
+        if (!this._callSids) this._callSids = new Set();
+        const key = sender + '/' + sid;
+        if (this._callSids.has(key)) return true;
+        this._callSids.add(key);
+        if (this._callSids.size > 600) this._callSids.delete(this._callSids.values().next().value);
+        return false;
+    },
+
+    _callMeshOn() {
+        const mesh = this._mesh;
+        return !!(mesh && mesh.running && !mesh.ghostEnabled && typeof mesh.sendCallSignal === 'function');
+    },
+
+    _callMeshPeer(pubkey) {
+        if (!this._callMeshOn() || !this.meshReachableNow(pubkey)) return null;
+        const peer = this._mesh.peerList.find(p => p && p.nostrPubkey === pubkey);
+        return peer && peer.nostrLinkVerified && ((peer.nymCaps || 0) & 0x10) ? peer : null;
+    },
+
+    _onMeshCallSignal(m) {
+        const mesh = this._mesh;
+        if (!mesh || mesh.ghostEnabled) return;
+        const peer = mesh.peerList.find(p => p && p.peerID === m.senderPeerID);
+        if (!peer || !peer.nostrLinkVerified || !peer.nostrPubkey) return;
+        const t = Number(m.signal.t);
+        this.handleCallSignalingEvent({
+            pubkey: peer.nostrPubkey,
+            created_at: Number.isFinite(t) && t > 0 ? Math.floor(t) : Math.floor(Date.now() / 1000),
+            tags: [],
+            content: JSON.stringify(m.signal)
+        });
+    },
+
+    _callIceServers() {
+        const r = this._callRelays;
+        return r && Date.now() < r.until && r.list.length ? [...this.p2pIceServers, ...r.list] : this.p2pIceServers;
+    },
+
+    _cleanCallRelays(list) {
+        const out = [];
+        for (const s of Array.isArray(list) ? list : []) {
+            if (!s || typeof s !== 'object') continue;
+            const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(u => typeof u === 'string' && /^turns?:\S+$/.test(u));
+            if (urls.length && typeof s.username === 'string' && typeof s.credential === 'string') out.push({ urls, username: s.username, credential: s.credential });
+        }
+        return out;
+    },
+
+    _warmCallRelays() {
+        const r = this._callRelays;
+        if ((r && Date.now() < r.until) || this._callRelaysLoading || !this.connected || typeof this._storageApiRequest !== 'function') return;
+        this._callRelaysLoading = this._storageApiRequest('call-ice', {}, false).then(d => {
+            const list = this._cleanCallRelays(d && d.iceServers);
+            const keep = list.length ? Math.max(600000, (Number(d.ttl) || 0) * 500) : 600000;
+            this._callRelays = { list, until: Date.now() + keep };
+            if (!list.length || !this.activeCall) return;
+            this.activeCall.peers.forEach(entry => { try { entry.pc.setConfiguration({ iceServers: this._callIceServers() }); } catch (e) { } });
+        }).catch(() => {
+            this._callRelays = { list: [], until: Date.now() + 30000 };
+        }).finally(() => { this._callRelaysLoading = null; });
+    },
+
+    async _holdCallScreen(on) {
+        const want = !!on && typeof navigator !== 'undefined' && !!navigator.wakeLock && document.visibilityState === 'visible';
+        this._callScreenWanted = want;
+        if (!want) {
+            const held = this._callScreenLock;
+            this._callScreenLock = null;
+            if (held) { try { await held.release(); } catch (e) { } }
+            return;
+        }
+        if (this._callScreenLock || this._callScreenAsking) return;
+        this._callScreenAsking = true;
+        try {
+            const lock = await navigator.wakeLock.request('screen');
+            if (!this._callScreenWanted) { lock.release().catch(() => { }); return; }
+            this._callScreenLock = lock;
+            lock.addEventListener('release', () => { if (this._callScreenLock === lock) this._callScreenLock = null; });
+        } catch (e) { } finally { this._callScreenAsking = false; }
+    },
+
+    _syncCallScreen() {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        const ac = this.activeCall;
+        if (ac && !this._callScreenWatch) {
+            this._callScreenWatch = () => this._syncCallScreen();
+            document.addEventListener('visibilitychange', this._callScreenWatch);
+        } else if (!ac && this._callScreenWatch) {
+            document.removeEventListener('visibilitychange', this._callScreenWatch);
+            this._callScreenWatch = null;
+        }
+        this._holdCallScreen(!!ac && (ac.kind === 'video' || ac.sharing || ac.sharingPeers.size > 0));
+    },
+
+    async _makeOffer(peerPubkey, opts, force) {
         const ac = this.activeCall;
         const entry = ac && ac.peers.get(peerPubkey);
         if (!entry) return;
-        if (opts && opts.iceRestart && entry.pc.signalingState !== 'stable') return;
+        if (opts && opts.iceRestart && entry.pc.signalingState !== 'stable' && !(force && entry.pc.signalingState === 'have-local-offer')) return;
         try {
             this._askForVideo(ac, entry);
             const offer = await entry.pc.createOffer(opts || undefined);
@@ -978,8 +1253,10 @@ Object.assign(NYM.prototype, {
         if (!this.activeCall) return;
         const entry = this.activeCall.peers.get(peerPubkey);
         if (entry) {
+            this._stopCallRetry(entry);
             try { entry.pc.close(); } catch (e) { }
             this.activeCall.peers.delete(peerPubkey);
+            this._tuneCallSenders(this.activeCall);
         }
         this._clearCallChatTyping(peerPubkey);
     },
@@ -1003,7 +1280,9 @@ Object.assign(NYM.prototype, {
             for (const entry of ac.peers.values()) {
                 if (entry.pc.connectionState === 'connected') return;
             }
-            this.displaySystemMessage('Call connection lost');
+            this.displaySystemMessage(!this.connected && ac.status !== 'active'
+                ? 'Could not connect. Without internet, calls here need both of you on the same Wi-Fi or hotspot.'
+                : 'Call connection lost');
             this.hangupCall();
         }, this._CALL_LOST_MS);
     },
@@ -1034,8 +1313,9 @@ Object.assign(NYM.prototype, {
             if (typeof this._chFinish === 'function') this._chFinish(ac);
             if (ac.ringTimeout) clearTimeout(ac.ringTimeout);
             if (ac.timerInterval) clearInterval(ac.timerInterval);
+            if (ac.statsTimer) clearInterval(ac.statsTimer);
             this._clearCallWatchdog(ac);
-            ac.peers.forEach(entry => { try { entry.pc.close(); } catch (e) { } });
+            ac.peers.forEach(entry => { this._stopCallRetry(entry); try { entry.pc.close(); } catch (e) { } });
             ac.peers.clear();
             if (ac.chatTypers) { ac.chatTypers.forEach(e => { if (e.timeout) clearTimeout(e.timeout); }); ac.chatTypers.clear(); }
             if (this._callTypingStopTimer) { clearTimeout(this._callTypingStopTimer); this._callTypingStopTimer = null; }
@@ -1047,6 +1327,8 @@ Object.assign(NYM.prototype, {
         this._stopRingtone();
         this._stopRingback();
         this._hideCallOverlay();
+        this._watchCallNetwork(false);
+        this._syncCallScreen();
         this._callStateChanged();
     },
 
@@ -1155,6 +1437,11 @@ Object.assign(NYM.prototype, {
             btn.classList.toggle('active', this.activeCall.muted);
             btn.title = this.activeCall.muted ? 'Unmute microphone' : 'Mute microphone';
         }
+        const ac = this.activeCall;
+        const mine = document.querySelector('#callGrid [data-tile="local"]');
+        if (mine) mine.classList.toggle('muted', ac.muted);
+        this._syncCallMini();
+        this._broadcastCallSignal(ac.members.filter(pk => pk !== this.pubkey), { type: 'mute', callId: ac.callId, on: ac.muted });
     },
 
     async toggleCallVideo() {
@@ -1236,6 +1523,7 @@ Object.assign(NYM.prototype, {
         this._refreshCallTitle();
         this._updateCallVideoBtn();
         this._updateCameraSwitchBtn();
+        this._tuneCallSenders(this.activeCall);
         this._renderCallGrid();
     },
 
@@ -1399,7 +1687,7 @@ Object.assign(NYM.prototype, {
         const peer = this.activeCall.members.find(pk => pk !== this.pubkey);
         if (fetch && peer && typeof this.ensureListProfiles === 'function') this.ensureListProfiles(null, [peer], () => this._refreshCallTitle({ noFetch: true }));
         const avatar = `<img src="${this.escapeHtml(this.getAvatarUrl(peer))}" class="avatar-message call-title-avatar${this._callMask(peer) ? '' : (typeof this._ringPeek === 'function' ? this._ringPeek(peer) : '')}" data-avatar-pubkey="${this._safePubkey(peer)}" alt="" decoding="async" loading="lazy">`;
-        return `${prefix}<span class="call-title-id">${avatar}<span class="call-title-nym">${this._callNymHtml(peer)}</span></span>`;
+        return `${prefix}<span class="call-title-id">${avatar}<span class="call-title-nym ${typeof this._nickTint === 'function' ? this._nickTint(peer) : ''}">${this._callNymHtml(peer)}</span></span>`;
     },
 
     _refreshCallTitle(opts) {
@@ -1410,7 +1698,9 @@ Object.assign(NYM.prototype, {
     _showCallOverlay() {
         const ov = document.getElementById('callOverlay');
         if (!ov || !this.activeCall) return;
+        ov.classList.remove('minimized');
         ov.classList.add('active');
+        this._syncCallMini();
         const title = document.getElementById('callTitle');
         if (title) title.innerHTML = this._callTitleHtml();
         this._updateCallVideoBtn();
@@ -1429,12 +1719,60 @@ Object.assign(NYM.prototype, {
         this._updateCallControls();
         this._updateCameraSwitchBtn();
         this._updateCallOutputBtn();
+        this._watchCallNetwork(true);
         this._renderCallGrid();
+    },
+
+    minimizeCall() {
+        const ov = document.getElementById('callOverlay');
+        if (!ov || !this.activeCall || !ov.classList.contains('active')) return;
+        ['callChatPanel', 'callReactionsBar', 'callPresenterMenu', 'callOutputMenu'].forEach(id => {
+            const el = document.getElementById(id); if (el) el.classList.remove('active');
+        });
+        this._hideCallMentionAutocomplete();
+        ov.classList.remove('active');
+        ov.classList.add('minimized');
+        this._syncCallMini();
+    },
+
+    restoreCall() {
+        const ov = document.getElementById('callOverlay');
+        if (!ov || !this.activeCall || (ov.classList.contains('active') && !ov.classList.contains('minimized'))) return;
+        ov.classList.remove('minimized');
+        ov.classList.add('active');
+        this._syncCallMini();
+        this._renderCallGrid();
+    },
+
+    _syncCallMini() {
+        const bar = document.getElementById('callMini');
+        if (!bar) return;
+        const ov = document.getElementById('callOverlay');
+        const on = !!(this.activeCall && ov && ov.classList.contains('minimized'));
+        bar.classList.toggle('active', on);
+        if (!on) return;
+        const ac = this.activeCall;
+        const who = document.getElementById('callMiniWho');
+        if (who) who.innerHTML = this._callTitleHtml().replace(/^<span class="call-title-kind">.*?<\/span>/, '');
+        const status = document.getElementById('callStatus');
+        const time = document.getElementById('callMiniStatus');
+        if (time && status) time.textContent = status.textContent;
+        const mute = document.getElementById('callMiniMute');
+        if (mute) {
+            mute.classList.toggle('active', !!ac.muted);
+            mute.setAttribute('aria-label', ac.muted ? 'Unmute microphone' : 'Mute microphone');
+        }
+        const unread = document.getElementById('callMiniUnread');
+        if (unread) {
+            unread.textContent = ac.chatUnread > 9 ? '9+' : String(ac.chatUnread || '');
+            unread.classList.toggle('nm-call-hidden', !ac.chatUnread);
+        }
     },
 
     _hideCallOverlay() {
         const ov = document.getElementById('callOverlay');
-        if (ov) ov.classList.remove('active');
+        if (ov) ov.classList.remove('active', 'minimized');
+        this._syncCallMini();
         this._hideCallMentionAutocomplete();
         const grid = document.getElementById('callGrid');
         if (grid) grid.innerHTML = '';
@@ -1466,7 +1804,15 @@ Object.assign(NYM.prototype, {
             this._ensureTile('pk-' + this._safePubkey(pk), entry.nym, entry.stream, false, pk, this.activeCall.sharingPeers.has(pk));
         });
 
-        grid.dataset.count = String(grid.children.length);
+        this.activeCall.peers.forEach((entry, pk) => this._markCallTile(pk, entry));
+        this._syncCallScreen();
+        const tiles = Array.from(grid.children);
+        grid.dataset.count = String(tiles.length);
+        const mine = tiles.find((t) => t.dataset.tile === 'local');
+        if (mine) mine.classList.toggle('muted', !!this.activeCall.muted);
+        const showing = tiles.some((t) => t.classList.contains('presenting') && !t.classList.contains('no-video'));
+        grid.classList.toggle('showing', showing);
+        grid.classList.toggle('duo', !showing && !this.activeCall.isGroup && this.activeCall.kind === 'video' && tiles.length === 2);
     },
 
     _ensureTile(id, label, stream, isLocal, pubkey, sharing) {
@@ -1480,6 +1826,9 @@ Object.assign(NYM.prototype, {
             const video = document.createElement('video');
             video.autoplay = true;
             video.playsInline = true;
+            const turned = () => tile.classList.toggle('portrait', video.videoHeight > video.videoWidth);
+            video.addEventListener('loadedmetadata', turned);
+            video.addEventListener('resize', turned);
             if (isLocal) video.muted = true;
             else this._applyCallSink(video);
             const av = document.createElement('img');
@@ -1490,10 +1839,19 @@ Object.assign(NYM.prototype, {
             const badge = document.createElement('div');
             badge.className = 'call-tile-badge';
             badge.textContent = 'Presenting';
+            const mic = document.createElement('div');
+            mic.className = 'call-tile-mic';
+            mic.title = 'Microphone off';
+            mic.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" y1="2" x2="22" y2="22"/><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.7"/><path d="M19 10v1a7 7 0 0 1-.9 3.4M5 10v1a7 7 0 0 0 11 5.7M12 18v4"/></svg>';
+            const lost = document.createElement('div');
+            lost.className = 'call-tile-lost';
+            lost.textContent = 'Reconnecting…';
             tile.appendChild(video);
             tile.appendChild(av);
             tile.appendChild(name);
             tile.appendChild(badge);
+            tile.appendChild(mic);
+            tile.appendChild(lost);
             grid.appendChild(tile);
         }
         const video = tile.querySelector('video');
@@ -1645,12 +2003,18 @@ Object.assign(NYM.prototype, {
         if (!this.activeCall || !this.activeCall.startedAt) return 'Connecting…';
         const s = Math.floor((Date.now() - this.activeCall.startedAt) / 1000);
         const m = Math.floor(s / 60);
-        return `${m}:${String(s % 60).padStart(2, '0')}`;
+        const time = `${m}:${String(s % 60).padStart(2, '0')}`;
+        const live = Array.from(this.activeCall.peers.values());
+        if (live.length && live.every(e => e.lost)) return 'Reconnecting…';
+        if (!this.activeCall.isGroup && live.some(e => e.weak)) return this.uiText('{time} · weak connection', { time });
+        return time;
     },
 
     _setCallStatus(t) {
         const el = document.getElementById('callStatus');
         if (el) el.textContent = t;
+        const mini = document.getElementById('callMiniStatus');
+        if (mini) mini.textContent = t;
     },
 
     _initCallExtras(ac) {
@@ -1717,6 +2081,8 @@ Object.assign(NYM.prototype, {
             }
         });
         track.addEventListener('ended', () => this._stopScreenShare());
+        try { track.contentHint = 'detail'; } catch (e) { }
+        this._tuneCallSenders(ac);
         const others = ac.members.filter(pk => pk !== this.pubkey);
         this._broadcastCallSignal(others, { type: 'share', callId: ac.callId, on: true });
         this._updateCallControls();
@@ -1731,6 +2097,7 @@ Object.assign(NYM.prototype, {
         if (ac.screenStream) ac.screenStream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } });
         ac.screenStream = null;
         ac.sharing = false;
+        this._tuneCallSenders(ac);
         const others = ac.members.filter(pk => pk !== this.pubkey);
         this._broadcastCallSignal(others, { type: 'share', callId: ac.callId, on: false });
         this._updateCallControls();
@@ -2128,7 +2495,7 @@ Object.assign(NYM.prototype, {
             if (Array.isArray(shop.cosmetics) && shop.cosmetics.includes('cosmetic-aura-gold')) row.classList.add('cosmetic-aura-gold');
         }
         const n = document.createElement('span');
-        n.className = 'call-chat-from';
+        n.className = `call-chat-from ${isSelf || typeof this._nickTint !== 'function' ? '' : this._nickTint(pubkey)}`.trim();
         n.innerHTML = this._callNymHtml(pubkey, { self: isSelf });
         if (!isSelf && pubkey) {
             n.classList.add('call-clickable-nym');
@@ -2460,6 +2827,7 @@ Object.assign(NYM.prototype, {
 
     _updateCallControls() {
         const ac = this.activeCall;
+        this._syncCallMini();
 
         const switchBtn = document.getElementById('callSwitchCamBtn');
         if (switchBtn) {

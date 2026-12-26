@@ -10,6 +10,7 @@ import '../../widgets/common/nym_sheet.dart';
 import '../../widgets/chat/list_anchor.dart';
 import '../../widgets/nym_icons.dart';
 import '../dm_polls/dm_polls.dart';
+import '../zaps/ln_invoice.dart';
 import '../group_tools/group_tools.dart';
 import '../i18n/i18n.dart';
 import '../layout/layout_model.dart' show mentionSuffixRanges;
@@ -45,7 +46,7 @@ final RegExp _videoUrl = RegExp(
       .join('\n')
       .trim();
   if (unquoted.isNotEmpty) text = unquoted;
-  text = notes.previewText(text, translate);
+  text = labelLnInvoices(notes.previewText(text, translate));
   final thumb = _imageUrl.firstMatch(text)?.group(1);
   text = text
       .replaceAll(_imageUrl, t('Photo'))
@@ -225,7 +226,11 @@ class _Preview extends ConsumerWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          NymAvatar(seed: preview.pubkey, size: 32, imageUrl: preview.avatarUrl),
+          NymAvatar(
+              seed: preview.pubkey,
+              size: 32,
+              imageUrl: preview.avatarUrl,
+              ring: context.nym.avatarRing),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

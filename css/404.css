@@ -1,52 +1,64 @@
 :root {
     --nf-bg: #0a0a0f;
     --nf-primary: #00ff00;
-    --nf-secondary: #00ffff;
+    --nf-secondary: #00d4ff;
     --nf-bright: #00ffaa;
     --nf-dim: #8a8a9a;
+    --nf-text: #e8e8e8;
+    --nf-on-primary: #021a0e;
+    --nf-marks: 0.18;
+    --nf-chip: rgba(255, 255, 255, 0.04);
+    --nf-chip-hover: rgba(255, 255, 255, 0.08);
+    --nf-edge: rgba(255, 255, 255, 0.14);
     --nf-frame: #2f7f4f;
-    --nf-glass-bg: rgba(255, 255, 255, 0.04);
-    --nf-glass-border: rgba(255, 255, 255, 0.1);
-    --nf-glow: rgba(0, 255, 0, 0.18);
     --nf-mono: 'Courier New', 'Consolas', 'Monaco', monospace;
 }
 
 @media (prefers-color-scheme: light) {
     :root {
         --nf-bg: #f5f5f2;
-        --nf-primary: #0a7a2f;
-        --nf-secondary: #0a6b7a;
+        --nf-primary: #007a00;
+        --nf-secondary: #0077a8;
         --nf-bright: #0a5c34;
         --nf-dim: #6b6b78;
+        --nf-text: #222222;
+        --nf-on-primary: #ffffff;
+        --nf-marks: 0.06;
+        --nf-chip: rgba(255, 255, 255, 0.7);
+        --nf-chip-hover: #ffffff;
+        --nf-edge: rgba(15, 23, 42, 0.16);
         --nf-frame: #6ea882;
-        --nf-glass-bg: rgba(0, 0, 0, 0.03);
-        --nf-glass-border: rgba(0, 0, 0, 0.12);
-        --nf-glow: rgba(10, 122, 47, 0.14);
     }
 }
 
 body.nf-light {
     --nf-bg: #f5f5f2;
-    --nf-primary: #0a7a2f;
-    --nf-secondary: #0a6b7a;
+    --nf-primary: #007a00;
+    --nf-secondary: #0077a8;
     --nf-bright: #0a5c34;
     --nf-dim: #6b6b78;
+    --nf-text: #222222;
+    --nf-on-primary: #ffffff;
+    --nf-marks: 0.06;
+    --nf-chip: rgba(255, 255, 255, 0.7);
+    --nf-chip-hover: #ffffff;
+    --nf-edge: rgba(15, 23, 42, 0.16);
     --nf-frame: #6ea882;
-    --nf-glass-bg: rgba(0, 0, 0, 0.03);
-    --nf-glass-border: rgba(0, 0, 0, 0.12);
-    --nf-glow: rgba(10, 122, 47, 0.14);
 }
 
 body.nf-dark {
     --nf-bg: #0a0a0f;
     --nf-primary: #00ff00;
-    --nf-secondary: #00ffff;
+    --nf-secondary: #00d4ff;
     --nf-bright: #00ffaa;
     --nf-dim: #8a8a9a;
+    --nf-text: #e8e8e8;
+    --nf-on-primary: #021a0e;
+    --nf-marks: 0.18;
+    --nf-chip: rgba(255, 255, 255, 0.04);
+    --nf-chip-hover: rgba(255, 255, 255, 0.08);
+    --nf-edge: rgba(255, 255, 255, 0.14);
     --nf-frame: #2f7f4f;
-    --nf-glass-bg: rgba(255, 255, 255, 0.04);
-    --nf-glass-border: rgba(255, 255, 255, 0.1);
-    --nf-glow: rgba(0, 255, 0, 0.18);
 }
 
 * {
@@ -72,19 +84,31 @@ body {
     overflow-x: hidden;
 }
 
-body::before {
+body::before,
+body::after {
     content: '';
     position: fixed;
     inset: 0;
     pointer-events: none;
+}
+
+body::before {
     background:
-        radial-gradient(ellipse at 20% 15%, var(--nf-glow) 0%, transparent 55%),
-        radial-gradient(ellipse at 80% 85%, var(--nf-glow) 0%, transparent 55%);
-    opacity: 0.5;
+        radial-gradient(60rem 38rem at 8% -6%, color-mix(in srgb, var(--nf-primary) 17%, transparent), transparent 70%),
+        radial-gradient(56rem 40rem at 100% 12%, color-mix(in srgb, var(--nf-secondary) 17%, transparent), transparent 70%),
+        radial-gradient(50rem 26rem at 50% 112%, color-mix(in srgb, var(--nf-secondary) 9%, transparent), transparent 70%);
+}
+
+body::after {
+    background: url("/images/setup-hashes.svg") center / 100% 100% no-repeat;
+    opacity: var(--nf-marks);
+    -webkit-mask-image: radial-gradient(ellipse 85% 70% at 50% 40%, #000 15%, transparent 78%);
+    mask-image: radial-gradient(ellipse 85% 70% at 50% 40%, #000 15%, transparent 78%);
 }
 
 .nf {
     position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -110,7 +134,17 @@ body::before {
 .nf-art-404 {
     font-size: min(2.3vw, 15px);
     color: var(--nf-primary);
-    text-shadow: 0 0 12px var(--nf-glow);
+    font-weight: 700;
+    line-height: 1;
+}
+
+@media (forced-colors: none) {
+    .nf-art-404 {
+        background: linear-gradient(135deg, var(--nf-primary), var(--nf-secondary));
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+    }
 }
 
 .nf-art-window {
@@ -197,27 +231,32 @@ body::before {
 }
 
 .nf-btn {
-    display: inline-block;
-    padding: 11px 20px;
-    border: 1px solid var(--nf-glass-border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 48px;
+    padding: 8px 24px;
+    border: 1px solid var(--nf-edge);
     border-radius: 12px;
-    background: var(--nf-glass-bg);
-    color: var(--nf-dim);
-    font-family: var(--nf-mono);
-    font-size: 14px;
-    letter-spacing: 0.5px;
+    background: var(--nf-chip);
+    color: var(--nf-text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.2;
     text-decoration: none;
     cursor: pointer;
     transition: background 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-        border-color 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-        color 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        filter 0.25s cubic-bezier(0.4, 0, 0.2, 1);
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
 }
 
 .nf-btn-primary {
-    border-color: rgb(from var(--nf-primary) r g b / 0.4);
-    color: var(--nf-primary);
+    border-color: transparent;
+    background: linear-gradient(120deg, var(--nf-primary), var(--nf-secondary)) border-box;
+    color: var(--nf-on-primary);
+    box-shadow: 0 12px 32px -14px var(--nf-primary);
 }
 
 .nf-btn:focus-visible {
@@ -226,10 +265,19 @@ body::before {
 }
 
 @media (hover: hover) {
-    .nf-btn:hover {
-        border-color: rgb(from var(--nf-primary) r g b / 0.5);
-        color: var(--nf-bright);
-        background: rgb(from var(--nf-primary) r g b / 0.08);
+    .nf-btn:not(.nf-btn-primary):hover {
+        background: var(--nf-chip-hover);
+    }
+
+    .nf-btn-primary:hover {
+        filter: brightness(1.06);
+    }
+}
+
+@media (forced-colors: active) {
+    body::before,
+    body::after {
+        display: none;
     }
 }
 

@@ -14,6 +14,8 @@ import '../../core/constants/relays.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../core/utils/peer_connection_release.dart';
 import '../../models/group.dart';
+import '../../services/mesh/protocol/mesh_call_payload.dart' show meshCallTag;
+import '../../services/tor/tor_route.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
@@ -25,13 +27,18 @@ import '../notifications/notification_sounds.dart';
 import '../group_tools/group_tools.dart';
 import '../group_tools/group_tools_providers.dart';
 import '../chat_lock/chat_lock_providers.dart';
+import 'call_ip_notice.dart';
 import 'call_history.dart';
 import 'call_history_providers.dart';
+import 'call_mesh.dart';
 import 'call_nym.dart' show callPeerName;
 import 'call_platform.dart';
+import 'call_relays.dart';
 import 'call_signaling.dart';
 import 'call_state.dart';
+import 'call_tuning.dart';
 import 'call_wake.dart';
+import 'mesh_voice_tunnel.dart';
 
 class _Peer {
   _Peer({required this.pc, required this.nym});
@@ -42,9 +49,35 @@ class _Peer {
   final List<RTCIceCandidate> pendingCandidates = [];
   bool haveRemote = false;
   RTCRtpSender? videoSender;
+  RTCRtpSender? audioSender;
   String nym;
   bool connected = false;
-  bool restarting = false;
+  Timer? retryTimer;
+  Timer? dropTimer;
+  bool lost = false;
+  bool muted = false;
+  bool speaking = false;
+  bool weak = false;
+  int weakRuns = 0;
+  LinkSample? sample;
+  MeshVoiceTunnel? tunnel;
+  Timer? tunnelTimer;
+  bool openingTunnel = false;
+  bool viaMesh = false;
+  bool thin = false;
+  String mid = '0';
+
+  void stopTimers() {
+    retryTimer?.cancel();
+    retryTimer = null;
+    dropTimer?.cancel();
+    dropTimer = null;
+    tunnelTimer?.cancel();
+    tunnelTimer = null;
+    tunnel?.close();
+    tunnel = null;
+  }
+
   bool sharing = false; // peer is screen-sharing
   bool? videoOn;
   bool renegotiate = false;
@@ -82,6 +115,10 @@ class _ActiveCall {
   Timer? ringTimeout;
   Timer? timerInterval;
   Timer? lostTimer;
+  Timer? statsTimer;
+  int tuning = 0;
+  bool voiceOnlyTold = false;
+  final Set<String> mutedPeers = {};
   bool viaLink = false;
   final Map<String, List<RTCIceCandidate>> earlyIce = {};
   final List<CallChatMessage> chatLog = [];
@@ -177,6 +214,9 @@ class CallService {
         await reg.sync(self: _self, blocked: _isBlocked);
       };
     } catch (_) {}
+    try {
+      _ref.read(nostrControllerProvider).setCallNetworkHandler(onNetworkChanged);
+    } catch (_) {}
     _ref.listen(appStateProvider, (_, _) => _dropGoneGroup());
     _ref.listen(appStateProvider, (_, _) => _withdrawBlockedWakes());
     // Hydrate seen calls so a call already handled or relay-replayed isn't re-rung.
@@ -230,6 +270,20 @@ class CallService {
 
   @visibleForTesting
   static Duration callLostAfter = const Duration(seconds: 30);
+
+  @visibleForTesting
+  static Duration retryEvery = const Duration(seconds: 7);
+
+  @visibleForTesting
+  static Duration tunnelAfter = const Duration(milliseconds: 3000);
+
+  @visibleForTesting
+  static Duration tunnelAfterOffline = const Duration(milliseconds: 1200);
+
+  @visibleForTesting
+  static Duration statsEvery = const Duration(seconds: 1);
+
+  static const int maxMeshVoicePeers = 3;
 
   final Map<String, Future<void>> _connecting = {};
   bool _starting = false;
@@ -285,6 +339,8 @@ class CallService {
   }
 
   String? _shownIncoming;
+
+  final Set<String> _signalIds = <String>{};
 
   void _syncIncomingUi() {
     final inc = _incoming;
@@ -921,6 +977,19 @@ class CallService {
     for (final t in ac.localStream.getAudioTracks()) {
       t.enabled = !ac.muted;
     }
+    for (final pk in ac.members.where((pk) => pk != _self)) {
+      _send(pk, CallSignal.mute(callId: ac.callId, on: ac.muted));
+    }
+    _publish();
+  }
+
+  void _onMute(String sender, Map<String, dynamic> data) {
+    final ac = _active;
+    if (ac == null || ac.callId != data['callId']) return;
+    if (!ac.members.contains(sender)) return;
+    final on = data['on'] == true;
+    on ? ac.mutedPeers.add(sender) : ac.mutedPeers.remove(sender);
+    ac.peers[sender]?.muted = on;
     _publish();
   }
 
@@ -1022,6 +1091,7 @@ class CallService {
     }
     await _attachLocalPreview(ac.localStream);
     _refreshOngoing(ac);
+    unawaited(_tuneSenders(ac));
     await _videoSpeakerDefault(ac);
     _publish();
   }
@@ -1329,6 +1399,7 @@ class CallService {
     // The container may be tearing down; best-effort.
     try {
       _ref.read(nostrControllerProvider).setCallSignalHandler(null);
+      _ref.read(nostrControllerProvider).setCallNetworkHandler(null);
     } catch (_) {}
     _endCall();
     _localRenderer.dispose();
@@ -1343,6 +1414,13 @@ class CallService {
   }) async {
     if (_starting) {
       _system(tr('Already in a call'));
+      return;
+    }
+    final mesh = _mesh;
+    final offline = mesh?.offline ?? false;
+    if (offline && !targets.any(mesh!.canCall)) {
+      _system(tr(
+          'You are offline and nobody you are calling is in range of the Bluetooth mesh'));
       return;
     }
     _starting = true;
@@ -1372,6 +1450,7 @@ class CallService {
     _active = active;
     _chBegin(active, 'out', isGroup ? '' : targets.first);
     _startOngoing(active);
+    unawaited(_iceServers());
     await _attachLocalPreview(stream);
 
     final invite = CallSignal.invite(
@@ -1384,7 +1463,7 @@ class CallService {
     for (final pk in targets) {
       _send(pk, invite);
     }
-    _ringWakes(targets);
+    if (!offline) _ringWakes(targets);
     _publish(statusText: isGroup ? tr('Ringing group…') : tr('Calling…'));
     _startRingback();
 
@@ -1416,6 +1495,11 @@ class CallService {
     final data = _decodePayload(rumor);
     if (data == null) return;
     if (_isBlocked(sender)) return;
+    final sid = data['sid'];
+    if (sid is String && sid.isNotEmpty) {
+      if (!_signalIds.add('$sender/$sid')) return;
+      if (_signalIds.length > 600) _signalIds.remove(_signalIds.first);
+    }
     if (data.containsKey('wake')) {
       try {
         _ref.read(callWakeBookProvider).remember(_self, sender, data['wake']);
@@ -1476,6 +1560,9 @@ class CallService {
       case 'video':
         _onVideo(sender, data);
         break;
+      case 'mute':
+        _onMute(sender, data);
+        break;
       case 'present-state':
         _onPresentState(sender, data);
         break;
@@ -1513,6 +1600,7 @@ class CallService {
 
   /// Stops the loop and releases the player; safe when not ringing.
   void _stopRingtone() {
+    if (_ringInterval != null) unawaited(_platformOrNull()?.stopTone());
     _ringInterval?.cancel();
     _ringInterval = null;
     final player = _ringPlayer;
@@ -1534,11 +1622,17 @@ class CallService {
   void _playRingBeep() {
     try {
       final wav = _ringWav ??= renderSoundWav(kIncomingCallRingtone);
-      final player =
-          _ringPlayer ??= (AudioPlayer()..setReleaseMode(ReleaseMode.stop));
       // Restart each beep so the cadence is crisp.
       unawaited(() async {
+        if (await (_platformOrNull()?.playTone(wav, ringing: true) ??
+            Future.value(false))) {
+          if (_ringInterval == null) unawaited(_platformOrNull()?.stopTone());
+          return;
+        }
+        if (_ringInterval == null) return;
         try {
+          final player =
+              _ringPlayer ??= (AudioPlayer()..setReleaseMode(ReleaseMode.stop));
           await player.stop();
           await player.play(BytesSource(wav, mimeType: 'audio/wav'));
         } catch (_) {}
@@ -1556,6 +1650,7 @@ class CallService {
   }
 
   void _stopRingback() {
+    if (_ringbackInterval != null) unawaited(_platformOrNull()?.stopTone());
     _ringbackInterval?.cancel();
     _ringbackInterval = null;
     final player = _ringbackPlayer;
@@ -1576,10 +1671,18 @@ class CallService {
     if (kIsWeb) return;
     try {
       final wav = _ringbackWav ??= renderSoundWav(kOutgoingCallRingback);
-      final player = _ringbackPlayer ??=
-          (AudioPlayer()..setReleaseMode(ReleaseMode.stop));
       unawaited(() async {
+        if (await (_platformOrNull()?.playTone(wav, ringing: false) ??
+            Future.value(false))) {
+          if (_ringbackInterval == null) {
+            unawaited(_platformOrNull()?.stopTone());
+          }
+          return;
+        }
+        if (_ringbackInterval == null) return;
         try {
+          final player = _ringbackPlayer ??=
+              (AudioPlayer()..setReleaseMode(ReleaseMode.stop));
           await player.stop();
           await player.play(BytesSource(wav, mimeType: 'audio/wav'));
         } catch (_) {}
@@ -1861,6 +1964,7 @@ class CallService {
       unawaited(answer());
       return;
     }
+    unawaited(_iceServers());
     // Only fresh rings reach here, so no silent call rings.
     _startRingtone();
     inc.timeout = Timer(kCallRingTimeout, () {
@@ -2003,12 +2107,11 @@ class CallService {
         await peer.pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
         peer.renegotiate = true;
       }
-      final sdp = data['sdp'] as Map;
-      await peer.pc.setRemoteDescription(
-          RTCSessionDescription(sdp['sdp'] as String?, sdp['type'] as String?));
-      peer.haveRemote = true;
+      final thin = data['thin'] == true;
+      await _applyRemote(peer, data, thin);
       _noteRemoteSdp(peer, text);
       await _flushCandidates(sender);
+      _addTunnelCandidate(peer);
       final answer = await peer.pc.createAnswer();
       await peer.pc.setLocalDescription(answer);
       _send(
@@ -2017,6 +2120,7 @@ class CallService {
             callId: ac.callId,
             sdpType: answer.type ?? 'answer',
             sdp: answer.sdp ?? '',
+            thin: thin,
           ));
       if (peer.renegotiate) {
         peer.renegotiate = false;
@@ -2025,6 +2129,17 @@ class CallService {
     } catch (e) {
       debugPrint('CallService offer error: $e');
     }
+  }
+
+  Future<void> _applyRemote(
+      _Peer peer, Map<String, dynamic> data, bool thin) async {
+    final sdp = data['sdp'] as Map;
+    final text = sdp['sdp'] as String?;
+    await peer.pc.setRemoteDescription(RTCSessionDescription(
+        thin && text != null ? thinVoiceSdp(text) : text,
+        sdp['type'] as String?));
+    peer.haveRemote = true;
+    peer.mid = firstMid(text);
   }
 
   static String? _sdpText(Map<String, dynamic> data) {
@@ -2075,13 +2190,11 @@ class CallService {
     }
     var applied = false;
     try {
-      final sdp = data['sdp'] as Map;
-      await peer.pc.setRemoteDescription(
-          RTCSessionDescription(sdp['sdp'] as String?, sdp['type'] as String?));
-      peer.haveRemote = true;
-      _noteRemoteSdp(peer, sdp['sdp'] as String?);
+      await _applyRemote(peer, data, data['thin'] == true);
+      _noteRemoteSdp(peer, _sdpText(data));
       applied = true;
       await _flushCandidates(sender);
+      _addTunnelCandidate(peer);
     } catch (e) {
       debugPrint('CallService answer error: $e');
     }
@@ -2166,8 +2279,10 @@ class CallService {
 
   Future<void> _openPeer(_ActiveCall ac, String peerPubkey) async {
     if (fakeMedia != null && peerConnectionFactory == null) return;
+    if (TorRoute.enabled) return;
 
-    final config = <String, dynamic>{'iceServers': IceServers.servers};
+    final config = <String, dynamic>{'iceServers': await _iceServers()};
+    if (_active != ac) return;
     final factory = peerConnectionFactory;
     final pc = factory != null
         ? await factory(config)
@@ -2187,7 +2302,9 @@ class CallService {
     for (final track in ac.localStream.getTracks()) {
       final sender = await pc.addTrack(track, ac.localStream);
       if (track.kind == 'video') peer.videoSender = sender;
+      if (track.kind == 'audio') peer.audioSender = sender;
     }
+    peer.muted = ac.mutedPeers.contains(peerPubkey);
 
     // Already sharing: push the screen track to the new peer.
     if (ac.sharing && ac.screenStream != null) {
@@ -2246,35 +2363,20 @@ class CallService {
     };
     pc.onConnectionState = (s) {
       if (_active != ac || ac.peers[peerPubkey] != peer) return;
-      if (!ac.isGroup) {
-        if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-          peer.restarting = false;
-          ac.lostTimer?.cancel();
-          ac.lostTimer = null;
-        } else if (s ==
-                RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
-            s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-          _armWatchdog(ac);
-          if (!peer.restarting &&
-              isOfferer(selfPubkey: _self, peerPubkey: peerPubkey)) {
-            peer.restarting = true;
-            unawaited(_makeOffer(peerPubkey, iceRestart: true));
-          }
-        }
-      }
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        peer.connected = true;
-        _onPeerConnected();
-      } else if ((s == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-              s == RTCPeerConnectionState.RTCPeerConnectionStateClosed) &&
-          _active == ac &&
-          ac.isGroup &&
+        _onPeerUp(ac, peerPubkey, peer);
+      } else if (s ==
+              RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
           s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        _removePeer(peerPubkey);
-        _publish();
+        _onPeerDown(ac, peerPubkey, peer);
       }
     };
 
+    if (ac.muted) {
+      _send(peerPubkey, CallSignal.mute(callId: ac.callId, on: true));
+    }
+    _armTunnel(ac, peerPubkey, peer);
+    unawaited(_tuneSenders(ac));
     _publish();
 
     // Glare guard: the smaller pubkey offers.
@@ -2283,12 +2385,289 @@ class CallService {
     }
   }
 
-  Future<void> _makeOffer(String peerPubkey, {bool iceRestart = false}) async {
+  void _onPeerUp(_ActiveCall ac, String pk, _Peer peer) {
+    peer.connected = true;
+    peer.lost = false;
+    peer.retryTimer?.cancel();
+    peer.retryTimer = null;
+    peer.dropTimer?.cancel();
+    peer.dropTimer = null;
+    if (!ac.isGroup) {
+      ac.lostTimer?.cancel();
+      ac.lostTimer = null;
+    }
+    _watchStats(ac);
+    _onPeerConnected();
+    unawaited(_tuneSenders(ac));
+    _publish();
+  }
+
+  void _onPeerDown(_ActiveCall ac, String pk, _Peer peer) {
+    final again = peer.lost;
+    peer.lost = true;
+    peer.speaking = false;
+    if (!ac.isGroup) {
+      _armWatchdog(ac);
+    } else {
+      peer.dropTimer ??= Timer(callLostAfter, () => _dropLostPeer(ac, pk, peer));
+    }
+    if (again) return;
+    _armTunnel(ac, pk, peer);
+    final offers = isOfferer(selfPubkey: _self, peerPubkey: pk);
+    if (offers) unawaited(_makeOffer(pk, iceRestart: true));
+    peer.retryTimer?.cancel();
+    peer.retryTimer = Timer.periodic(retryEvery, (_) {
+      if (_active != ac || ac.peers[pk] != peer || !peer.lost) {
+        peer.retryTimer?.cancel();
+        peer.retryTimer = null;
+        return;
+      }
+      unawaited(_makeOffer(pk, iceRestart: true, force: offers));
+    });
+    _publish();
+  }
+
+  void _dropLostPeer(_ActiveCall ac, String pk, _Peer peer) {
+    peer.dropTimer = null;
+    if (_active != ac || ac.peers[pk] != peer || !peer.lost) return;
+    _removePeer(pk);
+    if (ac.peers.isEmpty &&
+        ac.startedAt > 0 &&
+        clock() - ac.startedAt > kCallRingTimeout.inMilliseconds) {
+      _system(tr('Call connection lost'));
+      end();
+      return;
+    }
+    unawaited(_tuneSenders(ac));
+    _publish();
+  }
+
+  Timer? _networkTimer;
+
+  void onNetworkChanged() {
+    if (_active == null) return;
+    _networkTimer?.cancel();
+    _networkTimer = Timer(const Duration(milliseconds: 800), () {
+      _networkTimer = null;
+      final ac = _active;
+      if (ac == null) return;
+      for (final pk in ac.peers.keys.toList()) {
+        unawaited(_makeOffer(pk, iceRestart: true));
+      }
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> _iceServers() async {
+    if (_mesh?.offline ?? false) return IceServers.servers;
+    try {
+      final extra = await _ref
+          .read(callRelaysProvider)
+          .servers()
+          .timeout(const Duration(milliseconds: 1500));
+      return [...IceServers.servers, ...extra];
+    } catch (_) {
+      return IceServers.servers;
+    }
+  }
+
+  CallMesh? get _mesh {
+    try {
+      return _ref.read(callMeshProvider)();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _listenMesh() {
+    _mesh?.onVoice = _onMeshVoice;
+  }
+
+  void _onMeshVoice(String pk, int tag, Uint8List datagram) {
+    final ac = _active;
+    if (ac == null || tag != meshCallTag(ac.callId)) return;
+    if (_isBlocked(pk)) return;
+    final peer = ac.peers[pk];
+    if (peer == null) return;
+    final tunnel = peer.tunnel;
+    if (tunnel == null) {
+      unawaited(_raiseTunnel(ac, pk, peer));
+      return;
+    }
+    tunnel.fromMesh(datagram);
+  }
+
+  void _armTunnel(_ActiveCall ac, String pk, _Peer peer) {
+    if (!meshVoiceSupported || peer.tunnel != null) return;
+    final mesh = _mesh;
+    if (mesh == null) return;
+    peer.tunnelTimer?.cancel();
+    peer.tunnelTimer =
+        Timer(mesh.offline ? tunnelAfterOffline : tunnelAfter, () {
+      peer.tunnelTimer = null;
+      if (_active != ac || ac.peers[pk] != peer) return;
+      if (peer.connected && !peer.lost) return;
+      unawaited(_raiseTunnel(ac, pk, peer));
+    });
+  }
+
+  Future<void> _raiseTunnel(_ActiveCall ac, String pk, _Peer peer) async {
+    final mesh = _mesh;
+    if (mesh == null || !meshVoiceSupported || !mesh.canVoice(pk)) return;
+    if (peer.tunnel != null || peer.openingTunnel) return;
+    if (ac.peers.values.where((p) => p.tunnel != null).length >=
+        maxMeshVoicePeers) {
+      return;
+    }
+    _listenMesh();
+    peer.openingTunnel = true;
+    final tag = meshCallTag(ac.callId);
+    final tunnel = await MeshVoiceTunnel.open(
+        (datagram) => _mesh?.sendVoice(pk, tag, datagram) ?? false);
+    peer.openingTunnel = false;
+    if (tunnel == null) return;
+    if (_active != ac || ac.peers[pk] != peer || peer.tunnel != null) {
+      tunnel.close();
+      return;
+    }
+    peer.tunnel = tunnel;
+    _watchStats(ac);
+    _addTunnelCandidate(peer);
+  }
+
+  void _addTunnelCandidate(_Peer peer) {
+    final tunnel = peer.tunnel;
+    if (tunnel == null || !peer.haveRemote) return;
+    unawaited(() async {
+      for (final candidate in tunnel.candidates) {
+        try {
+          await peer.pc.addCandidate(RTCIceCandidate(candidate, peer.mid, 0));
+        } catch (_) {}
+      }
+    }());
+  }
+
+  void _watchStats(_ActiveCall ac) {
+    if (_active != ac || ac.statsTimer != null) return;
+    ac.statsTimer =
+        Timer.periodic(statsEvery, (_) => unawaited(_pollStats(ac)));
+  }
+
+  Future<void> _pollStats(_ActiveCall ac) async {
+    if (_active != ac) return;
+    var changed = false;
+    for (final entry in ac.peers.entries.toList()) {
+      final peer = entry.value;
+      final viaMesh = !peer.lost && (peer.tunnel?.carrying ?? false);
+      if (viaMesh != peer.viaMesh) {
+        peer.viaMesh = viaMesh;
+        changed = true;
+        unawaited(_onMeshPath(ac, entry.key, peer));
+      }
+      if (!peer.connected || peer.lost) continue;
+      LinkSample now;
+      try {
+        final stats = await peer.pc.getStats();
+        now = LinkSample.from(
+            stats.map((s) => (type: s.type, values: s.values)));
+      } catch (_) {
+        continue;
+      }
+      if (_active != ac || ac.peers[entry.key] != peer) return;
+      final speaking = !peer.muted && now.level > kSpeakingLevel;
+      peer.weakRuns = linkIsWeak(peer.sample, now) ? peer.weakRuns + 1 : 0;
+      final weak = peer.weakRuns >= 2 || (peer.weak && peer.weakRuns > 0);
+      peer.sample = now;
+      if (speaking != peer.speaking || weak != peer.weak) {
+        peer.speaking = speaking;
+        peer.weak = weak;
+        changed = true;
+      }
+    }
+    if (changed && _active == ac) _publish();
+  }
+
+  Future<void> _onMeshPath(_ActiveCall ac, String pk, _Peer peer) async {
+    if (peer.viaMesh &&
+        !ac.voiceOnlyTold &&
+        ac.kind == CallKind.video) {
+      ac.voiceOnlyTold = true;
+      _system(tr(
+          'This call is going over Bluetooth, which only has room for voice. Video comes back when you share a Wi-Fi network or get online.'));
+    }
+    await _tuneSenders(ac);
+    if (_active != ac || ac.peers[pk] != peer) return;
+    if (peer.thin != peer.viaMesh &&
+        isOfferer(selfPubkey: _self, peerPubkey: pk)) {
+      peer.thin = peer.viaMesh;
+      await _makeOffer(pk);
+    }
+  }
+
+  Future<void> _tuneSenders(_ActiveCall ac) async {
+    final turn = ++ac.tuning;
+    final count = ac.peers.length;
+    final cap = ac.sharing ? screenCap(count) : cameraCap(count);
+    for (final peer in ac.peers.values.toList()) {
+      if (turn != ac.tuning) return;
+      final video = peer.videoSender;
+      if (video != null) {
+        try {
+          final params = video.parameters;
+          final encodings = params.encodings;
+          if (encodings != null && encodings.isNotEmpty) {
+            for (final e in encodings) {
+              e.active = !peer.viaMesh;
+              e.maxBitrate = cap.maxBitrate;
+              e.maxFramerate = cap.maxFramerate;
+              e.scaleResolutionDownBy = cap.scaleDown;
+            }
+            await video.setParameters(params);
+          }
+        } catch (_) {}
+      }
+      final audio = peer.audioSender;
+      if (audio != null) {
+        try {
+          final params = audio.parameters;
+          final encodings = params.encodings;
+          if (encodings != null && encodings.isNotEmpty) {
+            for (final e in encodings) {
+              e.maxBitrate = peer.viaMesh ? kThinVoiceBitrate : 48000;
+            }
+            await audio.setParameters(params);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _syncScreen() {
+    final p = _platformOrNull();
+    if (p == null) return;
+    final ac = _active;
+    final video = ac != null &&
+        ((_hasCamera(ac) && !ac.cameraOff) ||
+            ac.sharing ||
+            ac.peers.values.any((e) =>
+                e.sharing ||
+                (e.videoOn != false &&
+                    (e.stream?.getVideoTracks().isNotEmpty ?? false))));
+    unawaited(p.setScreen(
+      nearEar: ac != null && !video && !ac.speakerOn && !ac.headset,
+      stayAwake: video,
+    ));
+  }
+
+  Future<void> _makeOffer(String peerPubkey,
+      {bool iceRestart = false, bool force = false}) async {
     final ac = _active;
     final peer = ac?.peers[peerPubkey];
     if (ac == null || peer == null) return;
     if (iceRestart &&
-        peer.pc.signalingState != RTCSignalingState.RTCSignalingStateStable) {
+        peer.pc.signalingState != RTCSignalingState.RTCSignalingStateStable &&
+        !(force &&
+            peer.pc.signalingState ==
+                RTCSignalingState.RTCSignalingStateHaveLocalOffer)) {
       return;
     }
     try {
@@ -2303,6 +2682,7 @@ class CallService {
             callId: ac.callId,
             sdpType: offer.type ?? 'offer',
             sdp: offer.sdp ?? '',
+            thin: peer.thin,
           ));
     } catch (e) {
       debugPrint('CallService makeOffer error: $e');
@@ -2343,9 +2723,11 @@ class CallService {
     if (ac == null) return;
     final peer = ac.peers.remove(peerPubkey);
     if (peer != null) {
+      peer.stopTimers();
       unawaited(releasePeerConnection(peer.pc));
       peer.renderer.srcObject = null;
       peer.renderer.dispose();
+      unawaited(_tuneSenders(ac));
     }
   }
 
@@ -2359,7 +2741,10 @@ class CallService {
           RTCPeerConnectionState.RTCPeerConnectionStateConnected)) {
         return;
       }
-      _system(tr('Call connection lost'));
+      _system(_mesh?.offline == true && ac.status != 'active'
+          ? tr(
+              'Could not connect. Without internet, calls need both of you on the same Wi-Fi or hotspot, or close enough for Bluetooth.')
+          : tr('Call connection lost'));
       end();
     });
   }
@@ -2416,6 +2801,7 @@ class CallService {
     for (final pk in ac.members.where((pk) => pk != _self)) {
       _send(pk, CallSignal.share(callId: ac.callId, on: true));
     }
+    unawaited(_tuneSenders(ac));
     _publish();
   }
 
@@ -2443,6 +2829,7 @@ class CallService {
     for (final pk in ac.members.where((pk) => pk != _self)) {
       _send(pk, CallSignal.share(callId: ac.callId, on: false));
     }
+    unawaited(_tuneSenders(ac));
     _publish();
   }
 
@@ -2461,7 +2848,10 @@ class CallService {
       _callTypingStopTimer?.cancel();
       _callTypingStopTimer = null;
       _callTypingThrottle = 0;
+      ac.statsTimer?.cancel();
+      ac.statsTimer = null;
       for (final peer in ac.peers.values) {
+        peer.stopTimers();
         unawaited(releasePeerConnection(peer.pc));
         peer.renderer.srcObject = null;
         peer.renderer.dispose();
@@ -2482,7 +2872,10 @@ class CallService {
       }
     }
     _active = null;
+    _networkTimer?.cancel();
+    _networkTimer = null;
     _stopOngoing();
+    _syncScreen();
     _flyReactions.clear();
     // Every teardown path silences the ring.
     _stopRingtone();
@@ -2501,6 +2894,10 @@ class CallService {
 
   Future<MediaStream?> _getLocalMedia(CallKind kind) async {
     final fake = fakeMedia;
+    if (TorRoute.enabled) {
+      _system(tr(kTorNoCalls));
+      return null;
+    }
     if (fake != null) return fake(kind);
     try {
       final constraints = kind == CallKind.video
@@ -2543,10 +2940,19 @@ class CallService {
   Future<bool> _send(String to, Map<String, dynamic> payload) {
     if (_isBlocked(to)) return Future<bool>.value(false);
     final wake = _ownWakeFor(to);
-    return _ref.read(nostrControllerProvider).sendCallSignal(
-        to: to,
-        payload: wake == null ? payload : {...payload, 'wake': wake},
-        groupId: _signalGroupId(payload['callId']));
+    var body = wake == null ? payload : {...payload, 'wake': wake};
+    final mesh = _mesh;
+    Future<bool>? near;
+    if (mesh != null && mesh.canCall(to)) {
+      _listenMesh();
+      body = {...body, 'sid': genCallId()};
+      near = mesh.sendCallSignal(to, body).catchError((_) => false);
+      if (mesh.offline) return near;
+    }
+    final far = _ref.read(nostrControllerProvider).sendCallSignal(
+        to: to, payload: body, groupId: _signalGroupId(payload['callId']));
+    if (near == null) return far;
+    return Future.wait([near, far]).then((r) => r.any((ok) => ok));
   }
 
   String? _ownWakeFor(String peer) {
@@ -2872,8 +3278,24 @@ class CallService {
         : CallState.idle;
   }
 
+  String _activeStatus(_ActiveCall ac, int elapsed) {
+    final live = ac.peers.values.toList();
+    if (live.isNotEmpty && live.every((p) => p.lost)) {
+      return tr('Reconnecting…');
+    }
+    final time = _formatTimer(elapsed);
+    if (live.isNotEmpty && live.every((p) => p.viaMesh)) {
+      return tr('{time} · over Bluetooth', {'time': time});
+    }
+    if (!ac.isGroup && live.any((p) => p.weak)) {
+      return tr('{time} · weak connection', {'time': time});
+    }
+    return time;
+  }
+
   void _publish({String? statusText}) {
     _syncIncomingUi();
+    _syncScreen();
     final inc = _incoming;
     if (inc != null) {
       state.value = CallState(
@@ -2909,6 +3331,11 @@ class CallService {
               hasVideo: e.value.videoOn != false &&
                   ((e.value.stream?.getVideoTracks().isNotEmpty) ?? false),
               sharing: e.value.sharing,
+              speaking: e.value.speaking,
+              muted: e.value.muted,
+              weak: e.value.weak,
+              lost: e.value.lost,
+              viaMesh: e.value.viaMesh,
             ))
         .toList();
 
@@ -2957,7 +3384,7 @@ class CallService {
       facingMode: ac.facingMode,
       statusText: statusText ??
           (phase == CallPhase.active
-              ? _formatTimer(elapsed)
+              ? _activeStatus(ac, elapsed)
               : (phase == CallPhase.ringing
                   ? (ac.isGroup ? tr('Ringing group…') : tr('Calling…'))
                   : tr('Connecting…'))),

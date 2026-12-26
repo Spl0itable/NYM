@@ -64,6 +64,14 @@ class GossipSync {
   /// One prekey bundle per device, newest wins, since older ones offer deleted keys.
   final Map<String, BitchatPacket> _prekeyBundles = <String, BitchatPacket>{};
 
+  final Map<String, BitchatPacket> _groups = <String, BitchatPacket>{};
+  List<BitchatPacket> _notices = const [];
+
+  static const int groupCapacity = 200;
+
+  void setNotices(List<BitchatPacket> packets) =>
+      _notices = List.unmodifiable(packets);
+
   final Map<String, ({int type, int timestamp, Uint8List id})> _refused =
       <String, ({int type, int timestamp, Uint8List id})>{};
 
@@ -101,10 +109,12 @@ class GossipSync {
       return;
     }
     final id = _idHexFor(packet);
-    if (_messages.containsKey(id)) return;
-    _messages[id] = packet;
-    while (_messages.length > config.capacity) {
-      _messages.remove(_messages.keys.first);
+    final group = packet.type == MeshMessageType.groupMessage;
+    final into = group ? _groups : _messages;
+    if (into.containsKey(id)) return;
+    into[id] = packet;
+    while (into.length > (group ? groupCapacity : config.capacity)) {
+      into.remove(into.keys.first);
     }
   }
 
@@ -113,6 +123,7 @@ class GossipSync {
       type == MeshMessageType.announce ||
       type == MeshMessageType.message ||
       type == MeshMessageType.nymChannelMessage ||
+      type == MeshMessageType.groupMessage ||
       // Bundles must reach senders while the owner is away; signed, so gossip can't forge them.
       type == MeshMessageType.prekeyBundle;
 
@@ -144,19 +155,26 @@ class GossipSync {
 
   /// Drops aged-out packets; returns whether anything went.
   bool prune() {
-    final before = _messages.length + _announces.length + _prekeyBundles.length;
+    int size() =>
+        _messages.length +
+        _groups.length +
+        _announces.length +
+        _prekeyBundles.length;
+    final before = size();
     _messages.removeWhere((_, p) => !_isFresh(p));
+    _groups.removeWhere((_, p) => !_isFresh(p));
     _announces.removeWhere((_, p) => !_isFresh(p));
     _prekeyBundles.removeWhere((_, p) => !_isFresh(p));
     _refused.removeWhere((_, r) => !_isFreshAt(r.type, r.timestamp));
-    return (_messages.length + _announces.length + _prekeyBundles.length) !=
-        before;
+    return size() != before;
   }
 
   bool shouldAsk(String peerID) {
     final last = _lastAskedAt[peerID] ?? 0;
     return _now() - last >= config.syncIntervalMs;
   }
+
+  void forgetAsked(String peerID) => _lastAskedAt.remove(peerID);
 
   void markAsked(String peerID) => _lastAskedAt[peerID] = _now();
 
@@ -187,6 +205,9 @@ class GossipSync {
         ..._messages.values.where(_isFresh).map(held),
       if (want.contains(MeshMessageType.prekeyBundle))
         ..._prekeyBundles.values.where(_isFresh).map(held),
+      if (want.contains(MeshMessageType.boardPost)) ..._notices.map(held),
+      if (want.contains(MeshMessageType.groupMessage))
+        ..._groups.values.where(_isFresh).map(held),
       for (final r in _refused.values)
         if (want.contains(_flagFor(r.type)) && _isFreshAt(r.type, r.timestamp))
           (timestamp: r.timestamp, id: () => r.id),
@@ -259,6 +280,19 @@ class GossipSync {
         if (!_isFresh(pkt)) continue;
         if (mightContain(pkt)) continue;
         out.add(pkt.copyWith(ttl: 0));
+      }
+    }
+    if (want.contains(MeshMessageType.boardPost)) {
+      for (final pkt in _notices) {
+        if (!mightContain(pkt)) out.add(pkt.copyWith(ttl: 0));
+      }
+    }
+    if (want.contains(MeshMessageType.groupMessage)) {
+      final since = request.sinceTimestampMs;
+      for (final pkt in _groups.values) {
+        if (!_isFresh(pkt)) continue;
+        if (since != null && pkt.timestamp < since) continue;
+        if (!mightContain(pkt)) out.add(pkt.copyWith(ttl: 0));
       }
     }
     return out;

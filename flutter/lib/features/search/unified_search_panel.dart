@@ -520,8 +520,8 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
         final avatar = g == null ? null : app.groupAvatar(g);
         if (g != null && avatar != null && avatar.isNotEmpty) {
           kind = 'groupAvatar';
-          inner = ClipOval(
-              child: NymAvatar(seed: g.id, size: 22, imageUrl: avatar));
+          inner = NymAvatar(
+              seed: g.id, size: 22, imageUrl: avatar, ring: c.avatarRing);
         } else {
           kind = 'group';
           inner = NymSvgIcon(groupChatGlyphSvg, size: 18, color: c.primary);
@@ -546,7 +546,10 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
       if (key.startsWith('pm-')) {
         final peer = key.substring(3);
         inner = NymAvatar(
-            seed: peer, size: 26, imageUrl: app.users[peer]?.profile?.picture);
+            seed: peer,
+            size: 26,
+            imageUrl: app.users[peer]?.profile?.picture,
+            ring: c.avatarRing);
       } else if (key.startsWith('group-')) {
         final id = key.substring(6);
         Group? g;
@@ -755,7 +758,8 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                     child: NymAvatar(
                         seed: it.pubkey,
                         size: 20,
-                        imageUrl: app.users[it.pubkey]?.profile?.picture)),
+                        imageUrl: app.users[it.pubkey]?.profile?.picture,
+                        ring: c.avatarRing)),
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -814,7 +818,8 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                     NymAvatar(
                         seed: m.pubkey,
                         size: 16,
-                        imageUrl: app.users[m.pubkey]?.profile?.picture),
+                        imageUrl: app.users[m.pubkey]?.profile?.picture,
+                        ring: c.avatarRing),
                     const SizedBox(width: 6),
                   ],
                   Flexible(

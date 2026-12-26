@@ -114,10 +114,9 @@ class NoiseSession {
     if (_messagesSent >= _uint32Max) {
       throw StateError('Nonce exhausted; rekey required');
     }
-    final nonce = _messagesSent;
+    final nonce = _messagesSent++;
     _sendCipher!.setNonce(nonce);
     final ciphertext = await _sendCipher!.encryptWithAd(Uint8List(0), data);
-    _messagesSent++;
     final out = Uint8List(_nonceSizeBytes + ciphertext.length);
     _writeBe32(out, 0, nonce);
     out.setRange(_nonceSizeBytes, out.length, ciphertext);
@@ -140,6 +139,9 @@ class NoiseSession {
     _receiveCipher!.setNonce(nonce);
     final plaintext = await _receiveCipher!
         .decryptWithAd(Uint8List(0), Uint8List.fromList(ciphertext));
+    if (!_isValidNonce(nonce)) {
+      throw StateError('Replay detected: nonce $nonce rejected');
+    }
     _markNonceAsSeen(nonce);
     return plaintext;
   }
@@ -174,9 +176,9 @@ class NoiseSession {
           final sourceByteIndex = i - shift ~/ 8;
           var newByte = 0;
           if (sourceByteIndex >= 0) {
-            newByte = (_replayWindow[sourceByteIndex] & 0xFF) >> (shift % 8);
+            newByte = (_replayWindow[sourceByteIndex] & 0xFF) << (shift % 8);
             if (sourceByteIndex > 0 && shift % 8 != 0) {
-              newByte |= (_replayWindow[sourceByteIndex - 1] & 0xFF) <<
+              newByte |= (_replayWindow[sourceByteIndex - 1] & 0xFF) >>
                   (8 - shift % 8);
             }
           }

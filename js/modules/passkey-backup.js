@@ -604,8 +604,6 @@
         const sh = shared();
         const setupBtn = document.getElementById('setupPasskeyBackup');
         if (setupBtn) setupBtn.classList.toggle('nm-hidden', !on);
-        const createBtn = document.getElementById('setupPasskeyCreate');
-        if (createBtn) createBtn.classList.toggle('nm-hidden', !on);
         const settings = document.getElementById('passkeyBackupSettings');
         if (settings) settings.classList.toggle('nm-hidden', !(on && sh && sh.hasLocalKey()));
         if (sh && typeof sh.refreshGroup === 'function') sh.refreshGroup();

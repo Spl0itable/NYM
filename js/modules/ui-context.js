@@ -1564,7 +1564,7 @@ Object.assign(NYM.prototype, {
                 this.hideAutocomplete();
             }
 
-            if (!e.target.closest('.enhanced-emoji-modal') &&
+            if (!e.target.closest('.enhanced-emoji-modal, .picker-sheet-modal') &&
                 !e.target.closest('.reaction-btn') &&
                 !e.target.closest('.add-reaction-btn') &&
                 !e.target.closest('#emojiInputBtn, #formatEmojiBtn') &&
@@ -1574,7 +1574,7 @@ Object.assign(NYM.prototype, {
                 this.closeEnhancedEmojiModal();
             }
 
-            if (!e.target.closest('.gif-picker') &&
+            if (!e.target.closest('.gif-picker, .picker-sheet-modal') &&
                 !e.target.closest('#emojiInputBtn, #formatEmojiBtn')) {
                 this.closeGifPicker();
             }
@@ -2664,14 +2664,12 @@ Object.assign(NYM.prototype, {
 
         // Reparent to <body> so position:fixed anchors to the viewport.
         const button = typeof this._composerEmojiButton === 'function' ? this._composerEmojiButton() : document.getElementById('emojiInputBtn');
-        document.body.appendChild(gifPicker);
-        gifPicker.style.position = 'fixed';
-        if (window.innerWidth <= 768) {
-            gifPicker.style.bottom = this._composerPickerBottom(button) + 'px';
-            gifPicker.style.left = '50%';
-            gifPicker.style.transform = 'translateX(-50%)';
-            gifPicker.style.right = 'auto';
-            gifPicker.style.maxWidth = '90%';
+        const sheet = this._pickerSheetNarrow();
+        gifPicker.style.cssText = sheet ? '' : 'position:fixed;';
+        gifPicker.classList.add('active');
+        if (!sheet) document.body.appendChild(gifPicker);
+        if (sheet) {
+            this._pickerSheetMount(gifPicker, 'input');
         } else if (button && button.id === 'formatEmojiBtn') {
             const rect = button.getBoundingClientRect();
             gifPicker.style.bottom = (window.innerHeight - rect.top + 10) + 'px';
@@ -2686,7 +2684,6 @@ Object.assign(NYM.prototype, {
             gifPicker.style.transform = '';
         }
 
-        gifPicker.classList.add('active');
         if (typeof this._composerPickerOpened === 'function') this._composerPickerOpened(gifPicker, 'gif');
 
         this.loadTrendingGifs();
@@ -2846,6 +2843,7 @@ Object.assign(NYM.prototype, {
         gifPicker.classList.remove('active');
         gifPicker.innerHTML = '';
         gifPicker.style.cssText = '';
+        if (wasOpen) this._pickerSheetUnmount(gifPicker);
         if (wasOpen && typeof this._composerPickerClosed === 'function') this._composerPickerClosed('gif');
         if (wasOpen && !(opts && opts.keepFocus) && typeof this._focusMessageInput === 'function') this._focusMessageInput();
     },

@@ -2530,7 +2530,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         if (this._isPublicUnreadKey(channel)) { this._applyPublicUnread(channel); return; }
         let count = this._recomputeUnreadCount(channel);
         if (this._unreadCountStillValid(channel)) {
-            const standing = this.unreadCounts.get(channel) || 0;
+            const standing = this._standingUnread(channel);
             const lastRead = (this.channelLastRead && this.channelLastRead.get(channel)) || 0;
             const isNew = !(createdAt > 0) || createdAt > lastRead || (live === true && createdAt >= lastRead);
             count = Math.max(count, standing + (isNew ? 1 : 0));
@@ -2546,7 +2546,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         if (this._isPublicUnreadKey(channel)) { this._applyPublicUnread(channel); return; }
         let count = this._recomputeUnreadCount(channel);
         if (this._unreadCountStillValid(channel)) {
-            count = Math.max(count, this.unreadCounts.get(channel) || 0);
+            count = Math.max(count, this._standingUnread(channel));
         }
         this._setUnreadCount(channel, count);
         this._persistUnreadCounts();
@@ -3092,6 +3092,9 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         if (typeof this._cnPruneRemoteRead === 'function') {
             try { this._cnPruneRemoteRead(advanced); } catch (_) { }
         }
+        if (typeof this._markSyncedConversationsSeen === 'function') {
+            try { this._markSyncedConversationsSeen(advanced); } catch (_) { }
+        }
         if (typeof this._persistUnreadCounts === 'function') {
             this._persistUnreadCounts(true);
             if (typeof this._seedUnreadFromD1Activity === 'function') this._seedUnreadFromD1Activity();
@@ -3232,6 +3235,16 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         const activity = this._channelActivityTime(channel);
         if (activity <= 0) return true;
         return activity > lastRead;
+    },
+
+    _standingUnread(channel) {
+        const count = this.unreadCounts.get(channel) || 0;
+        if (!count) return 0;
+        const basis = this._unreadBasisRead && this._unreadBasisRead.get(channel);
+        const lastRead = (this.channelLastRead && this.channelLastRead.get(channel)) || 0;
+        if (basis === undefined || lastRead <= basis) return count;
+        const cached = this.pmMessages && this.pmMessages.get(channel);
+        return Array.isArray(cached) && cached.length ? 0 : 1;
     },
 
     _contentFiltersChanged(opts) {
@@ -3418,14 +3431,13 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             const isConv = k.startsWith('pm-') || k.startsWith('group-');
             const store = isConv ? this.pmMessages : this.messages;
             const cached = store && store.get(k);
-            const persisted = this.unreadCounts.get(k) || 0;
             let count;
             if (!isConv) {
                 count = this._publicUnreadCount(k);
             } else if (Array.isArray(cached) && cached.length > 0) {
                 count = this._recomputeUnreadCount(k);
             } else {
-                count = this._unreadCountStillValid(k) ? persisted : 0;
+                count = this._unreadCountStillValid(k) ? this._standingUnread(k) : 0;
             }
             this._setUnreadCount(k, count);
             this._renderUnreadBadge(k, count);

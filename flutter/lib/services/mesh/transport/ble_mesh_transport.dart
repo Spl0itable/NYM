@@ -87,6 +87,10 @@ class BleMeshTransport implements MeshTransport, MeshLinkTransport {
       _centralLinks.length + _subscribedCentrals.length;
 
   @override
+  Set<String> get linkIds =>
+      {..._centralLinks.keys, ..._subscribedCentrals.keys};
+
+  @override
   Stream<MeshInboundFrame> get inbound => _inbound.stream;
 
   @override

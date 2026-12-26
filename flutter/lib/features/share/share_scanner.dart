@@ -110,10 +110,18 @@ Future<void> openShareScanner(BuildContext context) =>
       fullscreenDialog: true,
     ));
 
+Future<String?> scanQrText(BuildContext context) =>
+    Navigator.of(context).push<String>(MaterialPageRoute<String>(
+      builder: (_) => const ShareScannerScreen(textOnly: true),
+      fullscreenDialog: true,
+    ));
+
 enum _ScanState { starting, scanning, cameraOff, notNymchat, noCodeInPhoto }
 
 class ShareScannerScreen extends ConsumerStatefulWidget {
-  const ShareScannerScreen({super.key});
+  const ShareScannerScreen({super.key, this.textOnly = false});
+
+  final bool textOnly;
 
   @override
   ConsumerState<ShareScannerScreen> createState() => _ShareScannerScreenState();
@@ -180,6 +188,10 @@ class _ShareScannerScreenState extends ConsumerState<ShareScannerScreen>
     _done = true;
     await _camera.stop();
     if (!mounted) return;
+    if (widget.textOnly) {
+      Navigator.of(context).pop(raw);
+      return;
+    }
     if (!parseShareInput(raw).isValid) {
       setState(() => _state = _ScanState.notNymchat);
       return;

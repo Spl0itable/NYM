@@ -34,6 +34,11 @@ const NYM_SETTINGS_NEVER_SYNCED = new Set(['connectionMode', 'relayUrl', 'relayD
 const NYM_PQ_ROOT_CATEGORY = 'nymchat-pq-root';
 const SETTINGS_DELTA_OVERLAP_MS = 120000;
 const SETTINGS_HAVE_MAX = 5000;
+const READ_STATE_CHANNELS_MAX = 2000;
+const READ_STATE_SEEN_MAX = 300;
+const READ_STATE_RECENT_MS = 47 * 60 * 60 * 1000;
+const READ_STATE_HEAL_TRIES = 3;
+const READ_STATE_PULL_GAP_MS = 15000;
 
 const NYM_PREF_STAMPS_KEY = 'nym_pref_sync_ts';
 const NYM_SET_STAMPS_KEY = 'nym_set_sync';
@@ -1346,7 +1351,7 @@ Object.assign(NYM.prototype, {
                 const t = root && key ? next[`${key}|${root}`] : 0;
                 if (!t || Math.floor((n.timestamp || 0) / 1000) > t) continue;
                 n.viewed = true;
-                if (typeof this._rememberNotificationSeen === 'function') this._rememberNotificationSeen(n, false);
+                if (typeof this._rememberNotificationSeen === 'function') this._rememberNotificationSeen(n, false, true);
                 changed = true;
             }
         }
@@ -2000,34 +2005,134 @@ Object.assign(NYM.prototype, {
         return JSON.stringify([strip(p.channelLastRead), strip(p.threadLastRead), strip(p.seenMarks)]);
     },
 
+    _seenNotifsForSync() {
+        const M = window.NymSyncMerge;
+        if (!M || !this.seenNotificationKeys || !this.seenNotificationKeys.size) return {};
+        const cutoff = Date.now() - READ_STATE_RECENT_MS;
+        const out = {};
+        for (const [k, v] of this.seenNotificationKeys) if (v > cutoff) out[k] = v;
+        return M.tsMapNorm(out, READ_STATE_SEEN_MAX);
+    },
+
+    _readStateAhead(payload, remote) {
+        const M = window.NymSyncMerge;
+        const p = payload || {};
+        const r = remote || {};
+        if (!M) return this._readStateLoud(p) === this._readStateLoud(r) ? [] : [['*', 0]];
+        const mapped = (raw, fn) => {
+            const out = {};
+            for (const [k, v] of Object.entries(raw || {})) {
+                if (typeof v !== 'number') continue;
+                const key = fn(k);
+                if (!(out[key] >= v)) out[key] = v;
+            }
+            return out;
+        };
+        const convKey = (k) => (typeof this._readMarkFromSync === 'function' ? this._readMarkFromSync(k) : k);
+        const ahead = [];
+        const compare = (tag, local, other, cap, skip) => {
+            const merged = M.tsMapMerge(other, local, cap);
+            for (const [k, v] of Object.entries(local || {})) {
+                if (!(v > (other[k] || 0)) || merged[k] === undefined || skip(k, v)) continue;
+                ahead.push([tag + k, v]);
+            }
+        };
+        const now = Date.now();
+        const threadCutoff = Math.floor((now - READ_STATE_RECENT_MS) / 1000);
+        const seenCutoff = now - READ_STATE_RECENT_MS;
+        const derived = this._seenKeysDerived;
+        compare('c:', p.channelLastRead, mapped(r.channelLastRead, convKey), READ_STATE_CHANNELS_MAX, (k) => this._readMarkQuiet(k));
+        compare('t:', p.threadLastRead, mapped(r.threadLastRead, (k) => this._threadReadFromSync(k)), M.CAPS.threadLastRead,
+            (k, v) => v <= threadCutoff || this._readMarkQuiet(k));
+        compare('s:', p.seenNotifications, mapped(r.seenNotifications, (k) => k), READ_STATE_SEEN_MAX,
+            (k, v) => v <= seenCutoff || !!(derived && derived.has(k)));
+        const marks = this._seenMarksFromSync(r.seenMarks);
+        const merged = M.marksMerge(marks, p.seenMarks || {});
+        for (const [k, m] of Object.entries(p.seenMarks || {})) {
+            const top = merged[k];
+            const was = marks[k];
+            if (!top || !m || this._readMarkQuiet(k)) continue;
+            if (was && was.at === top.at && was.ids.length === top.ids.length) continue;
+            ahead.push(['m:' + k, top.at * 1000 + top.ids.length]);
+        }
+        return ahead;
+    },
+
+    async _readStateLanded(row) {
+        const pubkey = this.pubkey;
+        if (!pubkey || !row || typeof row !== 'object') return;
+        this._readStateSent = row;
+        this._readStateJson = JSON.stringify(row);
+        try {
+            const category = await this._d1Category('nymchat-readstate');
+            if (this.pubkey !== pubkey) return;
+            localStorage.removeItem(`nym_settings_hash_${pubkey}_${category}`);
+        } catch (_) { }
+        const payload = this._readStatePayload();
+        if (!payload) return;
+        if (!this._readStateHealed) this._readStateHealed = new Map();
+        let heal = false;
+        for (const [k, v] of this._readStateAhead(payload, row)) {
+            const was = this._readStateHealed.get(k);
+            const tries = was && was.v === v ? was.n : 0;
+            if (tries >= READ_STATE_HEAL_TRIES) continue;
+            this._readStateHealed.set(k, { v, n: tries + 1 });
+            heal = true;
+        }
+        if (heal) this._syncReadStateToD1();
+    },
+
+    _readStatePayload() {
+        const threadLastRead = this._threadReadsForSync();
+        const seenMarks = this._seenMarksForSync();
+        const seenNotifications = this._seenNotifsForSync();
+        let entries = [];
+        for (const [k, v] of (this.channelLastRead || [])) {
+            if (typeof k === 'string' && typeof v === 'number' && v > 0) entries.push([k, v]);
+        }
+        const seen = Object.keys(seenNotifications).length > 0;
+        if (entries.length === 0 && !Object.keys(threadLastRead).length && !Object.keys(seenMarks).length && !seen) return null;
+        // Bound the payload: keep the most-recently-read conversations.
+        if (entries.length > READ_STATE_CHANNELS_MAX) {
+            if (typeof this._readStateKept === 'function') entries = this._readStateKept(entries, READ_STATE_CHANNELS_MAX);
+            else {
+                entries.sort((a, b) => b[1] - a[1]);
+                entries.length = READ_STATE_CHANNELS_MAX;
+            }
+        }
+        const channelLastRead = {};
+        for (const [k, v] of entries) channelLastRead[k] = v;
+        const payload = { channelLastRead, threadLastRead, seenMarks };
+        if (seen) payload.seenNotifications = seenNotifications;
+        return payload;
+    },
+
+    pullReadState() {
+        const sync = this._settingsSync;
+        if (!this.pubkey || !sync || sync.pk !== this.pubkey || !sync.fullOk) return Promise.resolve(false);
+        if (!this._getApiHost || !this._getApiHost()) return Promise.resolve(false);
+        const now = Date.now();
+        if (this._readStatePulledAt && now - this._readStatePulledAt < READ_STATE_PULL_GAP_MS) return Promise.resolve(false);
+        this._readStatePulledAt = now;
+        return this.settingsLoadFromD1({ delta: true }).then(() => true, () => false);
+    },
+
     _syncReadStateToD1(immediate = false, key) {
         if (!this.pubkey || this._anonThreadClosing) return;
         if (!this._getApiHost || !this._getApiHost()) return;
         if (key && this._readMarkQuiet(key)) return;
         const flush = () => {
             this._readStateSyncTimer = null;
-            const threadLastRead = this._threadReadsForSync();
-            const seenMarks = this._seenMarksForSync();
-            let entries = [];
-            for (const [k, v] of (this.channelLastRead || [])) {
-                if (typeof k === 'string' && typeof v === 'number' && v > 0) entries.push([k, v]);
+            if (this._readStateKnown === false) {
+                if (!immediate) this._readStateSyncTimer = setTimeout(flush, 5000);
+                return;
             }
-            if (entries.length === 0 && !Object.keys(threadLastRead).length && !Object.keys(seenMarks).length) return;
-            // Bound the payload: keep the most-recently-read conversations.
-            const MAX_ENTRIES = 2000;
-            if (entries.length > MAX_ENTRIES) {
-                if (typeof this._readStateKept === 'function') entries = this._readStateKept(entries, MAX_ENTRIES);
-                else {
-                    entries.sort((a, b) => b[1] - a[1]);
-                    entries.length = MAX_ENTRIES;
-                }
-            }
-            const channelLastRead = {};
-            for (const [k, v] of entries) channelLastRead[k] = v;
-            const payload = this._mergeUnknownSectionKeys('nymchat-readstate', { channelLastRead, threadLastRead, seenMarks });
+            const own = this._readStatePayload();
+            if (!own) return;
+            const payload = this._mergeUnknownSectionKeys('nymchat-readstate', own);
             const json = JSON.stringify(payload);
             if (json === this._readStateJson) return;
-            if (this._readStateSent && this._readStateLoud(payload) === this._readStateLoud(this._readStateSent)) return;
+            if (this._readStateSent && !this._readStateAhead(payload, this._readStateSent).length) return;
             this._saveSettingsBlobToD1('nymchat-readstate', json).then((ok) => {
                 if (!ok) return;
                 this._readStateJson = json;
@@ -2252,7 +2357,10 @@ Object.assign(NYM.prototype, {
         for (const d of decoded) {
             if (isCore(d.realCat)) continue;
             try { await applyNostrSettingsAdditive(d.payload); } catch (_) { }
+            if (d.realCat === 'nymchat-readstate') await this._readStateLanded(d.payload);
         }
+
+        if (!pending.length && !decoded.some((d) => d.realCat === 'nymchat-readstate')) await this._readStateLanded({});
 
         // Apply sections oldest-to-newest; legacy monolithic blob only when no sections exist.
         const coreEntries = decoded.filter(d => isCore(d.realCat));
@@ -2389,6 +2497,7 @@ Object.assign(NYM.prototype, {
         for (const d of decoded) {
             if (isCore(d.realCat)) continue;
             try { await applyNostrSettingsAdditive(d.payload); } catch (_) { }
+            if (d.realCat === 'nymchat-readstate') await this._readStateLanded(d.payload);
         }
         const sections = decoded
             .filter((d) => isCore(d.realCat) && (d.realCat !== 'nymchat-settings' || !sync.hasSections))
@@ -2471,6 +2580,7 @@ Object.assign(NYM.prototype, {
         if (changed) this._switchWithoutFades();
         document.body.classList.toggle('theme-ghost', theme === 'ghost');
         document.body.classList.toggle('theme-bitchat', theme === 'bitchat');
+        document.body.classList.toggle('theme-green', theme === 'bitchat' || theme === 'matrix');
 
         const isLight = document.body.classList.contains('light-mode');
 

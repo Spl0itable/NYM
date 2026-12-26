@@ -157,7 +157,7 @@ async function run() {
     // Worker dependencies before workers, workers before their referrers.
     if (rel === 'js/modules/syntax-highlight.js' || rel === 'js/geo-decode.js' || rel === 'js/modules/geo-places.js'
         || rel === 'js/modules/message-format.js' || rel === 'js/modules/media-notes.js' || rel === 'js/modules/nick-parse.js'
-        || rel === 'js/modules/call-link-icon.js') return 1;
+        || rel === 'js/modules/call-link-icon.js' || rel === 'js/modules/ln-invoice.js' || rel === 'js/modules/bitchat-verify.js') return 1;
     if (rel === 'js/verify-worker.js' || rel === 'js/highlight-worker.js'
         || rel === 'js/geo-decode-worker.js' || rel === 'js/format-worker.js' || rel === 'js/geo-street-worker.js') return 2;
     return 3;
@@ -253,7 +253,7 @@ async function run() {
     'js/nostr-tools.js',
     'js/app.js', 'js/vendor/ml-kem.js', 'js/nym-crypto.js', 'js/modules/crypto-pool.js',
     'js/modules/pq.js',
-    'js/modules/persistence.js', 'js/modules/key-vault.js', 'js/modules/panic.js',
+    'js/modules/persistence.js', 'js/modules/key-vault.js', 'js/modules/duress.js', 'js/modules/cover-traffic.js', 'js/modules/panic.js',
     'js/modules/remote-panic.js', 'js/modules/remote-panic-ui.js',
     'js/modules/ai-consent.js',
     'js/modules/attest.js', 'js/modules/filter-packs.js', 'js/modules/nick-parse.js', 'js/modules/content-filter.js', 'js/modules/first-msg.js', 'js/modules/emoji-block.js', 'js/modules/pm-block.js', 'js/modules/pm-block-ui.js', 'js/modules/channel-block.js', 'js/modules/channel-block-ui.js', 'js/modules/report-record.js', 'js/modules/event-details.js',
@@ -264,6 +264,7 @@ async function run() {
     'js/modules/init.js', 'js/modules/build-verify.js', 'js/modules/canary-verify.js',
     'js/modules/columns.js', 'js/modules/threads.js', 'js/modules/key-backup.js',
     'js/modules/passkey-backup.js',
+    'js/modules/mesh/mesh-protocol.js', 'js/modules/mesh/mesh-crypto.js', 'js/modules/mesh/mesh-transport.js', 'js/modules/mesh/mesh-courier.js', 'js/modules/mesh/mesh-sync.js', 'js/modules/mesh/mesh-extras.js', 'js/modules/mesh/mesh-route-exchange.js', 'js/modules/mesh/mesh-notices.js', 'js/modules/mesh/mesh-topology.js', 'js/modules/mesh/mesh-events.js', 'js/modules/mesh/mesh-cover.js', 'js/modules/mesh/mesh-links.js', 'js/modules/mesh/mesh-service.js', 'js/modules/mesh/mesh-ui.js', 'js/modules/mesh/mesh-offline-ui.js', 'js/modules/mesh/mesh-outbox.js',
     'js/vendor/qrcode.min.js', 'images/nym-qr-mark.png', 'js/vendor/jsqr.min.js',
   ];
   const precache = criticalSources

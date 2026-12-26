@@ -1,5 +1,6 @@
 // Spray-and-wait mail carried for others, bounded by capacity, copy budget and expiry; pure state for tests.
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'courier_envelope.dart';
@@ -120,6 +121,43 @@ class CourierStore {
           if (e.value.envelope.copies > 1 && !e.value.handedTo.contains(peerID))
             e,
       ];
+
+  List<Map<String, dynamic>> export() => [
+        for (final e in _carried.entries)
+          if (e.value.envelope.encode() case final bytes?)
+            {
+              'key': e.key,
+              'at': e.value.receivedAtMs,
+              'to': e.value.handedTo.toList(),
+              'b': base64Encode(bytes),
+            },
+      ];
+
+  void restore(Object? saved) {
+    if (saved is! List) return;
+    final now = _now();
+    for (final r in saved) {
+      try {
+        final row = r as Map;
+        final key = row['key'] as String;
+        final envelope =
+            CourierEnvelope.decode(base64Decode(row['b'] as String));
+        if (envelope == null ||
+            envelope.isExpiredAt(now) ||
+            _carried.containsKey(key)) {
+          continue;
+        }
+        _carried[key] = CarriedEnvelope(
+          envelope: envelope,
+          receivedAtMs: (row['at'] as num?)?.toInt() ?? now,
+          handedTo: {...((row['to'] as List?) ?? const []).whereType<String>()},
+        );
+        while (_carried.length > capacity) {
+          _carried.remove(_carried.keys.first);
+        }
+      } catch (_) {}
+    }
+  }
 
   void clear() => _carried.clear();
 

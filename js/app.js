@@ -75,6 +75,18 @@
                 onBefore: ensureSidebarOpenOnMobile
             },
             {
+                title: 'Connection',
+                body: 'Shows whether you are online and how many relays you are connected to. Tap it to see network stats such as speed, events and data used.',
+                selector: '.sidebar-footer .status-indicator',
+                onBefore: ensureSidebarOpenOnMobile
+            },
+            {
+                title: 'Bluetooth mesh',
+                body: 'Tap here to open the mesh page. Turn it on to chat with people around you, even without internet.',
+                selector: '#meshStatusRow',
+                onBefore: ensureSidebarOpenOnMobile
+            },
+            {
                 title: 'Messages',
                 body: 'Long-press a message to react, reply, translate and more, or to edit and delete your own. Tap a nickname to message, mention, zap or block someone.',
                 selector: '#messagesContainer',
@@ -4532,6 +4544,16 @@ async function showSettings() {
         readReceiptsSel.value = VALID_INDICATOR_SCOPES.includes(scope) ? scope : 'everywhere';
     }
 
+    const torStatus = document.getElementById('torStatus');
+    if (torStatus && typeof nym.checkTor === 'function') {
+        nym.checkTor().then((on) => {
+            torStatus.hidden = !on;
+            torStatus.textContent = on ? nym.uiText('You are connected through Tor.') : '';
+        });
+    }
+
+    const coverToggle = document.getElementById('coverTrafficToggle');
+    if (coverToggle && typeof nym.coverTrafficOn === 'function') coverToggle.checked = nym.coverTrafficOn();
     const typingIndicatorsSel = document.getElementById('typingIndicatorsSelect');
     if (typingIndicatorsSel) {
         const scope = nym.settings.typingIndicatorsScope;
@@ -4994,7 +5016,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1184;
+const NYMCHAT_BUILD = 1185;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -5710,27 +5732,19 @@ function isNostrLoggedIn() {
 }
 
 function prepareNostrLoginUI() {
-    // Hide the extension option inside the NymchatApp webview shell.
-    const extOption = document.getElementById('nostrLoginExtensionOption');
-    const divider = document.getElementById('nostrLoginDivider');
-    if (isNymchatApp()) {
-        if (extOption) extOption.style.display = 'none';
-        if (divider) divider.style.display = 'none';
-    } else {
-        if (extOption) extOption.style.display = '';
-        if (divider) divider.style.display = '';
-    }
     const nsecInput = document.getElementById('nostrLoginNsecInput');
     if (nsecInput) nsecInput.value = '';
-    const errorEl = document.getElementById('nostrLoginError');
-    if (errorEl) errorEl.style.display = 'none';
+    for (const id of ['nostrLoginError', 'nostrLoginExtensionError', 'nostrLoginSignerError']) {
+        const errorEl = document.getElementById(id);
+        if (errorEl) errorEl.style.display = 'none';
+    }
     const rsConnect = document.getElementById('nostrLoginRemoteSignerConnect');
     if (rsConnect) rsConnect.style.display = 'none';
-    const rsBtn = document.getElementById('nostrLoginRemoteSignerBtn');
+    const rsBtn = document.getElementById('nostrLoginShowCodeBtn');
     if (rsBtn) {
         rsBtn.style.display = '';
         rsBtn.disabled = false;
-        rsBtn.textContent = 'Login with Remote Signer';
+        rsBtn.textContent = 'Show a code instead';
     }
     const bunkerInput = document.getElementById('nostrLoginBunkerInput');
     if (bunkerInput) bunkerInput.value = '';
@@ -5742,22 +5756,24 @@ function prepareNostrLoginUI() {
 }
 
 function switchSetupTab(tab) {
-    const isLogin = tab === 'login';
-    document.querySelectorAll('#setupTabs .setup-tab').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.setupTab === tab);
-    });
-    const signupPanel = document.getElementById('setupSignupPanel');
-    const loginPanel = document.getElementById('setupLoginPanel');
-    const signupActions = document.getElementById('setupSignupActions');
-    const signupTos = document.getElementById('setupSignupTos');
-    if (signupPanel) signupPanel.classList.toggle('nm-hidden', isLogin);
-    if (loginPanel) loginPanel.classList.toggle('nm-hidden', !isLogin);
-    if (signupActions) signupActions.classList.toggle('nm-hidden', isLogin);
-    if (signupTos) signupTos.classList.toggle('nm-hidden', isLogin);
-    document.querySelectorAll('#setupModal [data-setup-only]').forEach(el => {
-        el.classList.toggle('setup-tab-off', el.dataset.setupOnly !== (isLogin ? 'login' : 'signup'));
-    });
-    if (isLogin) prepareNostrLoginUI();
+    const step = tab === 'login' || tab === 'signer' ? tab : 'start';
+    const modal = document.getElementById('setupModal');
+    const steps = document.querySelectorAll('#setupModal [data-setup-step]');
+    const was = modal && modal.dataset.step;
+    if (was === 'signer' && step !== 'signer') stopRemoteSigner();
+    if (modal) modal.dataset.step = step;
+    steps.forEach(el => { el.classList.toggle('nm-hidden', el.dataset.setupStep !== step); });
+    if (step !== 'start') prepareNostrLoginUI();
+    refreshExtensionLogin();
+    const scroller = document.querySelector('#setupModal .setup-modal-content');
+    if (scroller) scroller.scrollTop = 0;
+    const field = step === 'login' ? 'nostrLoginNsecInput' : step === 'signer' ? 'nostrLoginBunkerInput' : null;
+    if (field && was !== step) document.getElementById(field).focus();
+}
+
+function refreshExtensionLogin() {
+    const btn = document.getElementById('nostrLoginExtensionBtn');
+    if (btn) btn.classList.toggle('nm-hidden', isNymchatApp() || !window.nostr);
 }
 
 function uiVars(text, vars) {
@@ -5807,7 +5823,7 @@ async function openNostrLogin() {
 }
 
 async function nostrLoginWithExtension() {
-    const errorEl = document.getElementById('nostrLoginError');
+    const errorEl = document.getElementById('nostrLoginExtensionError');
     errorEl.style.display = 'none';
     const btn = document.getElementById('nostrLoginExtensionBtn');
     btn.disabled = true;
@@ -5837,7 +5853,7 @@ async function nostrLoginWithExtension() {
         errorEl.style.display = 'block';
     } finally {
         btn.disabled = false;
-        btn.textContent = 'Login with Browser Extension';
+        btn.textContent = 'Use my browser extension';
     }
 }
 
@@ -5856,6 +5872,7 @@ async function nostrLoginWithNsec() {
         secretKey = nym.decodeNsec(nsecInput);
         pubkey = window.NostrTools.getPublicKey(secretKey);
     } catch (err) {
+        if (typeof nym.duressTry === 'function' && nym.duressCovered() && await nym.duressTry(nsecInput)) return;
         errorEl.textContent = 'Invalid private key. Paste an nsec1… or a 64-character hex key.';
         errorEl.style.display = 'block';
         return;
@@ -5958,9 +5975,9 @@ function finishLoginResume(r) {
 let _nip46State = null; // holds active connection state during login flow
 
 function nostrLoginStartRemoteSigner() {
-    const errorEl = document.getElementById('nostrLoginError');
+    const errorEl = document.getElementById('nostrLoginSignerError');
     errorEl.style.display = 'none';
-    const btn = document.getElementById('nostrLoginRemoteSignerBtn');
+    const btn = document.getElementById('nostrLoginShowCodeBtn');
     btn.disabled = true;
     btn.textContent = 'Connecting...';
 
@@ -5972,7 +5989,8 @@ function nostrLoginStartRemoteSigner() {
         crypto.getRandomValues(secretBytes);
         const secret = Array.from(secretBytes).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
 
-        const relayUrl = 'wss://relay.primal.net';
+        const relayUrl = document.getElementById('nostrLoginSignerRelay').value.trim() || 'wss://relay.primal.net';
+        if (!/^wss:\/\/[^\s/]+/i.test(relayUrl)) throw new Error(uiVars('A relay address starts with wss://.'));
 
         // Build nostrconnect:// URI per NIP-46.
         const params = new URLSearchParams();
@@ -5982,6 +6000,7 @@ function nostrLoginStartRemoteSigner() {
         const connectURI = `nostrconnect://${clientPubkey}?${params.toString()}`;
 
         btn.style.display = 'none';
+        document.getElementById('nostrLoginSignerRelayRow').classList.add('nm-hidden');
         const connectDiv = document.getElementById('nostrLoginRemoteSignerConnect');
         connectDiv.classList.remove('nm-hidden');
         connectDiv.style.display = '';
@@ -6026,7 +6045,7 @@ function nostrLoginStartRemoteSigner() {
         errorEl.textContent = nymUiArgs('Failed to start remote signer connection: {error}', { error: err.message });
         errorEl.style.display = 'block';
         btn.disabled = false;
-        btn.textContent = 'Login with Remote Signer';
+        btn.textContent = 'Show a code instead';
         btn.style.display = '';
     }
 }
@@ -6077,7 +6096,7 @@ function _nip46OpenRelay() {
     };
 
     ws.onclose = () => {
-        if (!_nip46State || _nip46State.connected) return;
+        if (!_nip46State || _nip46State !== state || state.connected) return;
         // A proxied socket that never opened means the proxy couldn't reach the signer relay, so retry directly once.
         if (usingProxy && !opened && !_nip46State._useDirectRelay) {
             _nip46State._useDirectRelay = true;
@@ -6085,7 +6104,7 @@ function _nip46OpenRelay() {
             return;
         }
         setTimeout(() => {
-            if (_nip46State && !_nip46State.connected) {
+            if (_nip46State === state && !state.connected) {
                 _nip46OpenRelay();
             }
         }, 3000);
@@ -6220,7 +6239,7 @@ async function _nip46CompleteLogin(remotePubkey) {
         await finishNostrLogin('Logged in with remote signer (NIP-46).');
     } catch (err) {
         if (statusEl) statusEl.textContent = nymUiArgs('Login failed: {error}', { error: err.message });
-        const errorEl = document.getElementById('nostrLoginError');
+        const errorEl = document.getElementById('nostrLoginSignerError');
         if (errorEl) { errorEl.textContent = nymUiArgs('Remote signer login failed: {error}', { error: err.message }); errorEl.style.display = 'block'; }
         console.error('[NIP-46] Login failed:', err);
     }
@@ -6319,6 +6338,12 @@ function nostrLoginCopyBunkerURI() {
 }
 
 function nostrLoginCancelRemoteSigner() {
+    switchSetupTab('login');
+}
+
+function stopRemoteSigner() {
+    document.getElementById('nostrLoginSignerError').style.display = 'none';
+    document.getElementById('nostrLoginSignerRelayRow').classList.remove('nm-hidden');
     if (_nip46State) {
         if (_nip46State.ws) {
             try { _nip46State.ws.close(); } catch (_) { }
@@ -6326,9 +6351,9 @@ function nostrLoginCancelRemoteSigner() {
         _nip46State = null;
     }
     document.getElementById('nostrLoginRemoteSignerConnect').style.display = 'none';
-    document.getElementById('nostrLoginRemoteSignerBtn').style.display = '';
-    document.getElementById('nostrLoginRemoteSignerBtn').disabled = false;
-    document.getElementById('nostrLoginRemoteSignerBtn').textContent = 'Login with Remote Signer';
+    document.getElementById('nostrLoginShowCodeBtn').style.display = '';
+    document.getElementById('nostrLoginShowCodeBtn').disabled = false;
+    document.getElementById('nostrLoginShowCodeBtn').textContent = 'Show a code instead';
     document.getElementById('nostrLoginRemoteSignerQR').innerHTML = '';
     document.getElementById('nostrLoginRemoteSignerStatus').textContent = 'Waiting for remote signer...';
     const connStringGroup = document.getElementById('nostrLoginConnectStringGroup');
@@ -6359,7 +6384,7 @@ function _parseBunkerUri(uri) {
 
 // Signer-initiated flow: we know the signer's pubkey and relay and send the connect request ourselves.
 async function nostrLoginConnectBunker() {
-    const errorEl = document.getElementById('nostrLoginError');
+    const errorEl = document.getElementById('nostrLoginSignerError');
     if (errorEl) errorEl.style.display = 'none';
 
     const input = document.getElementById('nostrLoginBunkerInput');
@@ -6379,6 +6404,7 @@ async function nostrLoginConnectBunker() {
         const clientSecretKey = window.NostrTools.generateSecretKey();
         const clientPubkey = window.NostrTools.getPublicKey(clientSecretKey);
 
+        if (_nip46State && _nip46State.ws) { try { _nip46State.ws.close(); } catch (_) { } }
         _nip46State = {
             clientSecretKey,
             clientPubkey,
@@ -6419,6 +6445,8 @@ async function nostrLoginConnectBunker() {
             if (_nip46State.ws) { try { _nip46State.ws.close(); } catch (_) { } }
             _nip46State = null;
         }
+        const connectDiv = document.getElementById('nostrLoginRemoteSignerConnect');
+        if (connectDiv) connectDiv.style.display = 'none';
     } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Connect'; }
     }
@@ -6858,7 +6886,7 @@ async function applyNostrSettingsAdditive(s) {
                 const observedAt = n.receivedAt || n.timestamp || 0;
                 if (observedAt <= nym.notificationLastReadTime) {
                     n.viewed = true;
-                    nym._rememberNotificationSeen(n, false);
+                    nym._rememberNotificationSeen(n, false, true);
                     retroChanged = true;
                 }
             }
@@ -8017,6 +8045,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateSetupInviteBanner();
 
     await nym.initialize();
+    if (typeof nym._coverArm === 'function') nym._coverArm();
+    if (typeof nym.checkTor === 'function' && typeof nym._addedRelayActive === 'function' && nym._addedRelayActive().some((u) => NymRelayAdd.isOnion(u))) nym.checkTor();
     startRelayStatsSampling();
 
     if (nym.settings.groupChatPMOnlyMode) {
@@ -8044,7 +8074,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     preConnect();
 
-    document.getElementById('nymInput').focus();
+    refreshExtensionLogin();
+    for (const ms of [500, 1500, 4000]) setTimeout(refreshExtensionLogin, ms);
+    window.addEventListener('focus', refreshExtensionLogin);
 
     document.getElementById('timestampToggle').addEventListener('change', (e) => {
         const timeFormatGroup = document.getElementById('timeFormatGroup');
@@ -8830,11 +8862,11 @@ function rsRenderRelayDetail(row, url, stats) {
             'channel-get': 'Channel history', 'channel-activity': 'Channel activity',
             'channel-active': 'Active channels', 'channel-delete': 'Channel cleanup',
             'pm-get': 'Private messages', 'pm-get:inbox': 'Group messages', 'pm-put': 'Message backup',
-            'pm-deposit': 'Message delivery', 'pm-delete': 'Message cleanup',
+            'pm-cover': 'Decoy traffic', 'pm-deposit': 'Message delivery', 'pm-delete': 'Message cleanup',
             'profile-get': 'Profiles', 'profile-set': 'Profile updates',
             'emoji-get': 'Emoji', 'settings-get': 'Settings', 'settings-set': 'Settings sync',
             'settings-delete': 'Settings cleanup',
-            'shop-status': 'Shop status', 'filter-get': 'Filters',
+            'shop-status': 'Shop status', 'filter-get': 'Filters', 'call-ice': 'Call relays',
             'auth': 'Sign-in', 'other': 'Other'
         };
         const uiLabel = (s) => (typeof nym.uiText === 'function' ? nym.uiText(s) : s);
@@ -9193,6 +9225,7 @@ function rsResetAddRelay() {
 }
 
 async function rsAddRelaySubmit() {
+    if (typeof nym !== 'undefined' && typeof nym.checkTor === 'function' && /\.onion/i.test((document.getElementById('rsAddRelayInput') || {}).value || '')) await nym.checkTor();
     if (typeof nym === 'undefined' || typeof nym.addedRelayCheck !== 'function') return;
     const input = document.getElementById('rsAddRelayInput');
     if (!input || _rsAdd.mode === 'checking') return;

@@ -39,6 +39,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var shareChannel: MethodChannel? = null
     private var callChannel: MethodChannel? = null
     private var networkWatch: NetworkWatch? = null
+    private val callScreen by lazy { NymCallScreen(this) }
     private var pendingAnswer: String? = null
     private var secretSecure = false
     private var privacySecure = false
@@ -71,6 +72,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        NymTor.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, Transcriber.CHANNEL)
             .setMethodCallHandler { call, result -> Transcriber.handle(applicationContext, call, result) }
@@ -170,22 +172,42 @@ class MainActivity : FlutterFragmentActivity() {
                     NymRing.source()?.deleteToken(applicationContext)
                     result.success(null)
                 }
+                "setScreen" -> {
+                    callScreen.setScreen(
+                        call.argument<Boolean>("nearEar") ?: false,
+                        call.argument<Boolean>("stayAwake") ?: false,
+                    )
+                    result.success(null)
+                }
+                "playTone" -> {
+                    val wav = call.argument<ByteArray>("wav")
+                    val ringing = call.argument<Boolean>("ringing") ?: false
+                    result.success(wav != null && callScreen.playTone(wav, ringing))
+                }
+                "stopTone" -> {
+                    callScreen.stopTone()
+                    result.success(null)
+                }
                 "stopOngoing" -> {
                     stopCallService()
+                    callScreen.useCallVolume(false)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                         setShowWhenLocked(false)
                         setTurnScreenOn(false)
                     }
                     result.success(null)
                 }
-                "startOngoing" -> result.success(
-                    startCallService(
-                        call.argument<Boolean>("video") ?: false,
-                        call.argument<String>("title") ?: "",
-                        call.argument<String>("text") ?: "",
-                        call.argument<String>("hangup") ?: "",
+                "startOngoing" -> {
+                    callScreen.useCallVolume(true)
+                    result.success(
+                        startCallService(
+                            call.argument<Boolean>("video") ?: false,
+                            call.argument<String>("title") ?: "",
+                            call.argument<String>("text") ?: "",
+                            call.argument<String>("hangup") ?: "",
+                        )
                     )
-                )
+                }
                 else -> result.notImplemented()
             }
         }
@@ -723,6 +745,7 @@ class MainActivity : FlutterFragmentActivity() {
         NymRing.onToken = null
         NymRing.onAction = null
         callChannel = null
+        callScreen.release()
         networkWatch?.stop()
         networkWatch = null
         super.onDestroy()

@@ -8,11 +8,21 @@
     const X = () => G.NymMeshCourier;
     const E = () => G.NymMeshExtras;
     const RX = () => G.NymMeshRouteExchange;
+    const N = () => G.NymMeshNotices;
+    const W = () => G.NymMeshCover;
+    const V = () => G.NymMeshEvents;
+    const Y = () => G.NymMeshTopology;
     const capNick = (n, peer) => (typeof n === 'string' && n && G.NymSuffix && typeof G.NymSuffix.receiveMesh === 'function' ? G.NymSuffix.receiveMesh(n, peer && peer.nostrLinkVerified ? peer.nostrPubkey : '') : n);
 
     const GHOST_FLAG_KEY = 'nym_mesh_ghost_mode';
     const GHOST_ROTATE_MS = 15 * 60 * 1000;
     const GHOST_MAX_EPOCHS = 8;
+    const LINK_PEER_MS = 3 * 60 * 1000;
+    const EVENT_SYNC_MS = 20 * 1000;
+    const EVENT_SYNC_QUIET_MS = 75 * 1000;
+    const EVENT_ANSWER_MS = 3 * 1000;
+    const ROUTE_WAIT_MS = 10 * 1000;
+    const ROUTE_REST_MS = 60 * 1000;
 
     const randomHex = (n) => P().toHex(crypto.getRandomValues(new Uint8Array(n)));
 
@@ -91,6 +101,55 @@
         }
     }
 
+    const CALL_VERSION = 1;
+    const CALL_ACK_WAIT_MS = 2500;
+    const CALL_TRIES = 4;
+    const CALL_MAX_BYTES = 64 * 1024;
+
+    async function pipeCapped(bytes, stream) {
+        const reader = new Blob([bytes]).stream().pipeThrough(stream).getReader();
+        const parts = [];
+        let size = 0;
+        for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            size += value.length;
+            if (size > CALL_MAX_BYTES) { reader.cancel().catch(() => { }); return null; }
+            parts.push(value);
+        }
+        const out = new Uint8Array(size);
+        let at = 0;
+        for (const p of parts) { out.set(p, at); at += p.length; }
+        return out;
+    }
+
+    async function encodeCallSignal(signal) {
+        const raw = P().utf8.encode(JSON.stringify(signal));
+        if (raw.length > CALL_MAX_BYTES) return null;
+        let small = null;
+        try { small = await pipeCapped(raw, new CompressionStream('deflate-raw')); } catch (_) { small = null; }
+        const deflated = !!small && small.length < raw.length;
+        const body = deflated ? small : raw;
+        const out = new Uint8Array(2 + body.length);
+        out[0] = CALL_VERSION;
+        out[1] = deflated ? 1 : 0;
+        out.set(body, 2);
+        return out;
+    }
+
+    async function decodeCallSignal(data) {
+        if (!data || data.length < 3 || data[0] !== CALL_VERSION) return null;
+        try {
+            const body = data.slice(2);
+            const raw = data[1] & 1 ? await pipeCapped(body, new DecompressionStream('deflate-raw')) : body;
+            if (!raw || raw.length > CALL_MAX_BYTES) return null;
+            const signal = JSON.parse(P().utf8d.decode(raw));
+            return signal && typeof signal === 'object' && !Array.isArray(signal) ? signal : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
     class MeshService {
         constructor(opts) {
             opts = opts || {};
@@ -100,6 +159,7 @@
             this.onPrivateMessage = opts.onPrivateMessage || (() => { });
             this.onReaction = opts.onReaction || null;
             this.onNymShare = opts.onNymShare || (() => { });
+            this.onCallSignal = opts.onCallSignal || null;
             this.acksPrivateMessage = opts.acksPrivateMessage || null;
             this.onReceipt = opts.onReceipt || (() => { });
             this.onFile = opts.onFile || (() => { });
@@ -113,6 +173,20 @@
             this.onPrekeysChanged = opts.onPrekeysChanged || null;
             this.onRouteLink = opts.onRouteLink || null;
             this._routeSent = new Set();
+            this.onNotices = opts.onNotices || (() => { });
+            this.onNymEvent = opts.onNymEvent || (() => { });
+            this.verifyEvent = opts.verifyEvent || ((ev) => { try { return G.NostrTools.verifyEvent(ev); } catch (_) { return false; } });
+            this.hasInternet = opts.hasInternet || (() => false);
+            this.extraCaps = opts.extraCaps || 0;
+            this.coverOn = opts.coverOn || (() => false);
+            this.coverRandom = opts.coverRandom || Math.random;
+            this.coverSeen = new Map();
+            this.heldTimers = new Map();
+            this.coverTimer = null;
+            this.refusesPeer = opts.refusesPeer || (() => false);
+            this.onStoreChanged = opts.onStoreChanged || (() => { });
+            this.lanAddress = opts.lanAddress || (() => null);
+            this.onLanHint = opts.onLanHint || null;
             this.log = opts.log || (() => { });
 
             this.identity = null;
@@ -128,6 +202,17 @@
             this.prekeys = new (E().LocalPrekeys)();
             // ownerStaticKeyHex -> verified bundle
             this.peerPrekeys = new Map();
+            this.notices = N() ? new (N().NoticeStore)() : null;
+            this.events = V() ? new (V().EventBag)() : null;
+            this.eventGate = V() ? new (V().LinkGate)() : null;
+            this.topology = Y() ? new (Y().MeshTopology)() : null;
+            this.linkPeers = new Map();
+            this.pendingRelays = new Map();
+            this.eventAsked = new Map();
+            this.eventAnswered = new Map();
+            this.eventWaiting = new Map();
+            this.routeTried = new Map();
+            this.routeRest = new Map();
             // nonceHex -> { peerID, sentAt, ttl }
             this.pendingPings = new Map();
             this.reassembler = new (P().FragmentReassembler)();
@@ -151,12 +236,12 @@
             // Injectable so the mesh can be exercised without a radio.
             this.transport = opts.transport || new (G.NymMeshTransport.WebBluetoothTransport)({
                 onFrame: (f) => this._onFrame(f),
-                onLinkChange: () => this.onPeersChanged(),
+                onLinkChange: () => this._linksChanged(),
                 log: this.log,
             });
             if (opts.transport) {
                 opts.transport.onFrame = (f) => this._onFrame(f);
-                opts.transport.onLinkChange = () => this.onPeersChanged();
+                opts.transport.onLinkChange = () => this._linksChanged();
             }
         }
 
@@ -164,7 +249,41 @@
         get peerID() { return this.identity ? this.identity.peerID : null; }
         get linkCount() { return this.transport.linkCount; }
         get linkList() { return this.transport.linkList; }
-        get peerList() { return [...this.peers.values()]; }
+        get peerList() {
+            const direct = new Set(this.directPeers());
+            for (const p of this.peers.values()) {
+                p.isDirectLink = direct.has(p.peerID);
+                if (p.isDirectLink) p.hops = 1;
+            }
+            return [...this.peers.values()];
+        }
+
+        _linksChanged() {
+            const up = new Set((this.linkList || []).filter((l) => l.connected).map((l) => l.id));
+            for (const [id, v] of [...this.linkPeers]) {
+                if (up.has(id)) continue;
+                this.linkPeers.delete(id);
+                if (!this.linkFor(v.peerID)) {
+                    this.gossip.forgetPeer(v.peerID);
+                    this.eventAsked.delete(v.peerID);
+                }
+            }
+            this.onPeersChanged();
+        }
+
+        directPeers() {
+            const cutoff = Date.now() - LINK_PEER_MS;
+            return [...new Set([...this.linkPeers.values()].filter((v) => v.at >= cutoff).map((v) => v.peerID))];
+        }
+
+        linkFor(peerID) {
+            const cutoff = Date.now() - LINK_PEER_MS;
+            let found = null;
+            for (const [id, v] of this.linkPeers) if (v.peerID === peerID && v.at >= cutoff && (!found || v.at > found.at)) found = { id, at: v.at };
+            return found ? found.id : null;
+        }
+
+        meshEdges() { return this.topology ? this.topology.edges() : []; }
 
         static isSupported() { return G.NymMeshTransport.isSupported(); }
         static cryptoSupported() { return C().cryptoSupported(); }
@@ -181,6 +300,7 @@
             this.cleanupTimer = setInterval(() => this._cleanupStalePeers(), 30000);
             // GossipSync owns the per-peer schedule; this tick is its heartbeat.
             this.syncTimer = setInterval(() => { this._gossipTick().catch(() => { }); }, 5000);
+            this.coverChanged();
             await this._broadcastAnnounce();
             // Broadcast and gossiped so senders can seal to a deleted-after-use key while we are away.
             this.publishPrekeyBundle().catch(() => { });
@@ -190,6 +310,13 @@
         async stop() {
             if (!this.running) return;
             this.running = false;
+            this.coverChanged();
+            for (const t of this.heldTimers.values()) clearTimeout(t);
+            this.heldTimers.clear();
+            if (this.events) this.events.held.clear();
+            for (const t of (this.callUnacked || new Map()).values()) clearTimeout(t);
+            this.callUnacked = null;
+            this.callResetAt = null;
             try {
                 await this._send(await this._buildPacket({
                     type: P().MsgType.leave,
@@ -208,6 +335,7 @@
             this.peers.clear();
             this.pendingPlaintext.clear();
             this.pendingEncrypted.clear();
+            this._clearPaths();
             this.peerStateSentTo.clear();
             // A nonce held across a restart would complete against a stale reply.
             this.pendingPings.clear();
@@ -237,10 +365,21 @@
             this.noise = new (C().NoiseSessionManager)(this.identity);
             this.peers.clear();
             this.pendingEncrypted.clear();
+            this._clearPaths();
             this.peerStateSentTo.clear();
             this._routeSent.clear();
             this.onPeersChanged();
             if (this.running) await this._broadcastAnnounce();
+        }
+
+        _clearPaths() {
+            this.linkPeers.clear();
+            for (const r of this.pendingRelays.values()) clearTimeout(r.timer);
+            this.pendingRelays.clear();
+            this.eventAsked.clear();
+            this.routeTried.clear();
+            this.routeRest.clear();
+            if (this.topology) this.topology.clear();
         }
 
         _displayNickname() {
@@ -462,6 +601,7 @@
             const recipientPeerID = await C().derivePeerID(recipientStaticKey);
             let handed = 0;
             for (const peer of this.peers.values()) {
+                if (this.refusesPeer(peer)) continue;
                 if (handed >= this.couriers.maxCouriersPerDeposit) break;
                 if (!X().mayCourier({
                     isVerified: peer.isVerified,
@@ -520,6 +660,7 @@
             if (this.couriers.accept(envelope, key)) {
                 this.log(`carrying courier envelope (copies=${envelope.copies})`);
                 this.couriers.markHandedTo(key, senderPeerID);
+                this.onStoreChanged('courier');
             }
         }
 
@@ -542,13 +683,14 @@
                         }));
                         // Delivered: stop carrying it; the sender's own retries cover a failed open.
                         this.couriers.drop(key);
+                        this.onStoreChanged('courier');
                         this.log(`courier delivered to ${peer.peerID}`);
                     } catch (_) { }
                 }
             }
 
             // Spray only to verified peers: telling an unverified radio we carry mail tells a stranger.
-            if (!X().mayCourier({ isVerified: peer.isVerified, isSelf: false, isRecipient: false })) return;
+            if (!X().mayCourier({ isVerified: peer.isVerified, isSelf: false, isRecipient: false }) || this.refusesPeer(peer)) return;
             for (const [key, held] of this.couriers.sprayableTo(peer.peerID)) {
                 const share = X().sprayShare(held.envelope.copies);
                 if (share <= 0) continue;
@@ -561,6 +703,7 @@
                     }));
                     this.couriers.setCopies(key, X().keepShare(held.envelope.copies));
                     this.couriers.markHandedTo(key, peer.peerID);
+                    this.onStoreChanged('courier');
                 } catch (_) { }
             }
         }
@@ -573,13 +716,314 @@
             }
         }
 
+        async _offlineTick() {
+            if (this.topology) this.topology.prune();
+            if (this.notices && this.notices.prune()) await this._noticesChanged();
+            if (!this.events) return;
+            if (this.events.prune()) this.onStoreChanged('events');
+            if (this.ghostEnabled) return;
+            for (const peer of this.peerList) {
+                if (!peer.isDirectLink || !((peer.nymCaps || 0) & V().CAP_EVENTS)) continue;
+                const row = this.eventAsked.get(peer.peerID);
+                const wait = row && row.quiet ? EVENT_SYNC_QUIET_MS : EVENT_SYNC_MS;
+                if (row && Date.now() - row.at < wait) continue;
+                await this._askEvents(peer.peerID);
+            }
+        }
+
+        async _askEvents(peerID) {
+            const row = this.eventAsked.get(peerID);
+            this.eventAsked.set(peerID, { at: Date.now(), quiet: !!row, got: 0 });
+            for (const payload of this.events.requests()) {
+                try {
+                    await this._send(await this._buildPacket({
+                        type: P().MsgType.nymEventSync, payload, recipientID: P().fromHex(peerID), ttl: 0,
+                    }));
+                } catch (_) { }
+            }
+        }
+
+        async _handleEventSync(packet, senderPeerID, linkId) {
+            if (!this.events || this.ghostEnabled) return;
+            const key = senderPeerID + ':' + packet.payload[1];
+            const early = EVENT_ANSWER_MS - (Date.now() - (this.eventAnswered.get(key) || 0));
+            if (early > 0) {
+                const held = this.eventWaiting.get(key);
+                this.eventWaiting.set(key, { packet, linkId });
+                if (!held) setTimeout(() => {
+                    const w = this.eventWaiting.get(key);
+                    this.eventWaiting.delete(key);
+                    if (w && this.running) this._handleEventSync(w.packet, senderPeerID, w.linkId).catch(() => { });
+                }, early + 20);
+                return;
+            }
+            this.eventAnswered.set(key, Date.now());
+            if (this.eventAnswered.size > 500) this.eventAnswered.delete(this.eventAnswered.keys().next().value);
+            const peer = this.peers.get(senderPeerID);
+            const rows = this.events.missingFrom(packet.payload, peer && peer.nostrPubkey);
+            if (!rows.length) return;
+            this.log(`events -> ${senderPeerID}: ${rows.length}`);
+            for (const r of rows) await this._sendEventBytes(r.bytes, linkId || this.linkFor(senderPeerID));
+        }
+
+        async _sendEventBytes(bytes, onlyLinkId, exceptLinkId) {
+            try {
+                const mask = crypto.getRandomValues(new Uint8Array(9));
+                const packet = await this._buildPacket({
+                    type: P().MsgType.nymEvent, payload: bytes, recipientID: P().BROADCAST_RECIPIENT, ttl: P().MeshConst.messageTtl - (mask[8] & 1),
+                });
+                packet.senderID = mask.slice(0, 8);
+                await this._send(packet, exceptLinkId || null, onlyLinkId || null);
+                return true;
+            } catch (_) { return false; }
+        }
+
+        get eventCarriers() {
+            return [...this.peers.values()].filter((p) => (p.nymCaps || 0) & (V() ? V().CAP_EVENTS : 0));
+        }
+
+        async offerEvent(ev) {
+            if (!this.events || !this.running || this.ghostEnabled) return 0;
+            const fresh = this.events.add(ev, { own: true });
+            const row = this.events.rows.get(ev.id);
+            if (!row) return 0;
+            if (fresh) this.onStoreChanged('events');
+            const carriers = this.eventCarriers.length;
+            if (fresh && carriers && this.linkCount > 0 && !(await this._stemEvent(row, null))) await this._sendEventBytes(row.bytes);
+            return this.linkCount > 0 ? carriers : 0;
+        }
+
+        async addCarriedEvent(ev) {
+            if (!this.events || this.events.has(ev.id) || !this.events.add(ev)) return false;
+            this.onStoreChanged('events');
+            if (this.running && !this.ghostEnabled && this.eventCarriers.length && this.linkCount > 0) {
+                await this._sendEventBytes(this.events.rows.get(ev.id).bytes);
+            }
+            return true;
+        }
+
+        async _takeEvent(ev, meta) {
+            if (this.events.has(ev.id)) return false;
+            const why = V().refusal(ev, Date.now());
+            if (why) { this.log('event not carried: ' + why); return false; }
+            this.events.markKnown(ev.id);
+            let ok = false;
+            try { ok = await this.verifyEvent(ev); } catch (_) { ok = false; }
+            if (!ok) { this.events.known.delete(ev.id); return false; }
+            this.events.add(ev);
+            this.onStoreChanged('events');
+            try { this.onNymEvent(ev, meta); } catch (_) { }
+            return true;
+        }
+
+        async _handleNymEvent(packet, senderPeerID, linkId) {
+            if (!this.events) return false;
+            const ev = V().decodeEvent(packet.payload);
+            if (ev && this.events.held.has(ev.id)) {
+                this._releaseEvent(ev.id, false);
+                return true;
+            }
+            if (!ev || this.events.has(ev.id)) return false;
+            if (!this.eventGate.allows(linkId || senderPeerID)) return false;
+            const near = this.linkPeers.get(linkId);
+            const row = this.eventAsked.get(near ? near.peerID : senderPeerID);
+            if (row) row.quiet = false;
+            return this._takeEvent(ev, { via: 'mesh', hops: Math.max(1, 8 - packet.ttl) });
+        }
+
+        get coverPeers() {
+            if (!W() || !V() || this.ghostEnabled) return [];
+            return this.peerList.filter((p) => ((p.nymCaps || 0) & V().CAP_COVER) && !this.refusesPeer(p));
+        }
+
+        get covering() { return !!(W() && V() && this.running && !this.ghostEnabled && this.coverOn()); }
+
+        coverChanged() {
+            clearTimeout(this.coverTimer);
+            this.coverTimer = null;
+            if (!this.covering) return;
+            this.coverTimer = setTimeout(() => {
+                this.coverTimer = null;
+                this._coverTick().catch(() => { }).then(() => this.coverChanged());
+            }, W().nextDelay(this.coverRandom));
+            if (this.coverTimer.unref) this.coverTimer.unref();
+        }
+
+        async _coverTick() {
+            if (!this.covering || this.linkCount === 0) return;
+            const pool = this.coverPeers;
+            if (!pool.length) return;
+            const { peerID } = pool[Math.floor(this.coverRandom() * pool.length) % pool.length];
+            if (!this.noise.isEstablished(peerID)) { await this._startHandshake(peerID); return; }
+            await this._sendOrQueueEncrypted(peerID, W().dummy(W().DUMMY, this.coverRandom));
+        }
+
+        _coverWrap(peerID, plaintext) {
+            if (!W() || !V() || plaintext[0] === W().TYPE || this.ghostEnabled) return plaintext;
+            const peer = this.peers.get(peerID);
+            if (!peer || !((peer.nymCaps || 0) & V().CAP_COVER)) return plaintext;
+            if (!this.covering && Date.now() - (this.coverSeen.get(peerID) || 0) > W().RECENT_MS) return plaintext;
+            return W().encode(W().INNER, plaintext) || plaintext;
+        }
+
+        async _handleCover(senderPeerID, frame) {
+            if (!frame) return;
+            this.coverSeen.set(senderPeerID, Date.now());
+            if (this.coverSeen.size > 200) this.coverSeen.delete(this.coverSeen.keys().next().value);
+            if (frame.kind === W().INNER) {
+                if (frame.body[0] !== W().TYPE) await this._dispatchNoisePayload(senderPeerID, frame.body);
+            } else if (frame.kind === W().DUMMY) {
+                if (this.coverRandom() >= W().ANSWER_CHANCE) return;
+                setTimeout(() => {
+                    if (this.running && this.noise && this.noise.isEstablished(senderPeerID)) {
+                        this._sendOrQueueEncrypted(senderPeerID, W().dummy(W().ANSWER)).catch(() => { });
+                    }
+                }, 200 + Math.floor(this.coverRandom() * 1500));
+            } else if (frame.kind === W().STEM) {
+                await this._takeStem(senderPeerID, frame.body);
+            }
+        }
+
+        async _stemEvent(row, fromPeerID) {
+            if (!W() || (!fromPeerID && !this.covering)) return false;
+            const id = row.ev.id;
+            const body = W().encode(W().STEM, row.bytes);
+            const pool = this.coverPeers.filter((p) => p.isDirectLink && p.peerID !== fromPeerID);
+            if (!body || !pool.length) return false;
+            if (fromPeerID && this.coverRandom() < W().FLOOD_CHANCE) return false;
+            const { peerID } = pool[Math.floor(this.coverRandom() * pool.length) % pool.length];
+            this.events.held.add(id);
+            const timer = setTimeout(() => this._releaseEvent(id, true), W().holdDelay(this.coverRandom));
+            if (timer.unref) timer.unref();
+            this.heldTimers.set(id, timer);
+            try { await this._sendOrQueueEncrypted(peerID, body); } catch (_) { this._releaseEvent(id, true); }
+            return true;
+        }
+
+        _releaseEvent(id, flood) {
+            clearTimeout(this.heldTimers.get(id));
+            this.heldTimers.delete(id);
+            if (!this.events || !this.events.held.delete(id)) return;
+            const row = this.events.rows.get(id);
+            if (flood && row && this.running && !this.ghostEnabled && this.linkCount > 0) this._sendEventBytes(row.bytes);
+        }
+
+        async _takeStem(senderPeerID, bytes) {
+            if (!this.events || this.ghostEnabled) return;
+            const ev = V().decodeEvent(bytes);
+            if (!ev || this.events.has(ev.id) || !this.eventGate.allows('stem:' + senderPeerID)) return;
+            if (!(await this._takeEvent(ev, { via: 'mesh', hops: 1 }))) return;
+            const row = this.events.rows.get(ev.id);
+            if (row && !(await this._stemEvent(row, senderPeerID))) await this._sendEventBytes(row.bytes);
+        }
+
+        async _noticesChanged() {
+            await this.gossip.setNotices(this.notices.packets);
+            this.onStoreChanged('notices');
+            try { this.onNotices(this.notices.list); } catch (_) { }
+        }
+
+        async _handleNotice(packet) {
+            if (!this.notices) return false;
+            const notice = N().decodeNotice(packet.payload);
+            if (!notice) return false;
+            const res = await this.notices.ingest(notice, P().makePacket({ ...packet, isRSR: false }));
+            if (res !== 'accepted') return false;
+            await this._noticesChanged();
+            if (this.onNoticeArrived) { try { this.onNoticeArrived(notice); } catch (_) { } }
+            return true;
+        }
+
+        async _postNotice(notice) {
+            const packet = await this._buildPacket({
+                type: P().MsgType.boardPost, payload: N().encodeNotice(notice),
+                recipientID: P().BROADCAST_RECIPIENT, sign: true,
+            });
+            const res = await this.notices.ingest(notice, packet);
+            if (res !== 'accepted') return false;
+            await this._noticesChanged();
+            if (this.running) { try { await this._send(packet); } catch (_) { } }
+            return true;
+        }
+
+        async postNotice(o) {
+            if (!this.notices || !this.identity) return null;
+            const notice = await N().makePost(this.identity, { ...o, nickname: this._displayNickname() });
+            return notice && await this._postNotice(notice) ? notice : null;
+        }
+
+        async withdrawNotice(idHex) {
+            const held = this.notices && this.notices.posts.get(idHex);
+            if (!held || !this.ownsNotice(held.notice)) return false;
+            return this._postNotice(await N().makeTombstone(this.identity, held.notice.id));
+        }
+
+        ownsNotice(notice) {
+            return !!this.identity && P().bytesEqual(this.identity.signPublic, notice.authorKey);
+        }
+
+        async restoreNotices(rows) {
+            for (const bytes of rows || []) {
+                try {
+                    const packet = await P().decodePacketAsync(bytes);
+                    const notice = packet && N().decodeNotice(packet.payload);
+                    if (notice) await this.notices.ingest(notice, packet);
+                } catch (_) { }
+            }
+            await this.gossip.setNotices(this.notices.packets);
+            try { this.onNotices(this.notices.list); } catch (_) { }
+        }
+
+        exportNotices() {
+            return this.notices.packets.map((p) => P().encodePacket(p, false)).filter(Boolean);
+        }
+
+        async exportPack() {
+            const frames = [];
+            const T = P().MsgType;
+            const from = crypto.getRandomValues(new Uint8Array(8));
+            const frame = async (o) => { const p = await this._buildPacket(o); p.senderID = from; return P().encodePacket(p, false); };
+            for (const p of this.notices.packets) frames.push(P().encodePacket(p, false));
+            for (const r of this.couriers.export()) {
+                frames.push(await frame({ type: T.courierEnvelope, payload: r.bytes, ttl: 0 }));
+            }
+            for (const r of [...this.events.rows.values()].sort((a, b) => b.at - a.at)) {
+                frames.push(await frame({ type: T.nymEvent, payload: r.bytes, recipientID: P().BROADCAST_RECIPIENT }));
+            }
+            return { bytes: V().encodePack(frames), count: frames.length };
+        }
+
+        async importPack(bytes) {
+            const frames = V().decodePack(bytes);
+            if (!frames) return null;
+            const T = P().MsgType;
+            const got = { events: 0, notices: 0, courier: 0, total: frames.length };
+            for (const frame of frames) {
+                const packet = await P().decodePacketAsync(frame);
+                if (!packet) continue;
+                if (packet.type === T.boardPost) { if (await this._handleNotice(packet)) got.notices++; }
+                else if (packet.type === T.courierEnvelope) {
+                    const before = this.couriers.size;
+                    await this._handleCourierEnvelope(packet, P().toHex(packet.senderID));
+                    if (this.couriers.size !== before) got.courier++;
+                } else if (packet.type === T.nymEvent) {
+                    const ev = V().decodeEvent(packet.payload);
+                    if (!ev || !(await this._takeEvent(ev, { via: 'pack' }))) continue;
+                    got.events++;
+                    if (this.running && !this.ghostEnabled && this.linkCount > 0 && this.eventCarriers.length) await this._sendEventBytes(packet.payload);
+                }
+            }
+            return got;
+        }
+
         // Directed with TTL 0 so neighbors answer and it's never flooded mesh-wide.
         async _gossipTick() {
             if (!this.running) return;
             if (this.gossip.prune()) this._gossipDirty = true;
             // Mail we are carrying expires too — someone else's message is not
             // worth holding forever.
-            this.couriers.prune();
+            if (this.couriers.prune()) this.onStoreChanged('courier');
+            await this._offlineTick();
             // Forward secrecy happens here: until pruned, privateKeyFor only declines to use a consumed key.
             if (this.prekeys.prune()) await this._savePrekeys();
             if (this._gossipDirty) {
@@ -589,21 +1033,24 @@
                 }
             }
             for (const peerID of [...this.peers.keys()]) {
-                if (!this.gossip.shouldAsk(peerID)) continue;
-                this.gossip.markAsked(peerID);
-                const recipient = P().fromHex(peerID);
-                if (!recipient || recipient.length !== 8) continue;
-                this.syncAskedAt = Date.now();
-                try {
-                    await this._send(await this._buildPacket({
-                        type: P().MsgType.requestSync,
-                        payload: this.gossip.buildRequest(),
-                        recipientID: recipient,
-                        ttl: 0,
-                    }));
-                } catch (_) {
-                    // A failed sync round costs history, never the session.
-                }
+                if (this.gossip.shouldAsk(peerID)) await this._askHistory(peerID);
+            }
+        }
+
+        async _askHistory(peerID) {
+            this.gossip.markAsked(peerID);
+            const recipient = P().fromHex(peerID);
+            if (!recipient || recipient.length !== 8) return;
+            this.syncAskedAt = Date.now();
+            try {
+                await this._send(await this._buildPacket({
+                    type: P().MsgType.requestSync,
+                    payload: this.gossip.buildRequest(),
+                    recipientID: recipient,
+                    ttl: 0,
+                }));
+            } catch (_) {
+                // A failed sync round costs history, never the session.
             }
         }
 
@@ -677,15 +1124,40 @@
             return packet;
         }
 
+        _directedPath(packet) {
+            if (!packet.recipientID || P().isBroadcast(packet) || !this.identity || !P().bytesEqual(packet.senderID, this.identity.peerIdBytes)) return null;
+            const to = P().toHex(packet.recipientID);
+            const link = this.linkFor(to);
+            if (link) return { link };
+            if (!this.topology || packet.type !== P().MsgType.noiseEncrypted || packet.ttl <= 1) return null;
+            const now = Date.now();
+            const tried = this.routeTried.get(to);
+            if (tried && now - tried > ROUTE_WAIT_MS) { this.routeTried.delete(to); this.routeRest.set(to, now); }
+            if (now - (this.routeRest.get(to) || 0) < ROUTE_REST_MS) return null;
+            this.topology.update(this.identity.peerID, this.directPeers());
+            const hops = this.topology.route(this.identity.peerID, to);
+            const first = hops ? this.linkFor(hops[0]) : null;
+            if (!first) return null;
+            if (!this.routeTried.has(to)) this.routeTried.set(to, now);
+            packet.version = 2;
+            packet.route = hops.map((h) => P().fromHex(h));
+            return { link: first };
+        }
+
         async _send(packet, exceptLinkId, onlyLinkId) {
+            if (!exceptLinkId && !onlyLinkId) {
+                const path = this._directedPath(packet);
+                if (path) onlyLinkId = path.link;
+            }
             const parts = P().fragmentPacket(packet);
             const T = P().MsgType;
             for (let i = 0; i < parts.length; i++) {
                 const t = parts[i].type;
                 const bytes = P().encodePacket(parts[i], t === T.noiseHandshake || t === T.noiseEncrypted);
                 if (!bytes) continue;
-                if (onlyLinkId && typeof this.transport.sendTo === 'function') await this.transport.sendTo(onlyLinkId, bytes);
-                else await this.transport.broadcast(bytes, exceptLinkId);
+                if (onlyLinkId && typeof this.transport.sendTo === 'function') {
+                    if (await this.transport.sendTo(onlyLinkId, bytes) === false) await this.transport.broadcast(bytes, exceptLinkId);
+                } else await this.transport.broadcast(bytes, exceptLinkId);
                 // Pace fragments so a peer's bounded send queue doesn't drop them.
                 if (i + 1 < parts.length) await new Promise(r => setTimeout(r, P().MeshConst.interFragmentDelayMs));
             }
@@ -693,12 +1165,18 @@
 
         async _broadcastAnnounce() {
             if (!this.identity) return;
+            const ghost = this.ghostEnabled;
+            const direct = ghost ? [] : this.directPeers().slice(0, 10);
+            if (this.topology) this.topology.update(this.identity.peerID, this.directPeers());
             const payload = P().encodeAnnouncement({
                 nickname: this._displayNickname(),
                 noisePublicKey: this.identity.staticPublic,
                 signingPublicKey: this.identity.signPublic,
                 capabilities: P().encodeCapabilities(P().CAP_PRIVATE_MEDIA),
                 nostrLink: await this._nostrLinkValue(),
+                directNeighbors: direct.map((id) => P().fromHex(id)),
+                nymCaps: ghost || !V() ? 0 : V().CAP_EVENTS | (W() ? V().CAP_COVER : 0) | (this.hasInternet() ? V().CAP_INTERNET : 0) | (this.onCallSignal ? V().CAP_CALLS : 0) | this.extraCaps,
+                lan: ghost ? null : this.lanAddress(),
             });
             if (!payload) return;
             await this._send(await this._buildPacket({
@@ -865,7 +1343,7 @@
                 await this._startHandshake(peerID);
                 return;
             }
-            const ct = this.noise.encrypt(peerID, plaintext);
+            const ct = this.noise.encrypt(peerID, this._coverWrap(peerID, plaintext));
             await this._send(await this._buildPacket({
                 type: P().MsgType.noiseEncrypted,
                 payload: ct,
@@ -950,7 +1428,12 @@
             if (!this._freshEnough(packet)) return true;
 
             const key = P().SeenPackets.keyFor(packet.type, packet.senderID, packet.timestamp, packet.payload);
-            if (!this.seen.checkAndAdd(key)) return;
+            if (!this.seen.checkAndAdd(key)) {
+                const waiting = this.pendingRelays.get(key);
+                if (waiting && linkId) waiting.heard.add(linkId);
+                return;
+            }
+            if (this.routeTried.size) this.routeTried.delete(senderPeerID);
 
             const T = P().MsgType;
             const mine = this.identity.peerID;
@@ -960,7 +1443,10 @@
 
             let withheld = false, unverified = false;
             switch (packet.type) {
-                case T.announce: unverified = !(await this._handleAnnounce(packet, senderPeerID, rssi)); break;
+                case T.announce: unverified = !(await this._handleAnnounce(packet, senderPeerID, rssi, linkId)); break;
+                case T.boardPost: unverified = !(await this._handleNotice(packet)); break;
+                case T.nymEvent: unverified = !(await this._handleNymEvent(packet, senderPeerID, linkId)); break;
+                case T.nymEventSync: if (forUs) await this._handleEventSync(packet, senderPeerID, linkId); break;
                 case T.message:
                     withheld = this._handlePublicMessage(packet, senderPeerID);
                     unverified = !withheld && !(await this._verifiedFrom(packet, senderPeerID));
@@ -1009,24 +1495,49 @@
             // Never relay packets addressed only to us, back down the arrival hop, or reassembled (fragments already were).
             if (!withheld && !unverified && !alreadyRelayed && !directedToUs && !packet.isRSR && Math.min(packet.ttl, P().MeshConst.messageTtl) > 1 &&
                 packet.type !== T.leave && P().isRelayableType(packet.type)) {
-                this._scheduleRelay(packet, linkId);
+                this._scheduleRelay(packet, linkId, key);
             }
             return withheld || unverified;
         }
 
-        _scheduleRelay(packet, linkId) {
+        _nextHopLink(packet) {
+            if (!packet.route || packet.version < 2) return null;
+            const route = packet.route.map((h) => P().toHex(h));
+            const at = route.indexOf(this.identity.peerID);
+            if (at < 0 || route.lastIndexOf(this.identity.peerID) !== at) return null;
+            return this.linkFor(at + 1 < route.length ? route[at + 1] : P().toHex(packet.recipientID));
+        }
+
+        _scheduleRelay(packet, linkId, key) {
+            const T = P().MsgType;
             const K = P().MeshConst;
-            const delay = K.relayJitterMinMs + Math.floor(Math.random() * (K.relayJitterMaxMs - K.relayJitterMinMs));
-            setTimeout(() => {
+            const plan = Y() ? Y().relayPlan({
+                ttl: packet.ttl, degree: this.linkCount,
+                handshake: packet.type === T.noiseHandshake,
+                directed: !P().isBroadcast(packet),
+                fragment: packet.type === T.fragment || packet.type === T.voiceFrame,
+                priority: packet.type === T.announce || packet.type === T.boardPost,
+            }) : { ttl: Math.min(packet.ttl, K.messageTtl) - 1, delay: K.relayJitterMinMs };
+            if (!plan) return;
+            const next = P().isBroadcast(packet) ? null : this._nextHopLink(packet);
+            const delay = next && next !== linkId ? 0 : plan.delay;
+            const waiting = { heard: new Set(linkId ? [linkId] : []), timer: null };
+            this.pendingRelays.set(key, waiting);
+            waiting.timer = setTimeout(() => {
+                this.pendingRelays.delete(key);
                 if (!this.running) return;
                 const relayed = P().makePacket({
                     version: packet.version, type: packet.type, senderID: packet.senderID,
                     recipientID: packet.recipientID, timestamp: packet.timestamp,
                     payload: packet.payload, signature: packet.signature,
-                    ttl: Math.min(packet.ttl, P().MeshConst.messageTtl) - 1, route: packet.route,
+                    ttl: plan.ttl, route: packet.route,
                     wireCompressed: packet.wireCompressed,
                 });
-                this._send(relayed, linkId).catch(() => { });
+                if (next && next !== linkId) { this._send(relayed, linkId, next).catch(() => { }); return; }
+                if (waiting.heard.size <= 1) { this._send(relayed, linkId).catch(() => { }); return; }
+                for (const l of this.linkList) {
+                    if (l.connected && !waiting.heard.has(l.id)) this._send(relayed, linkId, l.id).catch(() => { });
+                }
             }, delay);
         }
 
@@ -1042,7 +1553,7 @@
             return !!(await this._processPacket(inner, linkId, rssi, true)) || this._dropsPublicPacket(inner);
         }
 
-        async _handleAnnounce(packet, senderPeerID, rssi) {
+        async _handleAnnounce(packet, senderPeerID, rssi, linkId) {
             const ann = P().decodeAnnouncement(packet.payload);
             if (!ann || !packet.signature) return false;
             if (packet.isRSR && Date.now() - packet.timestamp > 900000) return false;
@@ -1069,6 +1580,18 @@
             peer.rssi = rssi;
             peer.lastSeen = Date.now();
             peer.directNeighbors = ann.directNeighbors || null;
+            const wasLinked = !!this.linkFor(senderPeerID);
+            const hadEvents = !!(peer.nymCaps & 1) && wasLinked;
+            peer.nymCaps = ann.nymCaps || 0;
+            if (!packet.isRSR) {
+                peer.hops = Math.max(1, P().MeshConst.messageTtl - Math.min(packet.ttl, P().MeshConst.messageTtl) + 1);
+                if (linkId && packet.ttl >= P().MeshConst.messageTtl) this.linkPeers.set(linkId, { peerID: senderPeerID, at: Date.now() });
+                if (this.topology) {
+                    this.topology.update(senderPeerID, (ann.directNeighbors || []).map((n) => P().toHex(n)));
+                    this.topology.noteRoutable(senderPeerID, !!ann.capabilities);
+                }
+                if (ann.lan && this.onLanHint) { try { this.onLanHint(ann.lan, senderPeerID); } catch (_) { } }
+            }
             peer.bridgeGeohash = ann.bridgeGeohash || null;
             peer.capabilities = P().decodeCapabilities(ann.capabilities);
 
@@ -1083,6 +1606,8 @@
             // Meeting a peer is when mail can move.
             this._courierEncounter(peer).catch(() => { });
             if (this.pendingPlaintext.has(senderPeerID)) this._startHandshake(senderPeerID).catch(() => { });
+            if (!wasLinked && this.linkFor(senderPeerID)) this._askHistory(senderPeerID).catch(() => { });
+            if (!hadEvents && (peer.nymCaps & 1) && this.events && !this.ghostEnabled && this.linkFor(senderPeerID)) this._askEvents(senderPeerID).catch(() => { });
             return true;
         }
 
@@ -1225,6 +1750,7 @@
                 // Still handshaking: hold the frame rather than dropping it.
                 const q = this.pendingEncrypted.get(senderPeerID) || [];
                 q.push(payload);
+                if (q.length > 64) q.shift();
                 this.pendingEncrypted.set(senderPeerID, q);
                 return;
             }
@@ -1235,6 +1761,10 @@
 
         // Shared by live sessions and the courier path, so mail behaves exactly like over-the-air messages.
         async _dispatchNoisePayload(senderPeerID, plaintext, viaCourier) {
+            if (W() && plaintext && plaintext[0] === W().TYPE) {
+                if (!viaCourier) await this._handleCover(senderPeerID, W().decode(plaintext));
+                return;
+            }
             const envelope = P().decodeNoisePayload(plaintext);
             if (!envelope) return;
             const NP = P().NoisePayloadType;
@@ -1282,7 +1812,15 @@
                 await this._handleRouteExchange(senderPeerID, envelope.data);
             } else if (envelope.type === NP.nymShare) {
                 this.onNymShare({ senderPeerID, payload: plaintext });
+            } else if (envelope.type === NP.nymCall) {
+                const signal = this.onCallSignal ? await decodeCallSignal(envelope.data) : null;
+                if (!signal) return;
+                if (typeof signal.sid === 'string' && signal.sid && signal.sid.length <= 64) {
+                    this._sendOrQueueEncrypted(senderPeerID, P().encodeNoisePayload(NP.delivered, P().utf8.encode(signal.sid))).catch(() => { });
+                }
+                this.onCallSignal({ senderPeerID, signal });
             } else if (envelope.type === NP.delivered || envelope.type === NP.readReceipt) {
+                if (envelope.type === NP.delivered && this._callAcked(P().utf8d.decode(envelope.data))) return;
                 this.onReceipt({
                     fromPeerID: senderPeerID,
                     messageId: P().utf8d.decode(envelope.data),
@@ -1311,6 +1849,52 @@
             if (!q) return;
             this.pendingEncrypted.delete(peerID);
             for (const payload of q) await this._handleEncrypted(peerID, payload);
+        }
+
+        async sendCallSignal(peerID, signal) {
+            if (!peerID || !this.running || this.ghostEnabled) return false;
+            const sid = typeof signal.sid === 'string' && signal.sid ? signal.sid : P().toHex(crypto.getRandomValues(new Uint8Array(8)));
+            const data = await encodeCallSignal({ ...signal, sid });
+            if (!data) return false;
+            const plaintext = P().encodeNoisePayload(P().NoisePayloadType.nymCall, data);
+            this._awaitCallAck(peerID, sid, plaintext, 1);
+            await this._sendOrQueueEncrypted(peerID, plaintext);
+            return true;
+        }
+
+        _awaitCallAck(peerID, sid, plaintext, tries) {
+            if (!this.callUnacked) this.callUnacked = new Map();
+            clearTimeout(this.callUnacked.get(sid));
+            this.callUnacked.delete(sid);
+            if (tries >= CALL_TRIES) return;
+            this.callUnacked.set(sid, setTimeout(async () => {
+                this.callUnacked.delete(sid);
+                if (!this.running || this.ghostEnabled) return;
+                this._awaitCallAck(peerID, sid, plaintext, tries + 1);
+                const open = this.noise.isEstablished(peerID);
+                try {
+                    if (!open || tries === 2) await this._restartSession(peerID);
+                    if (open) await this._sendOrQueueEncrypted(peerID, plaintext);
+                } catch (_) { }
+            }, CALL_ACK_WAIT_MS));
+        }
+
+        async _restartSession(peerID) {
+            if (!this.callResetAt) this.callResetAt = new Map();
+            const now = Date.now();
+            if (now - (this.callResetAt.get(peerID) || 0) < CALL_ACK_WAIT_MS) return;
+            if (typeof this.noise.canInitiate === 'function' && !this.noise.canInitiate(peerID)) return;
+            this.callResetAt.set(peerID, now);
+            this.noise.remove(peerID);
+            await this._startHandshake(peerID);
+        }
+
+        _callAcked(id) {
+            const timer = this.callUnacked && this.callUnacked.get(id);
+            if (!timer) return false;
+            clearTimeout(timer);
+            this.callUnacked.delete(id);
+            return true;
         }
 
         async sendNymShare(peerID, link) {
@@ -1392,21 +1976,28 @@
 
         _removePeer(peerID) {
             this._routeSent.delete(peerID);
+            this._forgetPath(peerID);
             if (this.peers.delete(peerID)) {
                 this.noise.remove(peerID);
                 this.onPeersChanged();
             }
         }
 
+        _forgetPath(peerID) {
+            for (const [id, v] of [...this.linkPeers]) if (v.peerID === peerID) this.linkPeers.delete(id);
+            this.eventAsked.delete(peerID);
+            if (this.topology) this.topology.forget(peerID);
+        }
+
         _cleanupStalePeers() {
             const cutoff = Date.now() - P().MeshConst.stalePeerTimeoutMs;
             let changed = false;
             for (const [id, peer] of this.peers) {
-                if ((peer.lastSeen || 0) < cutoff) { this.peers.delete(id); this.noise.remove(id); this._routeSent.delete(id); changed = true; }
+                if ((peer.lastSeen || 0) < cutoff) { this.peers.delete(id); this.noise.remove(id); this._routeSent.delete(id); this._forgetPath(id); changed = true; }
             }
             if (changed) this.onPeersChanged();
         }
     }
 
-    G.NymMeshService = { MeshService, GhostMode, GHOST_FLAG_KEY };
+    G.NymMeshService = { MeshService, GhostMode, GHOST_FLAG_KEY, encodeCallSignal, decodeCallSignal };
 })();

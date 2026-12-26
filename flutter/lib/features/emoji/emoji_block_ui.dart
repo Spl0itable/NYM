@@ -18,7 +18,7 @@ import '../../widgets/nym_icons.dart';
 import '../i18n/i18n.dart';
 import '../messages/format/message_content.dart' show proxiedMedia;
 import '../messages/inline_network_image.dart';
-import '../settings/settings_widgets.dart' show DangerPillButton;
+import '../settings/settings_widgets.dart' show DangerButton;
 import 'custom_emoji.dart';
 import 'emoji_block.dart';
 import 'emoji_data.dart' show kEmojiPackFavoritesKey;
@@ -224,7 +224,7 @@ class BlockedEmojiPacksList extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 8),
-            DangerPillButton(
+            DangerButton(
               label: tr('Unblock'),
               onPressed: () => unblockEmojiPack(ref, e.coord),
             ),

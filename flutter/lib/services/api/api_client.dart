@@ -589,6 +589,12 @@ class ApiClient {
         );
   }
 
+  Future<void> sendCover(String pad) async {
+    final socket = _socket;
+    if (!_socketEnabled || socket == null) return;
+    await socket.request('pm-cover', {'pad': pad});
+  }
+
   /// Tries [action] over the socket when authed or a public read; null on any failure, including error frames.
   Future<ApiSocketResult?> _trySocket(
     String action,

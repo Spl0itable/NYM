@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'nick_tint.dart';
 import '../../features/duo/duo_rail.dart';
 import '../../features/shortcuts/shortcuts.dart';
 import '../../features/layout/info_dock.dart';
@@ -65,6 +66,7 @@ import '../context_menu/profile_badges.dart' show VerifiedBadge;
 import '../../features/threads/thread_view.dart' show ThreadView;
 import '../columns/columns_deck.dart';
 import 'message_row.dart' show formatRelativeTime;
+import '../../features/mesh/mesh_offline_ui.dart' show MeshNoticeStrip;
 import 'composer.dart';
 import 'pm_only_empty_state.dart';
 import '../sidebar/pm_context_menu.dart'
@@ -170,7 +172,16 @@ class ChatPane extends ConsumerWidget {
                   if (threadOpen && !useColumns) {
                     return ThreadView(key: ValueKey(at), thread: at);
                   }
-                  if (!useColumns) return const MessagesList();
+                  if (!useColumns) {
+                    if (!isBluetoothMeshView(view)) return const MessagesList();
+                    return const Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        InfoDockClear(child: MeshNoticeStrip()),
+                        Expanded(child: MessagesList()),
+                      ],
+                    );
+                  }
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -484,8 +495,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
             svg: NymIcons.bell,
             badge: ref.watch(
                     settingsProvider.select((s) => s.notificationsEnabled))
-                ? ref.watch(
-                    notificationHistoryProvider.select((s) => s.unread))
+                ? ref.watch(bellUnreadProvider)
                 : 0,
             onTap: _openNotifications),
         DuoRailItem(
@@ -893,7 +903,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
                 seed: view.id,
                 size: 36,
                 imageUrl: user?.profile?.picture,
-                backdrop: c.primaryA(0.14),
+                ring: c.avatarRing,
                 ringId: ringId,
                 ringFeatured: true,
                 ringFill: flattenOver(c.glassBg, c.bg)),
@@ -901,7 +911,10 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
         );
         final base = stripPubkeySuffix(title);
         final suffix = getPubkeySuffix(view.id);
-        titleText = NymLabel(base, suffix: suffix, style: titleStyle);
+        titleText = NymLabel(base,
+            suffix: suffix,
+            style: titleStyle.copyWith(
+                color: nickTint(context, ref, view.id)));
         dot = !isBot && _pmSeen(app, view.id).state == PmSeenState.active;
         sub = isBot
             ? meta.text
@@ -919,15 +932,15 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
         }
         final custom = g == null ? null : app.groupAvatar(g);
         avatar = custom != null && custom.isNotEmpty
-            ? _AvatarTile(
-                child: NymAvatar(
-                    seed: view.id,
-                    size: 36,
-                    imageUrl: custom,
-                    placeholder: const SizedBox.shrink(),
-                    fallback: Center(
-                        child: NymSvgIcon(NymIcons.groupGlyph,
-                            size: 18, color: c.primary))))
+            ? NymAvatar(
+                seed: view.id,
+                size: 36,
+                imageUrl: custom,
+                ring: c.avatarRing,
+                placeholder: const SizedBox.shrink(),
+                fallback: _AvatarTile(
+                    child: NymSvgIcon(NymIcons.groupGlyph,
+                        size: 18, color: c.primary)))
             : _AvatarTile(
                 child: NymSvgIcon(NymIcons.groupGlyph,
                     size: 18, color: c.primary));
@@ -1799,7 +1812,7 @@ mixin _HeaderAppGroup<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 
   Widget _notificationsPill() {
     final unread =
-        ref.watch(notificationHistoryProvider.select((s) => s.unread));
+        ref.watch(bellUnreadProvider);
     final notifEnabled =
         ref.watch(settingsProvider.select((s) => s.notificationsEnabled));
     return _HeaderPill(

@@ -125,7 +125,7 @@ class KeyBackupActions extends ConsumerWidget {
           ),
         ],
         if (passkey != null) ...[
-          SizedBox(height: stores.isEmpty ? 8 : brandPasskeyGap),
+          SizedBox(height: stores.isEmpty ? 8 : brandButtonGap),
           KeyedSubtree(
             key: const Key('keyBackupBackUp_passkey'),
             child: PasskeyButton(

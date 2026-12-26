@@ -247,6 +247,79 @@
     // NIP-19 entities trip none of RX_FORMAT_TRIGGERS, so the fast path must check them separately.
     const NOSTR_TRIGGER = /(?:nevent|naddr|nprofile|note|npub)1[023456789acdefghjklmnpqrstuvwxyz]{20,}|[0-9a-f]{64}/i;
 
+    const LN_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>';
+    const LN_TEXT = { title: 'Lightning invoice', amount: '{n} sats', any: 'Any amount', expires: 'Expires {time}', expired: 'Expired', pay: 'Pay', test: 'Test network' };
+
+    function lnText(ctx, key, params) {
+        const table = ctx && ctx.lnText;
+        let s = (table && table[key]) || '';
+        if (!s) {
+            const nym = G.nym;
+            s = nym && typeof nym.uiText === 'function' ? nym.uiText(LN_TEXT[key]) : LN_TEXT[key];
+        }
+        return params ? s.replace(/\{(\w+)\}/g, (m, k) => k in params ? params[k] : m) : s;
+    }
+
+    function lnAmount(invoice, ctx) {
+        return invoice.sats == null ? lnText(ctx, 'any')
+            : lnText(ctx, 'amount', { n: G.NymLnInvoice.formatSats(invoice.sats, tsLocale(ctx && ctx.locale)) });
+    }
+
+    function lnExpiry(expiresAt, ctx) {
+        return G.NymLnInvoice.expired(expiresAt, ctx && ctx.nowMs) ? lnText(ctx, 'expired')
+            : lnText(ctx, 'expires', { time: tsRelative(Number(expiresAt), tsLocale(ctx && ctx.locale), ctx && ctx.nowMs) });
+    }
+
+    function renderInvoice(invoice, ctx, inQuote) {
+        const pr = escapeHtml(invoice.pr);
+        const amount = escapeHtml(lnAmount(invoice, ctx));
+        const title = escapeHtml(lnText(ctx, 'title'));
+        if (inQuote) {
+            return `<span class="channel-link ln-chip" data-no-i18n data-action="openLnInvoice" data-ln-invoice="${pr}">${LN_ICON}${title} · ${amount}</span>`;
+        }
+        const gone = G.NymLnInvoice.expired(invoice.expiresAt, ctx && ctx.nowMs);
+        return `<span class="ln-card${gone ? ' expired' : ''}" data-no-i18n data-ln-invoice="${pr}" data-ln-expires="${invoice.expiresAt}">`
+            + `<span class="ln-card-icon">${LN_ICON}</span>`
+            + `<span class="ln-card-text"><span class="ln-card-title">${title}${invoice.test ? ` · ${escapeHtml(lnText(ctx, 'test'))}` : ''}</span>`
+            + `<span class="ln-card-amount">${amount}</span>`
+            + (invoice.note ? `<span class="ln-card-note"><bdi>${escapeHtml(invoice.note)}</bdi></span>` : '')
+            + `<span class="ln-card-expiry">${escapeHtml(lnExpiry(invoice.expiresAt, ctx))}</span></span>`
+            + `<button type="button" class="ln-card-pay" data-action="openLnInvoice"${gone ? ' disabled' : ''}>${escapeHtml(lnText(ctx, 'pay'))}</button></span>`;
+    }
+
+    function invoiceSummary(invoice, ctx) {
+        return { amount: lnAmount(invoice, ctx), expiry: lnExpiry(invoice.expiresAt, ctx), test: invoice.test ? lnText(ctx, 'test') : '' };
+    }
+
+    function refreshInvoices(root, opts) {
+        if (!root || !G.NymLnInvoice || typeof root.querySelectorAll !== 'function') return 0;
+        let n = 0;
+        root.querySelectorAll('.ln-card[data-ln-expires]').forEach((el) => {
+            const at = Number(el.getAttribute('data-ln-expires'));
+            const label = el.querySelector('.ln-card-expiry');
+            const text = lnExpiry(at, opts);
+            if (label && label.textContent !== text) { label.textContent = text; n++; }
+            const payText = lnText(opts, 'pay');
+            const payEl = el.querySelector('.ln-card-pay');
+            if (payEl && payEl.textContent !== payText) {
+                const invoice = G.NymLnInvoice.decode(el.getAttribute('data-ln-invoice'));
+                payEl.textContent = payText;
+                if (invoice) {
+                    el.querySelector('.ln-card-title').textContent = lnText(opts, 'title') + (invoice.test ? ` · ${lnText(opts, 'test')}` : '');
+                    el.querySelector('.ln-card-amount').textContent = lnAmount(invoice, opts);
+                }
+            }
+            const gone = G.NymLnInvoice.expired(at, opts && opts.nowMs);
+            el.classList.toggle('expired', gone);
+            if (payEl) payEl.disabled = gone;
+        });
+        return n;
+    }
+
+    function labelInvoices(text, opts) {
+        return G.NymLnInvoice ? G.NymLnInvoice.replace(text, (inv) => `${lnText(opts, 'title')} · ${lnAmount(inv, opts)}`) : text;
+    }
+
     function shortenNostrRef(token) {
         return token.length > 20 ? token.slice(0, 12) + '…' + token.slice(-6) : token;
     }
@@ -502,7 +575,7 @@
         if (typeof text !== 'string' || !text) return text;
         const locale = opts && opts.locale;
         const known = opts && opts.known;
-        return mapOutsideCode(text, (part) => outsideMentions(labelVerifyLinks(part), (p) => p.replace(RX_SPOILER, SPOILER_MASK), known)
+        return mapOutsideCode(text, (part) => outsideMentions(labelInvoices(labelVerifyLinks(part), opts), (p) => p.replace(RX_SPOILER, SPOILER_MASK), known)
             .replace(RX_TIMESTAMP_RAW, (m, sec, style) => tsValid(sec) ? formatTimestamp(sec, style || 'f', locale) : m)
             .replace(/(^|\n)-# (?=\S)/g, '$1'));
     }
@@ -585,7 +658,8 @@
 
     function format(content, ctx, inQuote) {
         ctx = ctx || {};
-        if (!RX_FORMAT_TRIGGERS.test(content) && !NOSTR_TRIGGER.test(content) && !RX_BLOCK_TRIGGER.test(content)) {
+        if (!RX_FORMAT_TRIGGERS.test(content) && !NOSTR_TRIGGER.test(content) && !RX_BLOCK_TRIGGER.test(content)
+            && !(G.NymLnInvoice && G.NymLnInvoice.TRIGGER.test(content))) {
             return content.indexOf('\n') === -1 ? content : content.replace(/\n/g, '<br>');
         }
 
@@ -659,6 +733,15 @@
                 const idx = codePlaceholders.length;
                 codePlaceholders.push(renderMediaNote(note, ctx));
                 return `﷐${idx}﷑`;
+            });
+        }
+
+        if (G.NymLnInvoice) {
+            formatted = G.NymLnInvoice.replace(formatted, (invoice) => {
+                const idx = codePlaceholders.length;
+                if (inQuote) inlineSlots.add(idx);
+                codePlaceholders.push(renderInvoice(invoice, ctx, inQuote));
+                return `\uFDD0${idx}\uFDD1`;
             });
         }
 
@@ -1028,7 +1111,7 @@
 
     G.NymFormat = {
         format, formatWithQuotes, extractQuoteAuthors, extractMentions, mentionKey, safeUrl,
-        maskSpoilers, stripForPreview, formatTimestamp, parseTimestampInput, revealSpoiler, refreshTimestamps, refreshComposerTimestamps, refreshSpoilerLabels,
+        maskSpoilers, stripForPreview, formatTimestamp, parseTimestampInput, revealSpoiler, refreshTimestamps, refreshInvoices, invoiceSummary, labelInvoices, LN_TEXT, refreshComposerTimestamps, refreshSpoilerLabels,
         SPOILER_MASK, SPOILER_LABEL, renderMediaNote
     };
 })();

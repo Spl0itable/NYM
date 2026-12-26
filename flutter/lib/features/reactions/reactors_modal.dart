@@ -170,7 +170,11 @@ class ReactorsModal extends ConsumerWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         child: Row(
           children: [
-            NymAvatar(seed: r.pubkey, size: 22, imageUrl: imageUrl),
+            NymAvatar(
+                seed: r.pubkey,
+                size: 22,
+                imageUrl: imageUrl,
+                ring: context.nym.avatarRing),
             const SizedBox(width: 8),
             Flexible(
               child: Column(

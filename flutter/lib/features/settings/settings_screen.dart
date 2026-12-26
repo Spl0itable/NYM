@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../accounts/account_host.dart' show duressProvider;
 import '../calls/call_ip_notice.dart';
 import '../calls/ring_setting.dart';
 import '../calls/call_wake.dart' show ringRegistrationProvider;
@@ -49,6 +50,7 @@ import '../../widgets/nym_icons.dart';
 import '../../widgets/wallpaper/wallpaper_layer.dart';
 import '../emoji/emoji_block.dart';
 import '../emoji/emoji_block_ui.dart';
+import '../emoji/picker_sheet.dart';
 import '../emoji/emoji_picker.dart';
 import '../ai_consent/ai_consent.dart';
 import '../i18n/i18n.dart';
@@ -60,6 +62,7 @@ import '../messages/avif_guard.dart'
 import '../messages/format/message_content.dart' show InlineEmojiText;
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import '../identity/modal_chrome.dart';
+import '../identity/duress_settings_modal.dart';
 import '../identity/vault_settings_modal.dart';
 import '../chat_lock/chat_lock.dart'
     show ChatLockStrings, incognitoSupport, screenSecurityHint;
@@ -77,6 +80,7 @@ import '../toasts/toast_center.dart';
 import '../../state/fallback_notice.dart';
 import 'settings_helpers.dart';
 import '../channels/geohash_place_cache.dart' show geohashPlaceCacheProvider;
+import 'tor_setting_row.dart';
 import 'settings_widgets.dart';
 import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/dialog_button.dart';
@@ -84,6 +88,11 @@ import '../layout/slide_out_list.dart';
 import '../mesh/mesh_channel.dart';
 
 /// Post-quantum status line, named so a test can hold the translation catalog to it.
+const String kCoverTrafficHint =
+    "Sends fake private and group messages at random times, so your internet "
+    "provider or Wi-Fi owner can't tell when you are really writing. They are "
+    'never stored. Uses more data and battery.';
+
 const String kPqStatusFull = 'Active for messages with other Nymchat users.';
 const String kPqStatusSendOnly =
     'Active for messages you send to other Nymchat users. Messages you receive, '
@@ -965,34 +974,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
 
   /// The pick commits immediately via the synced setter, outside the Save-gated draft, so a later boot can't revert it.
   void _openSwipeReactPicker(SettingsController ctrl) {
-    final c = context.nym;
     final recents = ref.read(recentEmojisProvider);
-    showDialog<void>(
-      context: context,
-      barrierColor: const Color(0x66000000),
-      builder: (dialogCtx) => Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 360, maxHeight: 420),
-          width: MediaQuery.of(context).size.width * 0.9,
-          margin: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: c.bgSecondary,
-            border: Border.all(color: c.glassBorder),
-            borderRadius: NymRadius.rmd,
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: EmojiPicker(
-            recents: recents,
-            onSelect: (emoji) {
-              Navigator.of(dialogCtx).maybePop();
-              ctrl.setSwipeReactEmoji(emoji);
-              setState(() {});
-              ref.read(recentEmojisProvider.notifier).record(emoji);
-            },
-          ),
-        ),
-      ),
-    );
+    Widget picker(BuildContext ctx) => EmojiPicker(
+          recents: recents,
+          onSelect: (emoji) {
+            Navigator.of(ctx).maybePop();
+            ctrl.setSwipeReactEmoji(emoji);
+            setState(() {});
+            ref.read(recentEmojisProvider.notifier).record(emoji);
+          },
+        );
+    unawaited(showPickerSheetOrCard(context, picker));
   }
 
   /// Switching to "react" opens the emoji picker if no swipe emoji was ever persisted (raw KV key, not the draft default).
@@ -1536,6 +1528,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               label: tr('Encrypt identity (nsec) key on this device…'),
               onPressed: () => VaultSettingsModal.open(context),
             ),
+          ),
+        ),
+        if (ref.watch(duressProvider) != null)
+          _GroupSpec(
+            text: '${tr('Duress PIN')} ${tr('Duress PIN settings…')} '
+                '${tr(duressHint)}',
+            child: FormGroup(
+              label: tr('Duress PIN'),
+              hint: tr(duressHint),
+              child: NymOutlineButton(
+                key: const ValueKey('duressSettingsBtn'),
+                label: tr('Duress PIN settings…'),
+                onPressed: () => DuressSettingsModal.open(context),
+              ),
+            ),
+          ),
+        _GroupSpec(
+          text: '${tr('Use Tor')} ${tr(kTorHint)} ${tr(kTorLimits)}',
+          child: const TorSettingRow(),
+        ),
+        _GroupSpec(
+          text: '${tr('Decoy Traffic')} ${tr(kCoverTrafficHint)}',
+          child: SettingsToggleRow(
+            key: const ValueKey('setting-coverTraffic'),
+            switchKey: const Key('coverTrafficSwitch'),
+            label: tr('Decoy Traffic'),
+            hint: tr(kCoverTrafficHint),
+            value: ref
+                .read(keyValueStoreProvider)
+                .getBool(StorageKeys.coverTraffic),
+            onChanged: (v) async {
+              await ref.read(nostrControllerProvider).setCoverTraffic(v);
+              if (mounted) setState(() {});
+            },
           ),
         ),
         _GroupSpec(
@@ -2943,7 +2969,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                         textAlign: TextAlign.end,
                         style: TextStyle(color: c.textDim, fontSize: 12),
                       )
-                    : DangerPillButton(
+                    : DangerButton(
                         label: buttonLabel,
                         onPressed: () => onRemove(items[i]),
                       ),

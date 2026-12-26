@@ -23,6 +23,7 @@ import '../../services/mesh/protocol/route_exchange.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/utils/nym_utils.dart' show isPlaceholderNym;
 import '../../state/settings_provider.dart';
+import '../calls/call_mesh.dart';
 import '../identity/panic_wipe.dart';
 import '../chat_tools/chat_tools.dart' show meshKeepId, parseMeshKeepId;
 import '../chat_tools/chat_tools_providers.dart';
@@ -147,6 +148,7 @@ Future<bool> editStoredMeshGroups(
     if (secrets.kinds.remove(key) != null) _forgotPwGroups.add(key);
     secrets.passwords.remove(key);
   }
+  add ? meshGroupNames.add(key) : meshGroupNames.remove(key);
   sealed.write(StorageKeys.meshGroups, jsonEncode(groups.toList()..sort()));
   sealed.write(StorageKeys.meshGroupSecrets, secrets.encode(groups));
   await sealed.idle;
@@ -159,10 +161,14 @@ Future<Set<String>> readMeshGroups(SealedKeyValue sealed) async {
     if (raw == null || raw.isEmpty) return <String>{};
     final decoded = jsonDecode(raw);
     if (decoded is! List) return <String>{};
-    return {
+    final names = {
       for (final e in decoded)
         if (e is String && e.isNotEmpty) e.toLowerCase(),
     };
+    meshGroupNames
+      ..clear()
+      ..addAll(names);
+    return names;
   } catch (_) {
     return <String>{};
   }
@@ -196,7 +202,7 @@ String meshStablePubkeyForPeerId(String peerID) => _hex(NoiseCrypto.sha256(
 
 typedef RouteSigner = ({String pubkey, String? Function(String digestHex) sign});
 
-class MeshBridge {
+class MeshBridge implements CallMesh {
   MeshBridge({
     required this._ref,
     required this._service,
@@ -284,7 +290,11 @@ class MeshBridge {
     if (_ghostPinnedPms.contains(id)) return MeshRoute.meshOnly;
     if (!_canSendToView(view)) return MeshRoute.nostr;
     if (_meshOnlyPmPubkeys.contains(id)) return MeshRoute.meshOnly;
-    if (!_online) return MeshRoute.meshOnly;
+    if (!_online) {
+      return _carriedPms.contains(id) && !isMeshReachableNow(id)
+          ? MeshRoute.nostr
+          : MeshRoute.meshOnly;
+    }
     if (_ref.read(ghostModeProvider).enabled) return MeshRoute.nostr;
     if (_ref.read(settingsProvider).meshPrefer && isMeshReachableNow(id)) {
       return MeshRoute.meshFirst;
@@ -351,6 +361,73 @@ class MeshBridge {
     return peer?.isDirectLink == true ? MeshReach.direct : MeshReach.relayed;
   }
 
+  MeshPeer? _callPeer(String pubkey) {
+    if (_ref.read(ghostModeProvider).enabled) return null;
+    final key = pubkey.toLowerCase();
+    if (_ghostPinnedPms.contains(key) || !isMeshReachableNow(key)) return null;
+    final id = peerIdForPubkey(key);
+    final peer = id == null ? null : _service.peerById(id);
+    if (peer == null || !peer.nostrLinkVerified) return null;
+    if (peer.nostrPubkey?.toLowerCase() != key) return null;
+    return peer;
+  }
+
+  @override
+  bool get offline => !_online;
+
+  @override
+  bool canCall(String pubkey) => _callPeer(pubkey)?.takesCalls ?? false;
+
+  @override
+  bool canVoice(String pubkey) => _callPeer(pubkey)?.takesVoice ?? false;
+
+  @override
+  Future<bool> sendCallSignal(String pubkey, Map<String, dynamic> signal) {
+    final peer = _callPeer(pubkey);
+    if (peer == null || !peer.takesCalls) return Future<bool>.value(false);
+    return _service.sendCallSignal(peer.peerID, {
+      ...signal,
+      'nym': _selfNym(),
+      't': _clock().millisecondsSinceEpoch ~/ 1000,
+    });
+  }
+
+  @override
+  bool sendVoice(String pubkey, int tag, Uint8List datagram) {
+    final peer = _callPeer(pubkey);
+    if (peer == null) return false;
+    return _service.sendVoice(peer.peerID, tag, datagram);
+  }
+
+  @override
+  void Function(String pubkey, int tag, Uint8List datagram)? onVoice;
+
+  String? _callSender(String peerID) {
+    if (_ref.read(ghostModeProvider).enabled) return null;
+    final peer = _service.peerById(peerID);
+    final pk = peer?.nostrPubkey?.toLowerCase();
+    if (peer == null || !peer.nostrLinkVerified || pk == null) return null;
+    return pk.length == 64 ? pk : null;
+  }
+
+  void _onMeshCallSignal(String peerID, Map<String, dynamic> signal) {
+    final pk = _callSender(peerID);
+    if (pk == null) return;
+    final t = signal['t'];
+    _ref.read(nostrControllerProvider).deliverCallSignal({
+      'pubkey': pk,
+      'created_at':
+          t is int ? t : _clock().millisecondsSinceEpoch ~/ 1000,
+      'tags': const <List<String>>[],
+      'content': signal,
+    });
+  }
+
+  void _onMeshVoice(String peerID, int tag, Uint8List datagram) {
+    final pk = _callSender(peerID);
+    if (pk != null) onVoice?.call(pk, tag, datagram);
+  }
+
   Map<String, MeshReach> get meshReach {
     final out = <String, MeshReach>{};
     for (final p in _service.peers) {
@@ -375,6 +452,7 @@ class MeshBridge {
         (channel.startsWith('#') ? channel.substring(1) : channel).toLowerCase();
     if (name.isEmpty || isBluetoothMeshChannel(name)) return false;
     if (!_meshGroupKeys.remove(name)) return false;
+    meshGroupNames.remove(name);
     if (_groupKinds.remove(name) != null) _forgotPwGroups.add(name);
     _groupPasswords.remove(name);
     _meshChannelKeys.remove(name);
@@ -401,6 +479,8 @@ class MeshBridge {
 
   /// Conversations that must never traverse Nostr; persisted beyond the ghost epoch and restarts.
   final Set<String> _ghostPinnedPms = {};
+
+  final Set<String> _carriedPms = {};
 
   bool isMeshOnlyPubkey(String pubkey) =>
       _meshOnlyPmPubkeys.contains(pubkey.toLowerCase());
@@ -605,6 +685,9 @@ class MeshBridge {
     _subs.add(_service.onFile.listen(_onFile));
     _subs.add(_service.onTyping.listen(_onTyping));
     _subs.add(_service.onReaction.listen(_onReaction));
+    _service.onCallSignal = _onMeshCallSignal;
+    _service.onVoice = _onMeshVoice;
+    _service.voiceOn = () => meshVoiceSupported;
     // Register the always-present Nearby channel.
     _app.addChannel(kMeshNearbyChannel);
     // Send mesh read receipts when a mesh DM becomes active.
@@ -633,6 +716,9 @@ class MeshBridge {
     _pending.clear();
     _viewSub?.close();
     _viewSub = null;
+    _service.onCallSignal = null;
+    _service.onVoice = null;
+    onVoice = null;
     for (final s in _subs) {
       await s.cancel();
     }
@@ -664,6 +750,7 @@ class MeshBridge {
     final key = name.toLowerCase();
     _meshChannelKeys.add(key);
     var changed = _meshGroupKeys.add(key);
+    if (!isBluetoothMeshChannel(key)) meshGroupNames.add(key);
     if (password.isNotEmpty) {
       _forgotPwGroups.remove(key);
       _groupKinds[key] = 'pw';
@@ -751,6 +838,7 @@ class MeshBridge {
       _peerIdByPubkey[pubkey] = p.peerID;
       _nymByPubkey[pubkey] = p.displayName;
       _classifyPeer(p, pubkey);
+      if (p.carriesEvents && p.nostrLinkVerified) _carriedPms.add(pubkey);
       // Seed the nym so the PM header shows the peer's nickname before any message.
       if (p.nickname != null && p.nickname!.isNotEmpty) {
         _app.upsertUserNym(pubkey, p.nickname!);
@@ -1605,6 +1693,7 @@ class MeshBridge {
       meshMessageId: meshMessageId,
     );
     if (signed == null) return;
+    unawaited(_service.offerEvent(signed));
     // Gateways may publish sooner; the entry stays queued either way.
     await _askGateways(target, signed);
   }

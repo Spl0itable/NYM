@@ -173,6 +173,7 @@ window.nymHaptic = function (kind) {
             if (typeof window.NymFormat.refreshTimestamps === 'function') window.NymFormat.refreshTimestamps(document);
             if (typeof window.NymFormat.refreshComposerTimestamps === 'function') window.NymFormat.refreshComposerTimestamps(document);
             if (typeof window.NymFormat.refreshSpoilerLabels === 'function') window.NymFormat.refreshSpoilerLabels(document);
+            if (typeof window.NymFormat.refreshInvoices === 'function') window.NymFormat.refreshInvoices(document);
         } catch (_) { }
     }
     setInterval(tick, 30000);
@@ -273,6 +274,7 @@ window.nymHaptic = function (kind) {
         'toggleSidebar':              function () { window.toggleSidebar(); },
         'openShop':                   function () { nym().openShop(); },
         'openVaultSettings':          function () { nym().openVaultSettings(); },
+        'openDuressSettings':         function () { nym().openDuressSettings(); },
         'closeShop':                  function () { nym().closeShop(); },
         'retryShopRecord':            function () { nym().retryShopRecord(); },
         'openShopAndCloseSidebar':    function () { nym().openShop(); nym().closeSidebar(); },
@@ -319,6 +321,17 @@ window.nymHaptic = function (kind) {
         'meshCopyDiag':               function () { nym().meshCopyDiag(); },
         'meshClearDiag':              function () { nym().meshClearDiag(); },
         'meshForgetPeer':             function (_e, t) { nym().meshForgetPeer(t.dataset.peerId); },
+        'meshOpenSos':                function () { nym().openMeshSos(); },
+        'meshOpenNotice':             function () { nym().openMeshNotice(); },
+        'meshOpenPlace':              function (_e, t) { nym().meshOpenPlace(t.dataset.lat, t.dataset.lon); },
+        'meshWithdrawNotice':         function (_e, t) { nym().meshWithdrawNotice(t.dataset.noticeId); },
+        'meshHideNotice':             function (_e, t) { nym().meshHideNotice(t.dataset.noticeId); },
+        'meshToggleGateway':          function (_e, t) { nym().setMeshGateway(!!t.checked); },
+        'onCoverTrafficChange':       function (_e, t) { nym().setCoverTraffic(!!t.checked); },
+        'meshToggleCover':            function (_e, t) { nym().setMeshCover(!!t.checked); },
+        'meshExportPack':             function () { nym().meshExportPack(); },
+        'meshImportPack':             function () { nym().meshImportPack(); },
+        'meshOpenLink':               function () { nym().openMeshLink(); },
         'meshPingPeer':               function (_e, t) { nym().meshPingPeer(t.dataset.peerId); },
         'showGeohashExplorer':        function () { nym().showGeohashExplorer(); },
         'closeGeohashExplorer':       function () { nym().closeGeohashExplorer(); },
@@ -373,6 +386,8 @@ window.nymHaptic = function (kind) {
         'rejectIncomingCall':         function () { nym().rejectCall(); },
         'hangupCall':                 function () { nym().hangupCall(); },
         'toggleCallMute':             function () { nym().toggleCallMute(); },
+        'minimizeCall':               function () { nym().minimizeCall(); },
+        'restoreCall':                function () { nym().restoreCall(); },
         'toggleCallVideo':            function () { nym().toggleCallVideo(); },
         'switchCamera':               function () { nym().switchCamera(); },
         'toggleScreenShare':          function () { nym().toggleScreenShare(); },
@@ -495,6 +510,11 @@ window.nymHaptic = function (kind) {
         'switchShopTab':              function (e, t) { nym().switchShopTab(t.dataset.shopTab, e); },
 
         'closeZapModal':              function () { nym().closeZapModal(); },
+        'openLnInvoice':              function (e, t) {
+            e.stopPropagation();
+            var card = t.closest('[data-ln-invoice]');
+            if (card) nym().openInvoiceCard(card.getAttribute('data-ln-invoice'));
+        },
         'copyZapInvoice':             function () { nym().copyZapInvoice(); },
         'openInWallet':               function () { nym().openInWallet(); },
         'manualCheckPayment':         function () { nym().manualCheckPayment(); },

@@ -45,7 +45,9 @@ String accountDisplayName(AccountEntry a) {
 
 String accountLandingText(AccountIndex index, String id) {
   final plan = AccountLogic.plan(index, RemoveAccountOp(id));
-  final land = plan.ok ? plan.index.activeAccount : null;
+  final next = plan.ok ? plan.index.activeAccount : null;
+  final land =
+      next != null && next.isDecoy && next.isPlaceholder ? null : next;
   if (id != index.active) {
     return land == null
         ? ''
@@ -74,7 +76,7 @@ String accountRemoveText(AccountEntry a, String landing) => [
 
 String accountLogoutAllText(AccountIndex index) {
   final welcome = tr('You will return to the welcome screen.');
-  final all = index.accounts;
+  final all = index.visible;
   if (all.length == 1) return accountRemoveText(all.first, welcome);
   return [
     tr('Log out of all {n} identities? Every identity and its data on this '
@@ -131,7 +133,7 @@ class _AccountSwitchButtonState extends ConsumerState<AccountSwitchButton> {
             ValueListenableBuilder<AccountIndex>(
               valueListenable: api.changes,
               builder: (context, index, _) {
-                final unread = index.accounts
+                final unread = index.visible
                     .any((a) => a.id != index.active && a.unread > 0);
                 if (!unread) return const SizedBox.shrink();
                 return Positioned(
@@ -243,7 +245,7 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
   Future<void> _add() async {
     final api = _api;
     if (api == null) return;
-    if (api.changes.value.accounts.length >= AccountLogic.maxAccounts) {
+    if (api.changes.value.visible.length >= AccountLogic.maxAccounts) {
       showToast(tr(
           'You can keep up to {n} identities on this device. Remove one to add '
           'another.',
@@ -330,7 +332,7 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
     return ValueListenableBuilder<AccountIndex>(
       valueListenable: api.changes,
       builder: (context, index, _) {
-        final full = index.accounts.length >= AccountLogic.maxAccounts;
+        final full = index.visible.length >= AccountLogic.maxAccounts;
         return ConstrainedBox(
           constraints: BoxConstraints(
               maxHeight: MediaQuery.sizeOf(context).height * 0.85),
@@ -360,7 +362,7 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
                   ],
                 ),
               ),
-              if (index.accounts.isEmpty)
+              if (index.visible.isEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
                   child: Text(tr('No saved identities yet.'),
@@ -371,11 +373,12 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
                   shrinkWrap: true,
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   children: [
-                    for (final a in index.accounts)
+                    for (final a in index.visible)
                       _AccountRow(
                         key: ValueKey('accountRow-${a.id}'),
                         account: a,
                         active: a.id == index.active,
+                        decoy: a.isDecoy && !index.inDecoy,
                         onTap: a.id == index.active ? null : () => _switch(a),
                         onRemove: () => _remove(a),
                         onToggleNotify: () => _toggleNotify(a),
@@ -393,7 +396,7 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
                         label: tr('Log out of all identities'),
                         icon: NymIcons.logout,
                         danger: true,
-                        enabled: index.accounts.isNotEmpty,
+                        enabled: index.visible.isNotEmpty,
                         onTap: _logoutAll,
                       ),
                     ),
@@ -435,6 +438,7 @@ class _AccountRow extends StatelessWidget {
     required this.onTap,
     required this.onRemove,
     required this.onToggleNotify,
+    this.decoy = false,
   });
 
   final AccountEntry account;
@@ -442,6 +446,7 @@ class _AccountRow extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback onRemove;
   final VoidCallback onToggleNotify;
+  final bool decoy;
 
   @override
   Widget build(BuildContext context) {
@@ -458,6 +463,7 @@ class _AccountRow extends StatelessWidget {
               seed: a.pubkey.isEmpty ? a.id : a.pubkey,
               size: 36,
               imageUrl: a.avatar.isEmpty ? null : a.avatar,
+              ring: context.nym.avatarRing,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -474,17 +480,27 @@ class _AccountRow extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: c.glassBorder),
-                      borderRadius: NymRadius.rxs,
-                    ),
-                    child: Text(
-                      accountMethodLabel(a.method),
-                      style: TextStyle(color: c.textDim, fontSize: 11),
-                    ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final label in [
+                        accountMethodLabel(a.method),
+                        if (decoy) tr('Decoy'),
+                      ])
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: c.glassBorder),
+                            borderRadius: NymRadius.rxs,
+                          ),
+                          child: Text(
+                            label,
+                            style: TextStyle(color: c.textDim, fontSize: 11),
+                          ),
+                        ),
+                    ],
                   ),
                 ],
               ),

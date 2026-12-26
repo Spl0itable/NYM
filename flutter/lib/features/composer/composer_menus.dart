@@ -8,6 +8,7 @@ import '../../widgets/nym_icons.dart';
 import '../i18n/i18n.dart';
 import '../../core/theme/nym_a11y.dart';
 import 'composer_model.dart';
+import '../emoji/picker_sheet.dart';
 import 'send_as_model.dart';
 import '../messages/inline_network_image.dart';
 import '../../widgets/common/nym_avatar.dart';
@@ -388,7 +389,8 @@ class _SendAsAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fallback = NymAvatar(seed: pubkey, size: 24);
+    final ring = context.nym.avatarRing;
+    final fallback = NymAvatar(seed: pubkey, size: 24, ring: ring);
     final url = proxiedAvatarUrl(avatar.isEmpty ? null : avatar);
     if (url == null) return fallback;
     return FutureBuilder<Uint8List?>(
@@ -396,14 +398,21 @@ class _SendAsAvatar extends StatelessWidget {
       builder: (context, snap) {
         final bytes = snap.data;
         if (bytes == null) return fallback;
-        return ClipOval(
-          child: Image.memory(
-            bytes,
-            width: 24,
-            height: 24,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => fallback,
+        return DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: ring, width: 1.5),
+          ),
+          child: ClipOval(
+            child: Image.memory(
+              bytes,
+              width: 24,
+              height: 24,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => fallback,
+            ),
           ),
         );
       },
@@ -600,6 +609,7 @@ class PickerTabs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.nym;
+    final sheet = PickerSheetScope.of(context);
     return Focus(
       onKeyEvent: _onKey,
       skipTraversal: true,
@@ -619,8 +629,8 @@ class PickerTabs extends StatelessWidget {
                     key: ValueKey('picker-tab-$id'),
                     onTap: () => onSelect(id),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 8),
+                      padding: EdgeInsets.symmetric(
+                          horizontal: 10, vertical: sheet ? 12 : 8),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         border: Border(
@@ -636,7 +646,7 @@ class PickerTabs extends StatelessWidget {
                         tr(label),
                         style: TextStyle(
                           color: id == active ? c.primary : c.textDim,
-                          fontSize: 12,
+                          fontSize: sheet ? 14 : 12,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 0.5,
                         ),

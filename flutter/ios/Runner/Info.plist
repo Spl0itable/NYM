@@ -29,9 +29,9 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Nymchat transcribes a voice message on this device when you tap Transcribe. The audio never leaves your device.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Nymchat uses your location only when you share a location in a chat, or to sort nearby geohash channels by proximity when you turn that setting on.</string>
+	<string>Nymchat uses your location only when you share a location in a chat, send an SOS, or to sort nearby geohash channels by proximity when you turn that setting on.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Nymchat uses your location only while you're using the app: when you share a location in a chat, or to sort nearby geohash channels by proximity when you turn that setting on.</string>
+	<string>Nymchat uses your location only while you're using the app: when you share a location in a chat, send an SOS, or to sort nearby geohash channels by proximity when you turn that setting on.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Nymchat needs photo library access to select images and files to share.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
@@ -42,6 +42,8 @@
 	<string>Nymchat uses Bluetooth for the offline mesh — discovering nearby people and relaying end-to-end-encrypted messages without internet — and to route call audio to nearby headsets.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Nymchat uses Bluetooth for the offline mesh — discovering nearby people and relaying end-to-end-encrypted messages without internet — and to route call audio to nearby headsets.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Nymchat links phones on the same Wi-Fi or hotspot directly, so messages and files keep moving without internet.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

@@ -804,7 +804,6 @@ body.theme-swap *::after {
     border-radius: 50%;
     object-fit: cover;
     flex-shrink: 0;
-    border: 1px solid var(--glass-border);
 }
 
 .delivery-status {
@@ -1186,6 +1185,7 @@ body.chat-bubbles .read-more-btn {
 }
 
 .channel-reference {
+    color: var(--secondary);
     cursor: pointer;
 }
 
@@ -5428,6 +5428,153 @@ body.chat-bubbles .kept-indicator-irc {
 
 .call-link-chip {
     cursor: pointer;
+}
+
+.message-content .ln-chip {
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.ln-chip svg {
+    width: 1em;
+    height: 1em;
+    margin-right: 0.25em;
+    vertical-align: -0.15em;
+    color: var(--lightning);
+}
+
+.ln-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    width: 340px;
+    max-width: 100%;
+    margin: 6px 0;
+    padding: 12px;
+    border: 1px solid rgb(from var(--lightning) r g b / 0.35);
+    border-radius: var(--radius-sm, 12px);
+    background: rgb(from var(--lightning) r g b / 0.08);
+    color: var(--text);
+    text-shadow: none;
+    white-space: normal;
+}
+
+.ln-card:first-child {
+    margin-top: 0;
+}
+
+.ln-card + br {
+    display: none;
+}
+
+.ln-card-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: rgb(from var(--lightning) r g b / 0.16);
+    color: var(--lightning);
+}
+
+.ln-card-icon svg {
+    width: 20px;
+    height: 20px;
+}
+
+.ln-card-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.ln-card-title,
+.ln-card-expiry {
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--text-dim);
+}
+
+.ln-card-amount {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+}
+
+.ln-card-note {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+.ln-card-pay {
+    flex: 0 0 auto;
+    min-height: 40px;
+    padding: 0 18px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--lightning);
+    color: #1a0f00;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: filter var(--transition);
+}
+
+.ln-card-pay:hover {
+    filter: brightness(1.1);
+}
+
+.ln-card-pay:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+}
+
+.ln-card.expired {
+    border-color: var(--glass-border);
+    background: rgba(127, 127, 127, 0.08);
+}
+
+.ln-card.expired .ln-card-icon {
+    background: rgba(127, 127, 127, 0.16);
+    color: var(--text-dim);
+}
+
+.ln-card.expired .ln-card-amount {
+    color: var(--text-dim);
+}
+
+.ln-card.expired .ln-card-pay {
+    display: none;
+}
+
+.ln-pay-amount {
+    font-size: 26px;
+    font-weight: 700;
+    color: var(--lightning);
+}
+
+.ln-pay-note {
+    margin-top: 6px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+.ln-pay-expiry,
+.ln-pay-hint {
+    margin-top: 6px;
+    font-size: 13px;
+    color: var(--text-dim);
 }
 
 .cn-divider {

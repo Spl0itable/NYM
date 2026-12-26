@@ -59,6 +59,8 @@ import '../../features/dm_polls/dm_polls_service.dart' show DmPollsService;
 import '../../features/emoji/custom_emoji.dart';
 import '../../features/emoji/emoji_block.dart';
 import '../../features/emoji/emoji_picker.dart';
+import '../../features/emoji/picker_sheet.dart';
+import '../common/nym_sheet.dart';
 import '../../features/emoji/gif_picker.dart';
 import '../../features/sync/synced_stores.dart';
 import '../../features/groups/group_logic.dart';
@@ -193,7 +195,9 @@ class _ComposerState extends ConsumerState<Composer>
   // Only one picker popover is open at a time.
   final _emojiPortal = OverlayPortalController();
   final _emojiAnchor = LayerLink();
-  String _pickerTab = 'emoji';
+  final _pickerTabState = ValueNotifier<String>('emoji');
+  BuildContext? _pickerSheet;
+  bool get _pickerOpen => _emojiPortal.isShowing || _pickerSheet != null;
   final GlobalKey _attachKey = GlobalKey();
   final GlobalKey _sendSplitKey = GlobalKey();
 
@@ -288,7 +292,6 @@ class _ComposerState extends ConsumerState<Composer>
   ui.FlutterView? _view;
   double _keyboardInset = 0;
   bool _keyboardClosed = false;
-  double? _pickerAnchorUsed;
   double? _translateMaxUsed;
   bool _overlaySyncQueued = false;
   String _translateQuery = '';
@@ -603,6 +606,13 @@ class _ComposerState extends ConsumerState<Composer>
         if (hintTop.mounted && hintTop.state == reported) {
           hintTop.state = null;
         }
+      });
+    }
+    final sheet = _pickerSheet;
+    _pickerSheet = null;
+    if (sheet != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (sheet.mounted) Navigator.of(sheet).pop();
       });
     }
     // Stash the unsent input before unmounting; the PWA's single input never unmounts.
@@ -1036,7 +1046,7 @@ class _ComposerState extends ConsumerState<Composer>
     return formatToolbarVisible(
         draft: _pillWanted,
         focused: focused && !_keyboardClosed,
-        overlay: _emojiPortal.isShowing ||
+        overlay: _pickerOpen ||
             _translatePortal.isShowing ||
             (_pillWanted &&
                 !focused &&
@@ -1113,13 +1123,39 @@ class _ComposerState extends ConsumerState<Composer>
     _focus.requestFocus();
   }
 
+  void _closePicker() {
+    _emojiPortal.hide();
+    final sheet = _pickerSheet;
+    if (sheet == null) return;
+    _pickerSheet = null;
+    if (sheet.mounted) Navigator.of(sheet).pop();
+  }
+
   void _hideEmojiPicker() {
-    _hidePickerAndRefocus(_emojiPortal);
+    if (_pickerSheet != null) {
+      _closePicker();
+    } else {
+      _hidePickerAndRefocus(_emojiPortal);
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openPickerSheet() async {
+    final done = showPickerSheet(context, (ctx) {
+      _pickerSheet = ctx;
+      return ValueListenableBuilder<String>(
+        valueListenable: _pickerTabState,
+        builder: (_, _, _) => _pickerBody(null),
+      );
+    });
+    setState(() {});
+    await done;
+    _pickerSheet = null;
     if (mounted) setState(() {});
   }
 
   Future<void> _toggleEmojiPicker() async {
-    if (_emojiPortal.isShowing) {
+    if (_pickerOpen) {
       _hideEmojiPicker();
       return;
     }
@@ -1127,19 +1163,23 @@ class _ComposerState extends ConsumerState<Composer>
     if (!mounted) return;
     setState(() {
       _recents = stores.recents.load();
-      _pickerTab = 'emoji';
+      _pickerTabState.value = 'emoji';
     });
+    if (useNymSheet(context)) {
+      unawaited(_openPickerSheet());
+      return;
+    }
     _emojiPortal.show();
   }
 
   void _switchPickerTab(String tab) {
-    if (tab == _pickerTab) return;
-    setState(() => _pickerTab = tab);
+    if (tab == _pickerTabState.value) return;
+    setState(() => _pickerTabState.value = tab);
   }
 
   Future<void> _onEmojiSelected(String emoji) async {
     _insertAtCaret(emoji);
-    _emojiPortal.hide();
+    _closePicker();
     if (ref.read(nostrControllerProvider).anonLaneRecentsQuiet(view: ref.read(currentViewProvider))) return;
     final stores = await _ensureStores();
     final next = await stores.recents.add(emoji);
@@ -1148,7 +1188,7 @@ class _ComposerState extends ConsumerState<Composer>
   }
 
   void _onGifSelected(GifItem gif) {
-    _emojiPortal.hide();
+    _closePicker();
     if (_pendingEdit != null) {
       _insertAtCaret(gif.url);
       return;
@@ -2877,7 +2917,7 @@ class _ComposerState extends ConsumerState<Composer>
               child: EmojiInputButton(
                 key: const ValueKey('emojiInputBtn'),
                 enabled: inputEnabled,
-                open: _emojiPortal.isShowing,
+                open: _pickerOpen,
                 onTap: _toggleEmojiPicker,
               ),
             ),
@@ -2982,7 +3022,7 @@ class _ComposerState extends ConsumerState<Composer>
         svg: NymIcons.composerEmoji,
         tooltip: 'Emoji and GIFs',
         enabled: _rowSendEnabled,
-        active: _emojiPortal.isShowing,
+        active: _pickerOpen,
         onTap: _toggleEmojiPicker,
       ),
     );
@@ -3157,7 +3197,7 @@ class _ComposerState extends ConsumerState<Composer>
       return;
     }
     if (_controller.text.trim().isEmpty || _translating) return;
-    _emojiPortal.hide();
+    _closePicker();
     // Re-read favorites on every open so changes from elsewhere aren't stale.
     final prefs = await _ensurePrefs();
     if (!mounted) return;
@@ -3300,17 +3340,6 @@ class _ComposerState extends ConsumerState<Composer>
     setState(() {});
   }
 
-  double? _pickerAnchorTop() {
-    double? top;
-    for (final key in [_rootKey, if (_popout) _popoutBoxKey]) {
-      final box = _liveBox(key);
-      if (box == null || !box.hasSize) continue;
-      final y = box.localToGlobal(Offset.zero).dy;
-      top = top == null ? y : math.min(top, y);
-    }
-    return top;
-  }
-
   void _queueOverlaySync() {
     if (_overlaySyncQueued) return;
     _overlaySyncQueued = true;
@@ -3318,12 +3347,7 @@ class _ComposerState extends ConsumerState<Composer>
       _overlaySyncQueued = false;
       if (!mounted) return;
       var stale = false;
-      if (_emojiPortal.isShowing) {
-        final top = _pickerAnchorTop();
-        final used = _pickerAnchorUsed;
-        stale = top != null && (used == null || (top - used).abs() > 0.5);
-      }
-      if (!stale && _translatePortal.isShowing) {
+      if (_translatePortal.isShowing) {
         final btn = globalRectOf(_translateBtnKey);
         final used = _translateMaxUsed;
         if (btn != null && used != null) {
@@ -3393,7 +3417,7 @@ class _ComposerState extends ConsumerState<Composer>
   }
 
   Future<void> _openAttachMenu() async {
-    if (_emojiPortal.isShowing) _hideEmojiPicker();
+    if (_pickerOpen) _hideEmojiPicker();
     final items = _attachModel();
     final id = await showComposerMenu(
       context,
@@ -3769,115 +3793,62 @@ class _ComposerState extends ConsumerState<Composer>
     );
   }
 
-  Widget _pickerOverlay(BuildContext context) {
-    final tabs = PickerTabs(active: _pickerTab, onSelect: _switchPickerTab);
-    final gif = _pickerTab == 'gif' && _stores != null;
-    final media = MediaQuery.of(context);
-    final isPhone = media.size.width <= NymDimens.mobileBreakpoint;
-    final inBar = _pillWanted ? globalRectOf(_toolbarEmojiKey) : null;
-    final view = View.of(context);
-    final keyboard = view.viewInsets.bottom / view.devicePixelRatio;
-    final screenBottom = media.size.height - keyboard;
-    final double bottom;
-    final double? maxHeight;
-    if (isPhone) {
-      final anchor = _pickerAnchorTop();
-      _pickerAnchorUsed = anchor;
-      _queueOverlaySync();
-      final limit = math.min(anchor ?? screenBottom - 60, screenBottom) - 8;
-      bottom = media.size.height - limit;
-      maxHeight = math.max(0.0, limit - media.padding.top - 8);
-    } else {
-      final button = inBar ?? globalRectOf(_fieldEmojiKey);
-      bottom = 0;
-      maxHeight = button == null
-          ? null
-          : math.max(0.0,
-              button.top - (inBar != null ? 10 : 8) - media.padding.top - 8);
+  Widget _pickerBody(double? maxHeight) {
+    final tab = _pickerTabState.value;
+    final tabs = PickerTabs(active: tab, onSelect: _switchPickerTab);
+    if (tab == 'gif' && _stores != null) {
+      return GifPicker(
+        key: const ValueKey('gifPicker'),
+        favoritesStore: _stores!.gifs,
+        onSelect: _onGifSelected,
+        onClose: _hideEmojiPicker,
+        tabs: tabs,
+        maxHeight: maxHeight,
+      );
     }
-    return _popover(
-      media: media,
-      isPhone: isPhone,
-      inBar: inBar != null,
-      bottom: bottom,
-      link: _emojiAnchor,
-      onDismiss: _hideEmojiPicker,
-      phoneWidthFactor: gif ? 0.9 : null,
-      child: gif
-          ? GifPicker(
-              key: const ValueKey('gifPicker'),
-              favoritesStore: _stores!.gifs,
-              onSelect: _onGifSelected,
-              onClose: _hideEmojiPicker,
-              tabs: tabs,
-              maxHeight: maxHeight,
-            )
-          : EmojiPicker(
-              key: const ValueKey('emojiPicker'),
-              recents: _recents,
-              onSelect: _onEmojiSelected,
-              onClose: _hideEmojiPicker,
-              tabs: tabs,
-              maxHeight: maxHeight,
-            ),
+    return EmojiPicker(
+      key: const ValueKey('emojiPicker'),
+      recents: _recents,
+      onSelect: _onEmojiSelected,
+      onClose: _hideEmojiPicker,
+      tabs: tabs,
+      maxHeight: maxHeight,
     );
   }
 
-  /// Picker above its anchor with a tap-out barrier; [phoneWidthFactor] sets a viewport fraction on phones.
-  Widget _popover({
-    required MediaQueryData media,
-    required bool isPhone,
-    required bool inBar,
-    required double bottom,
-    required LayerLink link,
-    required VoidCallback onDismiss,
-    required Widget child,
-    double? phoneWidthFactor,
-  }) {
-    final picker = Material(type: MaterialType.transparency, child: child);
+  Widget _pickerOverlay(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final inBar = _pillWanted ? globalRectOf(_toolbarEmojiKey) : null;
+    final button = inBar ?? globalRectOf(_fieldEmojiKey);
+    final maxHeight = button == null
+        ? null
+        : math.max(0.0,
+            button.top - (inBar != null ? 10 : 8) - media.padding.top - 8);
     return Stack(
       children: [
         Positioned.fill(
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             excludeFromSemantics: true,
-            onTap: onDismiss,
+            onTap: _hideEmojiPicker,
           ),
         ),
-        if (isPhone)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: bottom,
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: phoneWidthFactor != null
-                  ? ConstrainedBox(
-                      constraints: BoxConstraints(
-                          maxWidth: media.size.width * phoneWidthFactor),
-                      child: picker,
-                    )
-                  : ConstrainedBox(
-                      constraints: BoxConstraints(
-                          maxWidth: media.size.width - 16 < 350
-                              ? media.size.width - 16
-                              : 350),
-                      child: picker,
-                    ),
-            ),
-          )
-        else
-          CompositedTransformFollower(
-            link: link,
-            targetAnchor: inBar ? Alignment.topLeft : Alignment.topRight,
-            followerAnchor: inBar ? Alignment.bottomLeft : Alignment.bottomRight,
-            offset: Offset(0, inBar ? -10 : -8),
-            showWhenUnlinked: false,
-            child: Align(
-              alignment: inBar ? Alignment.bottomLeft : Alignment.bottomRight,
-              child: picker,
+        CompositedTransformFollower(
+          link: _emojiAnchor,
+          targetAnchor: inBar != null ? Alignment.topLeft : Alignment.topRight,
+          followerAnchor:
+              inBar != null ? Alignment.bottomLeft : Alignment.bottomRight,
+          offset: Offset(0, inBar != null ? -10 : -8),
+          showWhenUnlinked: false,
+          child: Align(
+            alignment:
+                inBar != null ? Alignment.bottomLeft : Alignment.bottomRight,
+            child: Material(
+              type: MaterialType.transparency,
+              child: _pickerBody(maxHeight),
             ),
           ),
+        ),
       ],
     );
   }

@@ -75,9 +75,14 @@ class BitchatPacket {
     return stride.length == old.length ? [old] : [old, stride];
   }
 
-  BitchatPacket copyWith({int? ttl, Uint8List? signature, bool? isRSR}) =>
+  BitchatPacket copyWith(
+          {int? ttl,
+          Uint8List? signature,
+          bool? isRSR,
+          int? version,
+          List<Uint8List>? route}) =>
       BitchatPacket(
-        version: version,
+        version: version ?? this.version,
         type: type,
         senderID: senderID,
         recipientID: recipientID,
@@ -85,7 +90,7 @@ class BitchatPacket {
         payload: payload,
         signature: signature ?? this.signature,
         ttl: ttl ?? this.ttl,
-        route: route,
+        route: route ?? this.route,
         isRSR: isRSR ?? this.isRSR,
         wireCompressed: wireCompressed,
       );

@@ -700,7 +700,7 @@ class _ZapModalState extends ConsumerState<ZapModal> {
         child: Text(
           label.toUpperCase(),
           style: TextStyle(
-            color: c.isLight ? c.primary : c.text,
+            color: c.text,
             fontSize: 12,
             fontWeight: FontWeight.w500,
             letterSpacing: 0.8,

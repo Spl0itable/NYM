@@ -4,7 +4,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
-import '../../core/theme/nym_theme_swap.dart';
 import '../../widgets/common/dialog_button.dart';
 import '../../widgets/common/hit_slop.dart';
 import '../../widgets/common/keyboard_inset_dialog.dart';
@@ -142,20 +141,6 @@ class ModalChrome {
     );
   }
 
-  /// The homepage's green-to-cyan launch pill, full width.
-  static Widget launchButton(
-    NymColors c,
-    String label,
-    VoidCallback? onTap, {
-    bool busy = false,
-  }) {
-    return SizedBox(
-      width: double.infinity,
-      child: _LaunchButton(
-          light: c.isLight, label: label, onTap: onTap, busy: busy),
-    );
-  }
-
   static Widget iconButton(NymColors c, String label, VoidCallback? onTap) {
     return DialogButton.secondary(label: label, onTap: onTap);
   }
@@ -178,16 +163,6 @@ class ModalChrome {
   /// Hard-edged 3px focus glow ring toggled by descendant focus.
   static Widget focusRing(NymColors c, {required Widget child}) {
     return _FocusRing(c: c, child: child);
-  }
-
-  /// Centered "or" divider with no flanking rules.
-  static Widget orDivider(NymColors c) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16),
-      child: Center(
-        child: Text(tr('or'), style: TextStyle(color: c.textDim, fontSize: 12)),
-      ),
-    );
   }
 
   /// Opens [path], resolved against the live host, in the external browser.
@@ -233,141 +208,6 @@ class _FocusRingState extends State<_FocusRing> {
               : null,
         ),
         child: widget.child,
-      ),
-    );
-  }
-}
-
-class _LaunchButton extends StatefulWidget {
-  const _LaunchButton({
-    required this.light,
-    required this.label,
-    required this.onTap,
-    required this.busy,
-  });
-
-  final bool light;
-  final String label;
-  final VoidCallback? onTap;
-  final bool busy;
-
-  @override
-  State<_LaunchButton> createState() => _LaunchButtonState();
-}
-
-class _LaunchButtonState extends State<_LaunchButton> {
-  bool _hover = false;
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final light = widget.light;
-    final enabled = widget.onTap != null;
-    final hovered = _hover && enabled;
-    final still = MediaQuery.of(context).disableAnimations;
-    final lifted = hovered && !_pressed && !still;
-    final duration = still ? Duration.zero : NymMotion.transition;
-    final fg = light ? Colors.white : const Color(0xFF021A0E);
-    final glow = light ? const Color(0x47008C46) : const Color(0x5900FF88);
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      child: MouseRegion(
-        cursor:
-            enabled ? SystemMouseCursors.click : SystemMouseCursors.forbidden,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-          onTapUp: (_) => setState(() => _pressed = false),
-          onTapCancel: () => setState(() => _pressed = false),
-          child: Opacity(
-            opacity: enabled ? 1 : 0.7,
-            child: AnimatedContainer(
-              duration: NymThemeSwap.motion(
-                  context, still ? Duration.zero : NymMotion.transition),
-              curve: NymMotion.curve,
-              constraints: const BoxConstraints(minHeight: 52),
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
-              transform: Matrix4.translationValues(0, lifted ? -2 : 0, 0),
-              decoration: BoxDecoration(
-                borderRadius: const BorderRadius.all(Radius.circular(999)),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  stops: const [0, 0.55, 1],
-                  colors: light
-                      ? const [
-                          Color(0xFF00A347),
-                          Color(0xFF00916F),
-                          Color(0xFF0077A8),
-                        ]
-                      : const [
-                          Color(0xFF2BFF88),
-                          Color(0xFF00F0B0),
-                          Color(0xFF00D4FF),
-                        ],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: glow,
-                    blurRadius: hovered ? 40 : 30,
-                    spreadRadius: -10,
-                    offset: Offset(0, hovered ? 16 : 10),
-                  ),
-                  BoxShadow(
-                    color: Color(hovered ? 0x6600FF8C : 0x4000FF8C),
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-              child: Center(
-                widthFactor: 1,
-                heightFactor: 1,
-                child: widget.busy
-                    ? SizedBox(
-                        width: 18,
-                        height: 18,
-                        child:
-                            CircularProgressIndicator(strokeWidth: 2, color: fg),
-                      )
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              widget.label,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: fg,
-                                fontSize: 19,
-                                fontWeight: FontWeight.w700,
-                                height: 1.2,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          AnimatedSlide(
-                            duration: duration,
-                            curve: NymMotion.curve,
-                            offset: Offset(
-                                lifted
-                                    ? (Directionality.of(context) ==
-                                            TextDirection.rtl
-                                        ? -0.15
-                                        : 0.15)
-                                    : 0,
-                                0),
-                            child: Icon(Icons.arrow_forward_rounded,
-                                size: 20, color: fg),
-                          ),
-                        ],
-                      ),
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

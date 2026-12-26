@@ -463,7 +463,7 @@ Object.assign(NYM.prototype, {
         const iconEl = col.headerEl.querySelector('.cv-col-icon');
         const titleEl = col.headerEl.querySelector('.cv-col-title');
         if (iconEl) iconEl.innerHTML = this._cvColIcon(col);
-        if (titleEl) titleEl.innerHTML = this._cvColTitleHtml(col);
+        if (titleEl) { titleEl.innerHTML = this._cvColTitleHtml(col); if (typeof this._tintNick === 'function') this._tintNick(titleEl, col.type === 'pm' ? col.pubkey : ''); }
         col.listEl.innerHTML = '';
         this._cvRenderColumn(col);
         this._cvSaveLayout();
@@ -519,7 +519,7 @@ Object.assign(NYM.prototype, {
         header.innerHTML =
             `<span class="cv-drag-handle" aria-label="Drag to reorder" data-tip=""><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg></span>` +
             `<span class="cv-col-icon">${this._cvColIcon(col)}</span>` +
-            `<span class="cv-col-title">${this._cvColTitleHtml(col)}</span>` +
+            `<span class="cv-col-title ${col.type === 'pm' && typeof this._nickTint === 'function' ? this._nickTint(col.pubkey) : ''}">${this._cvColTitleHtml(col)}</span>` +
             `<span class="cv-col-dots" title="Switch columns"></span>` +
             `<span class="cv-col-unread"></span>` +
             `<button class="cv-col-move cv-col-move-left" data-col-id="${col.id}" data-dir="left" title="Previous column" aria-label="Previous column"><svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none"><polyline points="15 18 9 12 15 6"/></svg></button>` +
@@ -671,6 +671,7 @@ Object.assign(NYM.prototype, {
             if (!titleEl) continue;
             const html = this._cvColTitleHtml(col);
             if (titleEl.innerHTML !== html) titleEl.innerHTML = html;
+            if (typeof this._tintNick === 'function') this._tintNick(titleEl, col.type === 'pm' ? col.pubkey : '');
         }
         if (this._cvTabsOverlay && this._cvTabsOverlay.classList.contains('active')) {
             this._cvBuildTabsRows();

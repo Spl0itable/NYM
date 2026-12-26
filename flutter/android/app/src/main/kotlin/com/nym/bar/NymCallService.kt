@@ -10,8 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 
 class NymCallService : Service() {
@@ -29,8 +31,64 @@ class NymCallService : Service() {
         val hangup = intent?.getStringExtra(EXTRA_HANGUP) ?: "Hang up"
         if (!startForegroundSafely(video, title, text, hangup)) {
             stopSelf()
+        } else {
+            holdLocks()
         }
         return START_NOT_STICKY
+    }
+
+    private var cpu: PowerManager.WakeLock? = null
+    private var wifi: WifiManager.WifiLock? = null
+
+    private fun holdLocks() {
+        if (cpu == null) {
+            try {
+                val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                cpu = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nymchat:call").apply {
+                    setReferenceCounted(false)
+                    acquire(MAX_CALL_MS)
+                }
+            } catch (t: Throwable) {
+                cpu = null
+            }
+        }
+        if (wifi == null) {
+            try {
+                val manager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifi = manager.createWifiLock(mode, "nymchat:call").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (t: Throwable) {
+                wifi = null
+            }
+        }
+    }
+
+    private fun dropLocks() {
+        val heldCpu = cpu
+        val heldWifi = wifi
+        cpu = null
+        wifi = null
+        try {
+            if (heldCpu?.isHeld == true) heldCpu.release()
+        } catch (t: Throwable) {
+        }
+        try {
+            if (heldWifi?.isHeld == true) heldWifi.release()
+        } catch (t: Throwable) {
+        }
+    }
+
+    override fun onDestroy() {
+        dropLocks()
+        super.onDestroy()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -136,6 +194,7 @@ class NymCallService : Service() {
         const val ACTION_HANGUP = "app.nymchat.call.HANGUP"
         private const val CHANNEL_ID = "nym_ongoing_call"
         private const val NOTIFICATION_ID = 4712
+        private const val MAX_CALL_MS = 6 * 60 * 60 * 1000L
 
         @Volatile
         var onHangup: (() -> Unit)? = null

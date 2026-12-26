@@ -1,15 +1,14 @@
 import 'dart:async';
-import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../core/theme/nym_colors.dart';
-import '../../core/theme/nym_metrics.dart';
 import '../../widgets/nym_svg_bytes.dart';
 
-/// The homepage backdrop: soft green and cyan glows under a faint field of # marks.
+/// Soft glows in the theme's own colors under a faint field of # marks.
 class SetupBackdrop extends StatelessWidget {
   const SetupBackdrop({super.key, required this.child});
 
@@ -28,11 +27,8 @@ class SetupBackdrop extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     ColoredBox(color: c.bg),
-                    CustomPaint(painter: _GlowPainter(light: c.isLight)),
-                    LayoutBuilder(
-                      builder: (context, box) =>
-                          _pattern(box.maxWidth, c.isLight),
-                    ),
+                    CustomPaint(painter: _GlowPainter(c)),
+                    _pattern(c),
                   ],
                 ),
               ),
@@ -44,23 +40,36 @@ class SetupBackdrop extends StatelessWidget {
     );
   }
 
-  Widget _pattern(double width, bool light) {
-    final phone = width <= NymDimens.mobileBreakpoint;
-    final marks = Opacity(
-      opacity: phone ? (light ? 0.035 : 0.06) : (light ? 0.07 : 0.17),
+  Widget _pattern(NymColors c) {
+    final Widget marks = Opacity(
+      opacity: c.isLight ? 0.06 : 0.18,
       child: const _Hashes(key: Key('setupHashes')),
     );
-    if (phone) return marks;
-    double at(double px) => ((width / 2 + px) / width).clamp(0.0, 1.0);
-    const quiet = Color(0x1F000000);
-    const full = Color(0xFF000000);
+    final grey = HSVColor.fromColor(c.primary).saturation == 0;
     return ShaderMask(
       blendMode: BlendMode.dstIn,
-      shaderCallback: (rect) => LinearGradient(
-        colors: const [full, quiet, quiet, full],
-        stops: [at(-512), at(-272), at(272), at(512)],
-      ).createShader(rect),
-      child: marks,
+      shaderCallback: (rect) => ui.Gradient.radial(
+        Offset.zero,
+        1,
+        const [Color(0xFF000000), Color(0xFF000000), Color(0x00000000)],
+        const [0, 0.15, 0.78],
+        TileMode.clamp,
+        (Matrix4.identity()
+              ..translateByDouble(rect.width / 2, rect.height * 0.4, 0, 1)
+              ..scaleByDouble(rect.width * 0.85, rect.height * 0.7, 1, 1))
+            .storage,
+      ),
+      child: grey
+          ? ColorFiltered(
+              colorFilter: const ColorFilter.matrix([
+                0.2126, 0.7152, 0.0722, 0, 0,
+                0.2126, 0.7152, 0.0722, 0, 0,
+                0.2126, 0.7152, 0.0722, 0, 0,
+                0, 0, 0, 1, 0,
+              ]),
+              child: marks,
+            )
+          : marks,
     );
   }
 }
@@ -102,24 +111,19 @@ class _HashesState extends State<_Hashes> {
 }
 
 class _GlowPainter extends CustomPainter {
-  const _GlowPainter({required this.light});
+  const _GlowPainter(this.theme);
 
-  final bool light;
+  final NymColors theme;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final green = light ? const Color(0xFF00C864) : const Color(0xFF00FF78);
-    final cyan = light ? const Color(0xFF0096DC) : const Color(0xFF00D4FF);
-    _glow(canvas, size, 0.78, 0.36, 640, 448,
-        green.withValues(alpha: light ? 0.12 : 0.13));
-    _glow(canvas, size, 0.95, 0.90, 544, 416, cyan.withValues(alpha: 0.10));
-    _glow(canvas, size, 0.06, 0.14, 576, 480, cyan.withValues(alpha: 0.08));
+    _spot(canvas, size, 0.08, -0.06, 960, 608, theme.primaryA(0.17));
+    _spot(canvas, size, 1, 0.12, 896, 640, theme.secondaryA(0.17));
+    _spot(canvas, size, 0.5, 1.12, 800, 416, theme.secondaryA(0.09));
   }
 
-  void _glow(Canvas canvas, Size size, double x, double y, double rx,
+  void _spot(Canvas canvas, Size size, double x, double y, double w,
       double ry, Color color) {
-    final w = math.min(rx, size.width * 0.9);
-    if (w <= 0) return;
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     canvas.translate(size.width * x, size.height * y);
@@ -137,5 +141,7 @@ class _GlowPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_GlowPainter old) => old.light != light;
+  bool shouldRepaint(_GlowPainter old) =>
+      old.theme.primary != theme.primary ||
+      old.theme.secondary != theme.secondary;
 }

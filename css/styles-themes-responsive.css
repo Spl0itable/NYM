@@ -74,10 +74,6 @@ body.light-mode .verified-badge::before {
 }
 
 @media (max-width: 768px) {
-    .setup-modal-header .setup-logo {
-        font-size: 3.5px;
-    }
-
     .setup-modal-content {
         padding: 20px;
     }
@@ -209,10 +205,6 @@ body.light-mode .verified-badge::before {
         width: 100%;
         max-width: 100%;
         border-left: none;
-    }
-
-    #groupContextMenu.active:not(.in-sheet) {
-        box-shadow: none;
     }
 
     #groupContextMenuOverlay {
@@ -645,7 +637,6 @@ body.light-mode select optgroup:disabled {
 body.light-mode .icon-btn {
     border-color: rgba(0, 0, 0, 0.1);
     background: rgba(0, 0, 0, 0.03);
-    color: var(--primary);
 }
 
 body.light-mode .bot-ctrl-btn,
@@ -1222,10 +1213,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 body.light-mode .context-menu {
     border-color: rgba(0, 0, 0, 0.08);
-}
-
-body.light-mode .context-menu.active {
-    box-shadow: -4px 0 24px rgba(0, 0, 0, 0.12);
 }
 
 body.light-mode .context-menu-close {

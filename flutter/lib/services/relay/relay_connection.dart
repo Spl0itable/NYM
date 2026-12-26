@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../tor/tor_route.dart';
 import '../../core/constants/relays.dart';
 import '../../core/utils/utf8_length.dart';
 import '../../models/nostr_event.dart';
@@ -376,7 +377,8 @@ class RelayConnection {
         onDone: _onDone,
         cancelOnError: false,
       );
-      _handshakeTimer = Timer(handshakeTimeout, () {
+      _handshakeTimer = Timer(TorRoute.enabled ? handshakeTimeout * 3 : handshakeTimeout,
+          () {
         _handshakeTimer = null;
         if (!identical(_channel, channel) ||
             _status == RelayStatus.connected) {
@@ -531,6 +533,8 @@ class RelayConnection {
       _send(RelayFrame.req(entry.key, entry.value));
     }
   }
+
+  bool sendRaw(String frame) => _send(frame);
 
   bool _send(String frame) {
     final ch = _channel;

@@ -157,7 +157,7 @@ class _DialogButtonState extends State<DialogButton> {
         return (
           fill: c.subtleFill,
           border: c.isLight ? const Color(0x1A000000) : c.glassBorder,
-          fg: c.isLight ? c.primary : c.text,
+          fg: c.text,
           glow: null,
         );
     }

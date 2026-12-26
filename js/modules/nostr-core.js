@@ -425,6 +425,7 @@ Object.assign(NYM.prototype, {
         if (this._bridgeBlocked(event)) return;
         if (this.hasBlockedContentPrefix(event.content)) return;
         if (this._encryptedBlobDrop(event) || this._pointsAtDroppedBlob(event)) return;
+        if (typeof this.acceptsNymOnlyEvent === 'function' && !this.acceptsNymOnlyEvent(event)) return;
         if (typeof event.content === 'string') {
             event.content = this.stripMaliciousDomains(event.content);
         }
@@ -1735,6 +1736,14 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _typingPeerKnown(pubkey) {
+        if (this.currentPM === pubkey) return true;
+        if (this.pmConversations instanceof Map && this.pmConversations.has(pubkey)) return true;
+        if (typeof this.isFriend === 'function' && this.isFriend(pubkey)) return true;
+        if (typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(pubkey)) return true;
+        return !!(typeof this.attestedTier === 'function' && this.attestedTier(pubkey));
+    },
+
     handleTypingIndicatorEvent(parsed, senderPubkey, senderVerified = true) {
         if (!parsed || senderPubkey === this.pubkey) return;
         if (senderVerified !== true) return;
@@ -1745,6 +1754,8 @@ Object.assign(NYM.prototype, {
             const isMember = group.createdBy === senderPubkey
                 || (Array.isArray(group.members) && group.members.includes(senderPubkey));
             if (!isMember) return;
+        } else if (typeof this._typingPeerKnown === 'function' && !this._typingPeerKnown(senderPubkey)) {
+            return;
         }
 
         let convKey;
@@ -1955,6 +1966,7 @@ Object.assign(NYM.prototype, {
     async _sendChannelTypingEvent(status, geohash, activity, claim, threadRoot) {
         if (!geohash || !this._canPublishChannelEvent()) return;
         if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(geohash)) return;
+        if (typeof this.meshGroupOnly === 'function' && this.meshGroupOnly(geohash)) return;
         const sender = claim && claim.pubkey ? claim : { pubkey: this.pubkey, nym: this.nym, sk: null };
         if (!sender.sk && sender.pubkey !== this.pubkey) return;
         const wire = this.channelWire(geohash);
@@ -2610,6 +2622,7 @@ Object.assign(NYM.prototype, {
     },
 
     async signEvent(event) {
+        if (typeof this.isNymOnlyEvent === 'function' && this.isNymOnlyEvent(event)) this.attachAttestTag(event);
         // NIP-07 extension signing (e.g. nos2x, Alby).
         if (this.nostrLoginMethod === 'extension' && window.nostr?.signEvent) {
             const unsigned = {

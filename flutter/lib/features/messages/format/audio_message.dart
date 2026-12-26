@@ -3,6 +3,7 @@
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
+import '../../../services/tor/tor_media.dart';
 import '../../../core/theme/nym_colors.dart';
 import '../../i18n/i18n.dart';
 import '../../../core/utils/safe_url.dart';
@@ -137,7 +138,7 @@ class _AudioMessageState extends State<AudioMessage> {
       if (s.position > Duration.zero && s.position < s.duration) {
         await p.resume();
       } else if (source != null) {
-        await p.play(UrlSource(source));
+        await p.play(await openNetworkAudio(source));
       } else {
         final opened =
             await openMediaSource([widget.url], (u) => _tryPlay(p, u));
@@ -154,7 +155,7 @@ class _AudioMessageState extends State<AudioMessage> {
 
   Future<bool> _tryPlay(AudioPlayer p, String url) async {
     try {
-      await p.play(UrlSource(url));
+      await p.play(await openNetworkAudio(url));
       return true;
     } catch (_) {
       return false;

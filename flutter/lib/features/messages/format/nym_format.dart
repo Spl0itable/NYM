@@ -8,6 +8,7 @@ import '../../../models/channel.dart' show isValidGeohash;
 import '../../group_tools/group_tools.dart' show GroupTools;
 import '../../media_notes/media_notes.dart';
 import '../../i18n/i18n.dart';
+import '../../zaps/ln_invoice.dart';
 import '../bitchat_verify.dart';
 import 'discord_timestamp.dart';
 
@@ -44,7 +45,7 @@ final RegExp _rxHttpUrl = RegExp(r'^https?://.', caseSensitive: false);
 
 final RegExp _rxBracketedUrl = RegExp('\\[(https?://[^\\s\\[\\]<>"\x01]+)\\](?!\\()');
 
-final RegExp _rxBlockSlot = RegExp('\x01[FMV]\\d+\x01');
+final RegExp _rxBlockSlot = RegExp('\x01[FMVIJ]\\d+\x01');
 final RegExp _rxMentionSlot = RegExp('\x01N(\\d+)\x01');
 
 final RegExp _rxAngledUrl = RegExp('<(https?://[^\\s<>"\x01]+)>');
@@ -283,6 +284,11 @@ class ListItemNode {
   final List<ListBlock> children;
 }
 
+class InvoiceBlock extends FormatBlock {
+  const InvoiceBlock(this.invoice);
+  final LnInvoiceInfo invoice;
+}
+
 /// Adjacent media items collapsed into a gallery.
 class MediaBlock extends FormatBlock {
   const MediaBlock(this.items);
@@ -446,6 +452,12 @@ class GroupInviteChip extends InlineNode {
   const GroupInviteChip({required this.name, required this.token});
   final String name;
   final String token;
+}
+
+class LnInvoiceNode extends InlineNode {
+  const LnInvoiceNode(this.invoice, {this.card = false});
+  final LnInvoiceInfo invoice;
+  final bool card;
 }
 
 class CallLinkChip extends InlineNode {
@@ -617,7 +629,9 @@ class NymFormat {
     return _mapOutsideCode(
         text,
         (part) => _outsideMentions(
-                    labelBitchatVerifyLinks(part, tr(kBitchatVerifyLabel)),
+                    labelLnInvoices(
+                        labelBitchatVerifyLinks(part, tr(kBitchatVerifyLabel)),
+                        locale: locale),
                     (p) => p.replaceAll(_rxSpoiler, kSpoilerMask))
                 .replaceAllMapped(_rxTimestamp, (m) {
               final seconds = parseTimestampSeconds(m[1]!);
@@ -695,7 +709,8 @@ class NymFormat {
     // Fast path when nothing can trigger formatting.
     if (!_rxTriggers.hasMatch(content) &&
         !_rxNostrTrigger.hasMatch(content) &&
-        !_rxBlockTrigger.hasMatch(content)) {
+        !_rxBlockTrigger.hasMatch(content) &&
+        !rxLnInvoiceTrigger.hasMatch(content)) {
       return _plainParagraphs(content);
     }
 
@@ -824,6 +839,11 @@ class NymFormat {
         return '\x01M$idx\x01';
       });
     }
+    s = replaceLnInvoices(s, (invoice, raw) {
+      final idx = inlineCode.length;
+      inlineCode.add(raw);
+      return '\x01${inQuote ? 'J' : 'I'}$idx\x01';
+    });
     s = s.replaceAllMapped(_rxTimestamp, (m) {
       final seconds = parseTimestampSeconds(m[1]!);
       if (seconds == null) return m[0]!;
@@ -994,8 +1014,22 @@ class NymFormat {
       mediaRun = [];
     }
 
-    for (final node in inlines) {
-      if (node is AudioInlineNode) {
+    for (var node in inlines) {
+      if (blocks.isNotEmpty &&
+          blocks.last is InvoiceBlock &&
+          runInlines.isEmpty &&
+          node is TextSpanNode) {
+        node = TextSpanNode(node.text.trimLeft());
+      }
+      if (node is LnInvoiceNode && node.card) {
+        flushMedia();
+        if (runInlines.isNotEmpty && runInlines.last is TextSpanNode) {
+          final text = (runInlines.removeLast() as TextSpanNode).text;
+          runInlines.add(TextSpanNode(text.trimRight()));
+        }
+        flushInlines();
+        blocks.add(InvoiceBlock(node.invoice));
+      } else if (node is AudioInlineNode) {
         // Its own block, never folded into a gallery.
         flushMedia();
         flushInlines();
@@ -1349,6 +1383,14 @@ class NymFormat {
     // Fenced placeholders are block-level, but handle inline ones.
     tokens = _splitByRegex(tokens, RegExp(r'C(\d+)'),
         (m) => _NodeTok(InlineCodeNode(inlineCode[int.parse(m[1]!)])));
+
+    tokens = _splitByRegex(tokens, RegExp('\x01([IJ])(\\d+)\x01'), (m) {
+      final raw = inlineCode[int.parse(m[2]!)];
+      final invoice = decodeLnInvoice(raw);
+      return invoice == null
+          ? _RawTok(raw)
+          : _NodeTok(LnInvoiceNode(invoice, card: m[1] == 'I'));
+    });
 
     tokens = _splitByRegex(tokens, RegExp('\x01V(\\d+)\x01'),
         (m) => _NodeTok(BitchatVerifyNode(inlineCode[int.parse(m[1]!)])));

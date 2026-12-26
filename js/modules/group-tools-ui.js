@@ -959,7 +959,7 @@
         async _gtSendToChat(chat, content) {
             if (!chat) return false;
             if (chat.type === 'group') return this.sendGroupMessage(content, chat.id, { gtInternal: true });
-            if (this.connected) return this.sendPM(content, chat.id);
+            if (this.connected || (typeof this._meshCarriesEvents === 'function' && this._meshCarriesEvents())) return this.sendPM(content, chat.id);
             const peerID = typeof this.meshPmPeerId === 'function' ? this.meshPmPeerId(chat.id) : null;
             if (peerID && typeof this.sendPMOverMesh === 'function') return this.sendPMOverMesh(content, chat.id, peerID);
             this._gtNotice(this._gx(T().STRINGS.locationNeedsNet));

@@ -75,6 +75,12 @@ class StorageKeys {
   static const heartbeatToken = 'nym_heartbeat_token';
   static const meshEnabled = 'nym_mesh_enabled';
   static const meshPrefer = 'nym_mesh_prefer';
+  static const meshGatewayOff = 'nym_mesh_gateway_off';
+  static const coverTraffic = 'nym_cover_traffic';
+  static const tor = 'nym_tor';
+  static const meshCover = 'nym_mesh_cover';
+  static const meshBox = 'nym_mesh_box';
+  static const meshWifiOff = 'nym_mesh_wifi_off';
 
   /// Ghost Mode on/off; device-local so enabling it is not announced to other devices.
   static const ghostMode = 'nym_ghost_mode';

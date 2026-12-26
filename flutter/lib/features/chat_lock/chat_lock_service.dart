@@ -33,6 +33,7 @@ class ChatLockHooks {
     this.publishLocked,
     this.vaultMethod,
     this.verifyVaultPassword,
+    this.duressMatches,
     this.currentKey,
     this.onRelock,
     this.onChanged,
@@ -49,6 +50,7 @@ class ChatLockHooks {
   final Future<bool> Function(Map<String, dynamic> locked)? publishLocked;
   final String Function()? vaultMethod;
   final Future<bool> Function(String password)? verifyVaultPassword;
+  final Future<bool> Function(String pin)? duressMatches;
   final String? Function()? currentKey;
   final void Function()? onRelock;
   final void Function()? onChanged;
@@ -71,6 +73,7 @@ class ChatLockService {
   final ChatLockHooks hooks;
   ChatLockAuthenticator? authenticator;
   ChatLockPrompter? prompter;
+  bool showEmpty = false;
   final String Function(String) _tr;
 
   int get _nowMs => hooks.now?.call() ?? DateTime.now().millisecondsSinceEpoch;
@@ -431,6 +434,12 @@ class ChatLockService {
       if (ok) {
         _prefs.remove(ChatLockKeys.attempts);
         return true;
+      }
+      if (res.values.isNotEmpty &&
+          await (hooks.duressMatches?.call(res.values.first) ??
+              Future.value(false))) {
+        showEmpty = true;
+        return false;
       }
       _prefs.write(ChatLockKeys.attempts, jsonEncode(next.toJson()));
       error = t(ChatLockStrings.passcodeWrong);
