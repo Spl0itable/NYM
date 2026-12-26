@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../services/tor/tor_media.dart';
+import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../features/i18n/i18n.dart';
@@ -408,9 +409,10 @@ FormatEdit removeComposerMedia(String value, int index,
   return FormatEdit(out, start, start);
 }
 
-Size get formatToolSize => PointerInput.instance.mouse
-    ? const Size(28, 26)
-    : const Size(44, 44);
+Size formatToolSize(BuildContext context) =>
+    context.largeTouchTargets && !PointerInput.instance.mouse
+        ? const Size(44, 44)
+        : const Size(28, 26);
 
 class FormatToolbarIconButton extends StatefulWidget {
   const FormatToolbarIconButton({
@@ -458,8 +460,8 @@ class _FormatToolbarIconButtonState extends State<FormatToolbarIconButton> {
             onTap: widget.enabled ? widget.onTap : null,
             behavior: HitTestBehavior.opaque,
             child: Container(
-              width: formatToolSize.width,
-              height: formatToolSize.height,
+              width: formatToolSize(context).width,
+              height: formatToolSize(context).height,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: _hover && widget.enabled
@@ -635,8 +637,8 @@ class _FormatToolButtonState extends State<_FormatToolButton> {
         onTap: widget.onTap,
         behavior: HitTestBehavior.opaque,
         child: Container(
-          width: formatToolSize.width,
-          height: formatToolSize.height,
+          width: formatToolSize(context).width,
+          height: formatToolSize(context).height,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: _hover

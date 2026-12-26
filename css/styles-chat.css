@@ -3125,7 +3125,7 @@ body.light-mode .input-container.composer-pill .message-input:focus {
 }
 
 @media (pointer: coarse) {
-    .format-tool {
+    body.a11y-targets .format-tool {
         width: 44px;
         height: 44px;
     }

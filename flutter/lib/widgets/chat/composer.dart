@@ -2333,9 +2333,17 @@ class _ComposerState extends ConsumerState<Composer>
   double _rowGap = 10;
   double _pillT = 0;
   // Where the text lands under the second toolbar glyph, before the real glyph is measured.
-  double _textStart = 37 + (formatToolSize.width - 28) * 1.5;
+  double _textStart = 37;
+  bool _textStartMeasured = false;
   bool _textStartQueued = false;
   final _translateGlyphKey = GlobalKey();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_textStartMeasured) return;
+    _textStart = 37 + (formatToolSize(context).width - 28) * 1.5;
+  }
 
   double get _pillFieldLeft =>
       _pillWanted ? math.min(42 + _rowGap, _textStart) : 42 + _rowGap;
@@ -2364,6 +2372,7 @@ class _ComposerState extends ConsumerState<Composer>
               _pillFieldLeft -
               _pillTextPad;
       final x = glyph.localToGlobal(Offset.zero).dx - plusX - inset;
+      _textStartMeasured = true;
       if ((x - _textStart).abs() > 0.25) setState(() => _textStart = x);
     });
   }
@@ -4568,8 +4577,8 @@ class _TranslateInputButtonState extends State<_TranslateInputButton>
             // Opaque is load-bearing: nothing else here hit-tests, so taps fell through.
             behavior: HitTestBehavior.opaque,
             child: Container(
-              width: formatToolSize.width,
-              height: formatToolSize.height,
+              width: formatToolSize(context).width,
+              height: formatToolSize(context).height,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: _hover && widget.enabled
