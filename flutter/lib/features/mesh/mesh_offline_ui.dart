@@ -631,59 +631,6 @@ class MeshMap extends StatelessWidget {
   }
 }
 
-class MeshToggleRow extends StatelessWidget {
-  const MeshToggleRow({
-    super.key,
-    required this.switchKey,
-    required this.title,
-    required this.sub,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final Key switchKey;
-  final String title;
-  final String sub;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nym;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(4, 0, 4, 10),
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      decoration: BoxDecoration(
-        color: NymField.fill(c),
-        borderRadius: NymRadius.rsm,
-        border: Border.all(color: NymField.border(c)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title,
-                    style: TextStyle(color: c.text, fontSize: NymType.sm)),
-                const SizedBox(height: 2),
-                Text(sub, style: TextStyle(color: c.textDim, fontSize: 12)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Semantics(
-            label: title,
-            toggled: value,
-            child:
-                NymSwitch(key: switchKey, value: value, onChanged: onChanged),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 Future<void> saveMeshMailPack(BuildContext context, WidgetRef ref) async {
   final service = ref.read(meshControllerProvider.notifier).service;
   if (service == null) return;

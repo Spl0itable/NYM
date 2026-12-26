@@ -1802,7 +1802,7 @@
             const name = key.replace(/^#/, '');
             const geohash = this.channels && this.channels.get(name) && this.channels.get(name).geohash ? this.channels.get(name).geohash : name;
             const channel = this.channels && this.channels.get(name) ? this.channels.get(name).channel : name;
-            const ev = await this.publishMessage(text, channel, geohash, o.quote || null, o.threadRoot || null, { buildOnly: true, createdAt: at });
+            const ev = await this.publishMessage(text, channel, geohash, o.threadRoot || null, { buildOnly: true, createdAt: at });
             if (!ev || !ev.sig) throw new Error('sign');
             return { events: [{ e: ev, r: 'pub' }], relays: this._slRelays(ev.kind, ev.kind === 20000 ? geohash : null), nid: ev.id };
         },
@@ -2034,7 +2034,7 @@
                 if (key.startsWith('group-')) return !!(await this.sendGroupMessage(text, key.slice(6), thread));
                 const name = key.replace(/^#/, '');
                 const reg = this.channels && this.channels.get(name);
-                return !!(await this.publishMessage(text, reg ? reg.channel : name, reg && reg.geohash ? reg.geohash : name, it.quote || null, it.threadRoot || null));
+                return !!(await this.publishMessage(text, reg ? reg.channel : name, reg && reg.geohash ? reg.geohash : name, it.threadRoot || null));
             } catch (_) {
                 return false;
             }

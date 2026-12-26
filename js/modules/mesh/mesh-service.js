@@ -226,6 +226,10 @@
             this.channelKeys = new Map();
             this.running = false;
             this.announceTimer = null;
+            this.upLinks = new Set();
+            this.greeting = new Map();
+            this.answered = new Map();
+            this.announceRows = new Map();
             this.cleanupTimer = null;
 
             this.ghost = new GhostMode(async () => {
@@ -236,12 +240,12 @@
             // Injectable so the mesh can be exercised without a radio.
             this.transport = opts.transport || new (G.NymMeshTransport.WebBluetoothTransport)({
                 onFrame: (f) => this._onFrame(f),
-                onLinkChange: () => this._linksChanged(),
+                onLinkChange: (id) => this._linksChanged(id),
                 log: this.log,
             });
             if (opts.transport) {
                 opts.transport.onFrame = (f) => this._onFrame(f);
-                opts.transport.onLinkChange = () => this._linksChanged();
+                opts.transport.onLinkChange = (id) => this._linksChanged(id);
             }
         }
 
@@ -258,8 +262,12 @@
             return [...this.peers.values()];
         }
 
-        _linksChanged() {
+        _linksChanged(renewed) {
             const up = new Set((this.linkList || []).filter((l) => l.connected).map((l) => l.id));
+            const fresh = [...up].filter((id) => id === renewed || !this.upLinks.has(id));
+            for (const id of this.upLinks) if (!up.has(id)) { this._stopGreet(id); this.answered.delete(id); }
+            this.upLinks = up;
+            if (this.running) for (const id of fresh) { this.answered.delete(id); this._greet(id); }
             for (const [id, v] of [...this.linkPeers]) {
                 if (up.has(id)) continue;
                 this.linkPeers.delete(id);
@@ -268,7 +276,69 @@
                     this.eventAsked.delete(v.peerID);
                 }
             }
+            if (this.running) this._scheduleAnnounceSooner();
             this.onPeersChanged();
+        }
+
+        _stopGreet(id) {
+            clearTimeout(this.greeting.get(id));
+            this.greeting.delete(id);
+        }
+
+        _knowsUs(peer) {
+            const near = peer && peer.directNeighbors;
+            return !!near && near.some((n) => P().toHex(n) === this.peerID);
+        }
+
+        _greet(id, step = 0) {
+            this._stopGreet(id);
+            const after = P().MeshConst.greetAfterMs;
+            if (step >= after.length) return;
+            if (!step) {
+                this._broadcastAnnounce(id).catch(() => { });
+                this._greet(id, 1);
+                return;
+            }
+            const timer = setTimeout(() => {
+                this.greeting.delete(id);
+                if (!this.running || !this.upLinks.has(id)) return;
+                const near = this.linkPeers.get(id);
+                if (near && this._knowsUs(this.peers.get(near.peerID))) return;
+                this._broadcastAnnounce(id).catch(() => { });
+                this._greet(id, step + 1);
+            }, after[step] - after[step - 1]);
+            if (timer.unref) timer.unref();
+            this.greeting.set(id, timer);
+        }
+
+        _answerAnnounce(peer, id) {
+            if (!id || this._knowsUs(peer) || this.greeting.has(id)) return;
+            const K = P().MeshConst;
+            const row = this.answered.get(id);
+            if (row && (row.count >= K.answersPerLink || Date.now() - row.at < K.answerGapMs)) return;
+            this.answered.set(id, { count: (row ? row.count : 0) + 1, at: Date.now() });
+            const timer = setTimeout(() => {
+                this.greeting.delete(id);
+                if (this.running) this._broadcastAnnounce(id).catch(() => { });
+            }, 100 + Math.floor(Math.random() * 300));
+            if (timer.unref) timer.unref();
+            this.greeting.set(id, timer);
+        }
+
+        _bindLink(peerID, id) {
+            const peer = this.peers.get(peerID);
+            if (!peer || !id) return;
+            const wasLinked = !!this.linkFor(peerID);
+            this.linkPeers.set(id, { peerID, at: Date.now() });
+            if (!wasLinked) { peer.hops = 1; this.onPeersChanged(); }
+            this._answerAnnounce(peer, id);
+            this._askOnLink(peer, wasLinked, wasLinked && !!(peer.nymCaps & 1));
+        }
+
+        _askOnLink(peer, wasLinked, hadEvents) {
+            if (!this.linkFor(peer.peerID)) return;
+            if (!wasLinked) this._askHistory(peer.peerID).catch(() => { });
+            if (!hadEvents && (peer.nymCaps & 1) && this.events && !this.ghostEnabled) this._askEvents(peer.peerID).catch(() => { });
         }
 
         directPeers() {
@@ -311,6 +381,10 @@
             if (!this.running) return;
             this.running = false;
             this.coverChanged();
+            for (const id of [...this.greeting.keys()]) this._stopGreet(id);
+            this.upLinks = new Set();
+            this.answered.clear();
+            this.announceRows.clear();
             for (const t of this.heldTimers.values()) clearTimeout(t);
             this.heldTimers.clear();
             if (this.events) this.events.held.clear();
@@ -1163,7 +1237,7 @@
             }
         }
 
-        async _broadcastAnnounce() {
+        async _broadcastAnnounce(onlyLinkId) {
             if (!this.identity) return;
             const ghost = this.ghostEnabled;
             const direct = ghost ? [] : this.directPeers().slice(0, 10);
@@ -1184,13 +1258,22 @@
                 payload,
                 recipientID: P().BROADCAST_RECIPIENT,
                 sign: true,
-            }));
+            }), null, onlyLinkId);
+        }
+
+        _announceBase() {
+            const K = P().MeshConst;
+            return this.peers.size > 0 ? K.announceIntervalMs : this.linkCount > 0 ? K.announceIntervalUnknownMs : K.announceIntervalIdleMs;
+        }
+
+        _scheduleAnnounceSooner() {
+            if (this._announceGap !== this._announceBase()) this._scheduleAnnounce();
         }
 
         _scheduleAnnounce() {
             if (this.announceTimer) clearTimeout(this.announceTimer);
             const K = P().MeshConst;
-            const base = this.peers.size > 0 ? K.announceIntervalMs : K.announceIntervalIdleMs;
+            const base = this._announceGap = this._announceBase();
             const jitter = Math.floor((Math.random() * 2 - 1) * K.announceJitterMs);
             this.announceTimer = setTimeout(async () => {
                 if (!this.running) return;
@@ -1428,7 +1511,10 @@
             if (!this._freshEnough(packet)) return true;
 
             const key = P().SeenPackets.keyFor(packet.type, packet.senderID, packet.timestamp, packet.payload);
+            const nearAnnounce = packet.type === P().MsgType.announce && !packet.isRSR && packet.ttl >= P().MeshConst.messageTtl;
             if (!this.seen.checkAndAdd(key)) {
+                const row = nearAnnounce && linkId && this.announceRows.get(key);
+                if (row) { if (row.ok) this._bindLink(senderPeerID, linkId); else row.links.add(linkId); }
                 const waiting = this.pendingRelays.get(key);
                 if (waiting && linkId) waiting.heard.add(linkId);
                 return;
@@ -1443,7 +1529,15 @@
 
             let withheld = false, unverified = false;
             switch (packet.type) {
-                case T.announce: unverified = !(await this._handleAnnounce(packet, senderPeerID, rssi, linkId)); break;
+                case T.announce: {
+                    const row = { ok: false, links: new Set() };
+                    this.announceRows.set(key, row);
+                    while (this.announceRows.size > 64) this.announceRows.delete(this.announceRows.keys().next().value);
+                    unverified = !(await this._handleAnnounce(packet, senderPeerID, rssi, linkId));
+                    row.ok = !unverified;
+                    if (row.ok) for (const id of row.links) this._bindLink(senderPeerID, id);
+                    break;
+                }
                 case T.boardPost: unverified = !(await this._handleNotice(packet)); break;
                 case T.nymEvent: unverified = !(await this._handleNymEvent(packet, senderPeerID, linkId)); break;
                 case T.nymEventSync: if (forUs) await this._handleEventSync(packet, senderPeerID, linkId); break;
@@ -1460,7 +1554,13 @@
                     if (forUs) this._handleFile(packet, senderPeerID, directedToUs);
                     if (P().isBroadcast(packet)) unverified = !(await this._verifiedFrom(packet, senderPeerID));
                     break;
-                case T.leave: if (await this._verifiedFrom(packet, senderPeerID)) this._removePeer(senderPeerID); break;
+                case T.leave:
+                    if (await this._verifiedFrom(packet, senderPeerID)) {
+                        const near = this.linkPeers.get(linkId);
+                        this._removePeer(senderPeerID);
+                        if (near && near.peerID === senderPeerID && packet.ttl >= P().MeshConst.messageTtl && typeof this.transport.dropLink === 'function') this.transport.dropLink(linkId);
+                    }
+                    break;
                 case T.noiseHandshake: if (forUs) await this._handleHandshake(senderPeerID, packet.payload); break;
                 case T.noiseEncrypted: if (forUs) await this._handleEncrypted(senderPeerID, packet.payload); break;
                 case T.fragment: withheld = await this._handleFragment(packet, linkId, rssi); break;
@@ -1550,6 +1650,7 @@
             if (!inner || inner.type !== fragment.originalType) return true;
             if (inner.isRSR && !packet.isRSR) return true;
             if (packet.isRSR) inner.isRSR = true;
+            if (packet.ttl < inner.ttl) inner.ttl = packet.ttl;
             return !!(await this._processPacket(inner, linkId, rssi, true)) || this._dropsPublicPacket(inner);
         }
 
@@ -1601,13 +1702,12 @@
             }
             peer.nickname = capNick(ann.nickname, peer);
             this.onPeersChanged();
-            // Browsers can't advertise, so answer a new announce promptly or the link stays one-way.
             if (isNew) this._announceSoon();
+            else if (!packet.isRSR && packet.ttl >= P().MeshConst.messageTtl) this._answerAnnounce(peer, linkId);
             // Meeting a peer is when mail can move.
             this._courierEncounter(peer).catch(() => { });
             if (this.pendingPlaintext.has(senderPeerID)) this._startHandshake(senderPeerID).catch(() => { });
-            if (!wasLinked && this.linkFor(senderPeerID)) this._askHistory(senderPeerID).catch(() => { });
-            if (!hadEvents && (peer.nymCaps & 1) && this.events && !this.ghostEnabled && this.linkFor(senderPeerID)) this._askEvents(senderPeerID).catch(() => { });
+            this._askOnLink(peer, wasLinked, hadEvents);
             return true;
         }
 

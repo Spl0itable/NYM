@@ -13,7 +13,8 @@ abstract class MeshLinkPart implements MeshLinkTransport {
   Stream<MeshLinkEvent> get links;
 }
 
-class MultiMeshTransport implements MeshTransport, MeshLinkTransport {
+class MultiMeshTransport
+    implements MeshTransport, MeshLinkTransport, MeshLinkControl {
   MultiMeshTransport({
     required this.radio,
     this.parts = const [],
@@ -122,6 +123,17 @@ class MultiMeshTransport implements MeshTransport, MeshLinkTransport {
       if (p.linkIds.contains(linkId)) return p.sendTo(linkId, frame);
     }
     if (radio case final MeshLinkTransport r) return r.sendTo(linkId, frame);
+  }
+
+  @override
+  int maxFrame(String linkId) {
+    if (radio case final MeshLinkControl r) return r.maxFrame(linkId);
+    return MeshLinkControl.fullFrame;
+  }
+
+  @override
+  Future<void> dropLink(String linkId) async {
+    if (radio case final MeshLinkControl r) await r.dropLink(linkId);
   }
 
   @override

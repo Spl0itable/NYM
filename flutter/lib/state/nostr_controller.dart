@@ -174,6 +174,7 @@ import '../features/sync/sync_merge.dart'
         setKeys,
         setRowStamp;
 import '../features/sync/set_stamps.dart';
+import '../features/sync/settings_sync_state.dart';
 import '../features/sync/synced_stores.dart';
 import '../features/chat_lock/chat_lock_providers.dart';
 import '../features/chat_lock/chat_lock.dart';
@@ -666,9 +667,14 @@ class NostrController {
     deposit: (pad) async => _api?.sendCover(pad),
   );
 
-  Future<void> setCoverTraffic(bool on) async {
+  Future<void> setCoverTraffic(bool on, {bool fromSync = false}) async {
     await _ref.read(keyValueStoreProvider).setBool(StorageKeys.coverTraffic, on);
     cover.arm();
+    if (fromSync) {
+      _ref.read(coverTrafficRevisionProvider.notifier).state++;
+    } else {
+      _ref.read(settingsProvider.notifier).notePrefChanged('coverTraffic');
+    }
   }
 
   /// The signed event behind [eventId] from the D1 archive, or null when never archived.
@@ -6661,7 +6667,7 @@ class NostrController {
       }
       final botTarget = needsBot ? _threadBotTarget(trimmed) : null;
       final echo = appState.sendLocal(
-        trimmed,
+        _isGeoView(view) ? lineQuote(trimmed) : trimmed,
         pubkeyOverride: sender.pubkey,
         authorOverride: sender.nym,
         threadRoot: threadRoot,
@@ -6753,12 +6759,16 @@ class NostrController {
     }
   }
 
+  bool _isGeoView(ChatView view) =>
+      view.kind == ViewKind.channel &&
+      _ref
+          .read(appStateProvider)
+          .channels
+          .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
+
   Future<NostrEvent> _buildSendAs(SendAsSender sender, ChatView view,
       String content, String? threadRoot, String? badge) {
-    final isGeo = _ref
-        .read(appStateProvider)
-        .channels
-        .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
+    final isGeo = _isGeoView(view);
     return NostrService.buildChannelMessage(
       signer: sender.signer,
       channelKey: view.id,
@@ -7448,7 +7458,7 @@ class NostrController {
     try {
       final id = entry.nymMessageId ?? entry.meshMessageId ?? entry.localId;
       final encoded = bitchat.encodeBitchatMessage(
-        entry.content,
+        lineQuote(entry.content, short: true),
         identity.pubkey,
         recipientPubkey: entry.target,
         messageId: id,
@@ -7963,8 +7973,13 @@ class NostrController {
 
   /// True when this install was upgraded into PQ and the user hasn't been told.
   bool get pqUpgradeNoticePending =>
+      !_pqNoticeQuiet &&
       _ref.read(keyValueStoreProvider).getString(StorageKeys.pqUpgradeNotice) ==
-      'pending';
+          'pending';
+
+  bool get _pqNoticeQuiet =>
+      _ref.read(keyValueStoreProvider).getString(StorageKeys.pqNoticeQuiet) ==
+      '1';
 
   Future<void> dismissPqUpgradeNotice() async =>
       _ref.read(keyValueStoreProvider).remove(StorageKeys.pqUpgradeNotice);
@@ -8657,6 +8672,7 @@ class NostrController {
 
   /// A root generated here whose code the user hasn't seen (§6.4).
   bool get pqRootBackupPending =>
+      !_pqNoticeQuiet &&
       _ref
           .read(keyValueStoreProvider)
           .getString(StorageKeys.pqRootBackupNotice) ==
@@ -9569,13 +9585,14 @@ class NostrController {
       ChatView? viewOverride,
       bool noThread = false,
       String? quoteSource}) async {
-    final trimmed = content.trim();
+    var trimmed = content.trim();
     if (trimmed.isEmpty) return false;
     final appState = _ref.read(appStateProvider.notifier);
     final state = _ref.read(appStateProvider);
     final service = _service;
     final identity = _identity;
     final view = viewOverride ?? state.view;
+    if (_isGeoView(view)) trimmed = lineQuote(trimmed);
 
     // In a thread view, reply into the thread only if its root belongs to this conversation.
     if (threadRoot == null && !noThread) {
@@ -14012,13 +14029,18 @@ class NostrController {
   }
 
   /// Merges synced recent emojis: remote first, deduped, capped at 24.
-  void _mergeRecentEmojis(KeyValueStore kv, List<dynamic> remote) {
+  void _mergeRecentEmojis(KeyValueStore kv, List<dynamic> remote,
+      {bool older = false}) {
     try {
       final out = <String>[];
       final seen = <String>{};
-      for (final e in remote) {
-        if (e is String && e.isNotEmpty && seen.add(e)) out.add(e);
+      void addRemote() {
+        for (final e in remote) {
+          if (e is String && e.isNotEmpty && seen.add(e)) out.add(e);
+        }
       }
+
+      if (!older) addRemote();
       final localRaw = kv.getString(StorageKeys.recentEmojis);
       if (localRaw != null && localRaw.isNotEmpty) {
         final decoded = jsonDecode(localRaw);
@@ -14028,6 +14050,7 @@ class NostrController {
           }
         }
       }
+      if (older) addRemote();
       final capped = out.length > 24 ? out.sublist(0, 24) : out;
       kv.setString(StorageKeys.recentEmojis, jsonEncode(capped));
       _ref.read(recentEmojisProvider.notifier).replaceAll(capped);
@@ -16273,10 +16296,12 @@ class NostrController {
       if (result == null) {
         // Load failed: keep the save gate shut so defaults can't overwrite unread D1 rows; release only onboarding.
         _settingsGetFailed = true;
+        _noteSettingsSync(loadFailed: true);
         _releaseOnboardingGate();
         return;
       }
       _settingsGetFailed = false;
+      _noteSettingsSync(loadFailed: false, ok: true);
       // Every completed read re-asks §6; cheap once settled.
       unawaited(_ensurePqRoot());
       _remoteApplyDepth++;
@@ -17641,6 +17666,12 @@ class NostrController {
     } finally {
       _setsGated = false;
     }
+    final olderRecents = pRaw['recentEmojis'];
+    if (olderRecents is List &&
+        olderRecents.isNotEmpty &&
+        !p.containsKey('recentEmojis')) {
+      _mergeRecentEmojis(kv, olderRecents, older: true);
+    }
     SetStamps.adopt(kv, sets.states, StorageSync.syncedSetLists(kv), now);
     final colState = cols.state;
     if (colState != null) ColStamps.write(kv, colState);
@@ -18257,6 +18288,7 @@ class NostrController {
             .set(streetDetail, fromSync: true);
       } catch (_) {}
     }
+    _applyConnectionPrefs(p, kvStore);
     // Monotonic, persisted on every inbound apply path.
     if (p['encryptAtRestPreferred'] == true) {
       try {
@@ -18271,6 +18303,28 @@ class NostrController {
         _ref.read(remotePanicRevisionProvider.notifier).state++;
       } catch (_) {}
     }
+  }
+
+  void _applyConnectionPrefs(Map<String, dynamic> p, KeyValueStore kv) {
+    void take(String key, bool now, void Function(bool) set) {
+      final v = p[key];
+      if (v is! bool || v == now) return;
+      try {
+        set(v);
+      } catch (_) {}
+    }
+
+    take('coverTraffic', kv.getBool(StorageKeys.coverTraffic),
+        (v) => unawaited(setCoverTraffic(v, fromSync: true)));
+    take('meshPrefer', kv.getBool(StorageKeys.meshPrefer, defaultValue: true),
+        _ref.read(settingsProvider.notifier).setMeshPrefer);
+    MeshController mesh() => _ref.read(meshControllerProvider.notifier);
+    take('meshGateway', !kv.getBool(StorageKeys.meshGatewayOff),
+        (v) => unawaited(mesh().setGateway(v, fromSync: true)));
+    take('meshCover', kv.getBool(StorageKeys.meshCover),
+        (v) => unawaited(mesh().setCover(v, fromSync: true)));
+    take('meshWifi', !kv.getBool(StorageKeys.meshWifiOff),
+        (v) => unawaited(mesh().setWifi(v, fromSync: true)));
   }
 
   void _applyParityPrefs(Map<String, dynamic> p) {
@@ -18334,9 +18388,10 @@ class NostrController {
 
   Future<void> pullReadState() async {
     final sync = _storageSync;
-    if (sync == null || !sync.settingsFullOk || _settingsGetFailed) return;
+    if (sync == null || !sync.settingsAnswered) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _readStatePulledAt < _readStatePullGapMs) return;
+    final gap = sync.settingsFullOk ? _readStatePullGapMs : 60000;
+    if (now - _readStatePulledAt < gap) return;
     _readStatePulledAt = now;
     await _pullSettingsAfterPing();
   }
@@ -19165,6 +19220,59 @@ class NostrController {
   int _settingsScreens = 0;
   int _settingsSyncSince = 0;
 
+  final ValueNotifier<SettingsSyncState> settingsSync =
+      ValueNotifier<SettingsSyncState>(const SettingsSyncState());
+
+  void _noteSettingsSync(
+      {bool? busy, bool? saveFailed, bool? loadFailed, bool ok = false}) {
+    try {
+      final sync = _storageSync;
+      final kv = _ref.read(keyValueStoreProvider);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (ok) kv.setInt(StorageKeys.settingsSyncedAt, now);
+      settingsSync.value = settingsSync.value.copyWith(
+        durable: sync != null && sync.durableIdentity,
+        locked: sync?.settingsRestoreUnreadable ?? false,
+        busy: busy,
+        saveFailed: saveFailed,
+        loadFailed: loadFailed,
+        dirty: _dirtySyncedKeys.isNotEmpty,
+        at: ok ? now : kv.getInt(StorageKeys.settingsSyncedAt, defaultValue: 0),
+      );
+    } catch (_) {}
+  }
+
+  void settingsSyncOpened() {
+    _noteSettingsSync();
+    final s = settingsSync.value;
+    final old = DateTime.now().millisecondsSinceEpoch - s.at > 60000;
+    if (_settingsHydrated && (s.kind == 'error' || (s.kind == 'ok' && old))) {
+      unawaited(settingsSyncNow());
+    }
+  }
+
+  Future<void> settingsSyncNow() async {
+    final sync = _storageSync;
+    if (sync == null || settingsSync.value.busy) return;
+    _noteSettingsSync(busy: true);
+    try {
+      await _mergeRemoteSettings(sync,
+          mode: _settingsGetFailed || sync.settingsRestoreUnreadable
+              ? SettingsReadMode.full
+              : SettingsReadMode.delta);
+      if (_storageSync != sync) return;
+      if (_settingsHydrated &&
+          (_dirtySyncedKeys.isNotEmpty || settingsSync.value.saveFailed)) {
+        _settingsSyncTimer?.cancel();
+        _settingsSyncTimer = null;
+        await _flushSettingsSync(sync);
+      }
+    } catch (_) {
+    } finally {
+      _noteSettingsSync(busy: false);
+    }
+  }
+
   void settingsScreenOpened() => _settingsScreens++;
 
   void settingsScreenClosed() {
@@ -19182,6 +19290,7 @@ class NostrController {
     if (_inRemoteApply) return;
     // Mark dirty before any early return; the edit is already in KV.
     _markSettingsDirty();
+    _noteSettingsSync();
     if (_replayed) return;
     final sync = _storageSync;
     if (sync == null) return;
@@ -19297,8 +19406,9 @@ class NostrController {
         _dirtySyncedKeys.clear();
         _saveDirtySyncedKeys();
         _rememberSyncedBaseline();
+        _noteSettingsSync(busy: true);
       }
-      await sync.settingsSet(
+      final sentSections = await sync.settingsSet(
         _ref.read(settingsProvider),
         pinnedLandingChannelJson:
             _ref.read(settingsProvider.notifier).pinnedLandingChannelJson,
@@ -19330,6 +19440,12 @@ class NostrController {
           _saveDirtySyncedKeys();
         }
       }
+      if (!snapshot) {
+        _noteSettingsSync(
+            busy: false,
+            saveFailed: failed.isNotEmpty,
+            ok: failed.isEmpty && sentSections.isNotEmpty);
+      }
       // Publish notification read state with the live history and watermark; no-op when unchanged.
       final notifHistory = _ref.read(notificationHistoryProvider.notifier);
       await sync.notificationsWrapSet(
@@ -19356,7 +19472,9 @@ class NostrController {
       } catch (_) {}
       done = true;
     } catch (_) {
-      // Best-effort.
+      if (!snapshot && settingsSync.value.busy) {
+        _noteSettingsSync(busy: false, saveFailed: true);
+      }
     }
     if (done && !snapshot) sync.flushDone(gen);
   }

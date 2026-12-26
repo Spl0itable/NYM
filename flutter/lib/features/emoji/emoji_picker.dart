@@ -27,9 +27,6 @@ import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/hit_slop.dart';
 import '../../core/theme/nym_a11y.dart';
 
-/// Below this width the grid drops to 5 columns.
-const double _kFiveColMaxWidth = 480;
-
 /// [onSelect] gets the unicode char or `:code:`; the host updates recents and inserts.
 class EmojiPicker extends ConsumerStatefulWidget {
   const EmojiPicker({
@@ -127,9 +124,9 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
     super.dispose();
   }
 
-  /// Drops custom tokens whose pack is unknown; capped at 20 on mobile, 24 on desktop.
-  List<String> _visibleRecents(CustomEmojiState custom, double width) {
-    final cap = width <= 768 ? 20 : kRecentEmojisCap;
+  /// Drops custom tokens whose pack is unknown; capped at 24.
+  List<String> _visibleRecents(CustomEmojiState custom) {
+    const cap = kRecentEmojisCap;
     return widget.recents
         .where((e) {
           final m = RegExp(r'^:([a-zA-Z0-9_]+):$').firstMatch(e);
@@ -178,11 +175,11 @@ class _EmojiPickerState extends ConsumerState<EmojiPicker>
     final transparency =
         ref.watch(settingsProvider.select((s) => s.transparencyEnabled));
     final width = MediaQuery.sizeOf(context).width;
-    final columns = width <= _kFiveColMaxWidth ? 5 : 6;
+    const columns = 6;
 
     final sections = <_Section>[];
 
-    final recents = _visibleRecents(custom, width).where((e) {
+    final recents = _visibleRecents(custom).where((e) {
       final m = RegExp(r'^:([a-zA-Z0-9_]+):$').firstMatch(e);
       return m == null ? _matches(e) : _matchesCustom(m.group(1)!);
     }).toList();

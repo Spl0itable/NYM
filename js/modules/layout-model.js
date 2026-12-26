@@ -97,6 +97,17 @@
         return fill(t, '{n}y', { n: Math.floor(d / 365) });
     }
 
+    function syncKind(s) {
+        const o = s || {};
+        if (!o.durable) return 'off';
+        if (o.locked) return 'locked';
+        if (o.online === false) return 'offline';
+        if (o.busy) return 'busy';
+        if (o.failed) return 'error';
+        if (o.dirty) return 'waiting';
+        return Number(o.at) > 0 ? 'ok' : 'never';
+    }
+
     const DOCK_MIN = 1280;
     const SETTINGS_TWO_PANE_MIN = 1025;
     const DOCK_WIDTH = 320;
@@ -278,7 +289,7 @@
 
     G.NymLayoutModel = {
         MAX, DOCK_MIN, SETTINGS_TWO_PANE_MIN, DOCK_WIDTH, READ_CH, CH_EM, PREVIEW_BODY_MIN_EM,
-        stripMarkdown, rowPreview, rowPreviewParts, mentionSuffixRanges, relativeTime, infoPanelMode, settingsMode, chatHeaderHeight, CHAT_HEADER_H_COMPACT, CHAT_HEADER_H_WIDE, readWidthPx, notifGroupKey, groupNotifications, formatToolbarVisible, ROLE_SECTIONS, memberSections, presenceClass, SIDEBAR_MIN, SIDEBAR_MAX, SIDEBAR_DEFAULT, clampSidebarWidth, savedSidebarWidth, COLUMN_MIN, COLUMN_MAX, COLUMN_DEFAULT, ADD_RAIL, columnMinWidth, clampColumnWidth,
+        stripMarkdown, rowPreview, rowPreviewParts, mentionSuffixRanges, relativeTime, syncKind, infoPanelMode, settingsMode, chatHeaderHeight, CHAT_HEADER_H_COMPACT, CHAT_HEADER_H_WIDE, readWidthPx, notifGroupKey, groupNotifications, formatToolbarVisible, ROLE_SECTIONS, memberSections, presenceClass, SIDEBAR_MIN, SIDEBAR_MAX, SIDEBAR_DEFAULT, clampSidebarWidth, savedSidebarWidth, COLUMN_MIN, COLUMN_MAX, COLUMN_DEFAULT, ADD_RAIL, columnMinWidth, clampColumnWidth,
         HEADER_MIN_TITLE, HEADER_BACK_MIN_TITLE, HEADER_ESSENTIAL, HEADER_PRIORITY, HEADER_PHONE_MORE, HEADER_KINDS, headerActionMetrics, headerOverflow, headerBackPlan
     };
 })();

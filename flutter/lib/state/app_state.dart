@@ -302,10 +302,13 @@ class ReactionDelta {
 }
 
 class RelayCell {
-  RelayCell(this.connected, this.poolLinked);
+  RelayCell(this.connected, this.poolLinked)
+      : onlineSinceMs =
+            connected > 0 ? DateTime.now().millisecondsSinceEpoch : 0;
 
   int connected;
   bool poolLinked;
+  int onlineSinceMs;
 }
 
 @immutable
@@ -395,6 +398,8 @@ class AppState {
   final RelayCell _relay;
 
   int get connectedRelays => _relay.connected;
+
+  int get onlineSinceMs => _relay.onlineSinceMs;
 
   bool get poolLinked => _relay.poolLinked;
 
@@ -2345,6 +2350,10 @@ class AppStateNotifier extends StateNotifier<AppState> {
     final online = state.connectedRelays > 0;
     final linked = state.relayLinked;
     apply();
+    if (online != state.connectedRelays > 0) {
+      state._relay.onlineSinceMs =
+          online ? 0 : DateTime.now().millisecondsSinceEpoch;
+    }
     relayTicks.value++;
     if (online != state.connectedRelays > 0 || linked != state.relayLinked) {
       state = state.copyWith(usersRev: state.usersRev);

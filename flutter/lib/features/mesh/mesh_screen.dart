@@ -22,6 +22,7 @@ import '../../widgets/sidebar/sidebar_chrome.dart';
 import '../../widgets/sidebar/sidebar_row_gestures.dart';
 import '../i18n/i18n.dart';
 import '../identity/modal_chrome.dart';
+import '../settings/settings_screen.dart';
 import 'ghost_mode.dart';
 import 'ghost_mode_button.dart';
 import 'mesh_bridge.dart' show kMeshNearbyChannel, meshStablePubkeyForPeerId;
@@ -233,7 +234,6 @@ class _MeshBody extends ConsumerWidget {
     final c = context.nym;
     final textSize =
         ref.watch(settingsProvider.select((s) => s.textSize)).toDouble();
-    final prefer = ref.watch(settingsProvider.select((s) => s.meshPrefer));
     final needsPermission =
         enabled && mesh.availability == MeshTransportAvailability.unauthorized;
     final poweredOff =
@@ -326,40 +326,6 @@ class _MeshBody extends ConsumerWidget {
                 ],
               ),
             ),
-            if (enabled)
-              Container(
-                key: const ValueKey('meshPreferRow'),
-                margin: const EdgeInsets.fromLTRB(4, 0, 4, 16),
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-                decoration: BoxDecoration(
-                  color: NymField.fill(c),
-                  borderRadius: NymRadius.rsm,
-                  border: Border.all(color: NymField.border(c)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                          tr('Send over Bluetooth first when the person is nearby'),
-                          style: TextStyle(
-                              color: c.text, fontSize: NymType.sm)),
-                    ),
-                    const SizedBox(width: 12),
-                    Semantics(
-                      label: tr(
-                          'Send over Bluetooth first when the person is nearby'),
-                      toggled: prefer,
-                      child: NymSwitch(
-                        key: const ValueKey('meshPreferSwitch'),
-                        value: prefer,
-                        onChanged: (v) => ref
-                            .read(settingsProvider.notifier)
-                            .setMeshPrefer(v),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             if (needsPermission || poweredOff)
               Container(
                 key: const ValueKey('meshBanner'),
@@ -394,6 +360,15 @@ class _MeshBody extends ConsumerWidget {
                   ],
                 ),
               ),
+            _MeshRow(
+              key: const ValueKey('meshSettings'),
+              textSize: textSize,
+              leading:
+                  SidebarChannelTile(geohash: false, svg: NymIcons.settings),
+              title: _title(c, textSize, tr('Mesh settings')),
+              sub: tr('Sending, sharing and decoy traffic'),
+              onTap: () => SettingsScreen.open(context, initialSection: 'mesh'),
+            ),
             if (enabled && mesh.running) ...[
               _SectionTitle(tr('Notices nearby')),
               for (final n in mesh.notices)
@@ -486,48 +461,6 @@ class _MeshBody extends ConsumerWidget {
                     key: const ValueKey('meshCarryHint'),
                     style: TextStyle(
                         color: c.textDim, fontSize: NymType.sm, height: 1.4)),
-              ),
-              MeshToggleRow(
-                switchKey: const ValueKey('meshGatewaySwitch'),
-                title: tr('Share my internet with the mesh'),
-                sub: tr(
-                    'Delivers sealed messages for people nearby who are offline'),
-                value: mesh.gatewayOn,
-                onChanged: (v) => ref
-                    .read(meshControllerProvider.notifier)
-                    .carry
-                    ?.setGateway(v),
-              ),
-              MeshToggleRow(
-                switchKey: const ValueKey('meshCoverSwitch'),
-                title: tr('Decoy traffic'),
-                sub: tr(
-                    'Sends fake messages to Nymchat phones nearby and passes yours through them, so nobody listening can tell when you write. Uses more battery.'),
-                value: mesh.coverOn,
-                onChanged: (v) => ref
-                    .read(meshControllerProvider.notifier)
-                    .carry
-                    ?.setCover(v),
-              ),
-              MeshToggleRow(
-                switchKey: const ValueKey('meshBoxSwitch'),
-                title: tr('Use this phone as a drop box'),
-                sub: tr(
-                    'Leave an old phone plugged in where people pass by. It keeps sealed messages for up to 6 days instead of 3, and phones nearby see it as a drop box.'),
-                value: mesh.boxOn,
-                onChanged: (v) => ref
-                    .read(meshControllerProvider.notifier)
-                    .carry
-                    ?.setBox(v),
-              ),
-              MeshToggleRow(
-                switchKey: const ValueKey('meshWifiSwitch'),
-                title: tr('Use Wi-Fi too'),
-                sub: tr(
-                    'Links phones on the same Wi-Fi or hotspot by themselves. It reaches further and moves files faster.'),
-                value: mesh.wifiOn,
-                onChanged: (v) =>
-                    ref.read(meshControllerProvider.notifier).setWifi(v),
               ),
               _MeshRow(
                 key: const ValueKey('meshPackOutRow'),

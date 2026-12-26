@@ -26,7 +26,7 @@ import {
 } from "./_pq.js";
 export { NymLedger } from "./_ledger.js";
 import { atRestSplit, atRestJoin } from "./_atrest.js";
-import { quoteHeader as nickQuoteHeader, mentions as nickMentions, resolveTarget as nickResolveTarget, tailOf as nickTailOf, baseOf as nickBaseOf } from "./_nick-parse.js";
+import { quoteHeader as nickQuoteHeader, lineQuote as nickLineQuote, headerName as nickHeaderName, mentions as nickMentions, resolveTarget as nickResolveTarget, tailOf as nickTailOf, baseOf as nickBaseOf } from "./_nick-parse.js";
 export { suppliedWraps, wrapsFor, wrapsToCache, scopeLabelInThread,
   botCachedWraps, fetchGiftWrapsByIds };
 import {
@@ -5594,19 +5594,16 @@ async function onRequest(context) {
 
   var gate = await filterSet(context.env);
   // Quote the user's full message on ?ask replies so swipe-replies continue the thread.
-  var quoteTag = null;
   if (command.toLowerCase() === "ask" && senderNym) {
     var asked = botAskedText(args);
     if (asked) {
       var userMsg = botQuoteText(publishedContent, asked);
-      if (!replyThreadRoot && userMsg) {
-        quoteTag = ["nymquote", textMask(gate, senderNym), textMask(gate, userMsg)];
-      }
       // Drop a mention the model wrote itself, or it ends up doubled.
       response = response.replace(
         new RegExp("^@?" + senderNym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\\s:,]+", "i"), "");
-      // @mention format on the wire so other clients see a normal mention.
-      response = "@" + senderNym + " " + response;
+      response = !replyThreadRoot && userMsg
+        ? botQuoteLine(senderNym, userMsg) + "\n\n" + response
+        : "@" + senderNym + " " + response;
     }
   }
 
@@ -5620,9 +5617,6 @@ async function onRequest(context) {
     [isGeo ? "g" : "d", channelKey],
     ["ms", String(nowMs)]
   ];
-  if (quoteTag) {
-    eventTags.push(quoteTag);
-  }
   var askerTag = botAskerTag(body.askerPubkey, body.senderNym);
   if (askerTag) {
     eventTags.push(askerTag);
@@ -5646,7 +5640,7 @@ async function onRequest(context) {
   };
 
   event.content = textMask(gate, event.content);
-  if (textHit(gate, event.content) || eventTags.some(function (t) { return t[0] === "nymquote" && (textHit(gate, t[1]) || textHit(gate, t[2])); })) {
+  if (textHit(gate, event.content)) {
     return botJsonResponse(422, { error: "Reply blocked" });
   }
   if (context.botRunCut && context.botRunCut.timedOut) {
@@ -5704,6 +5698,11 @@ function botNymShown(name, pubkey) {
 
 function botAskedText(args) {
   return typeof args === "string" ? args.replace(BOT_NYM_MENTION_RE, "").replace(/\s+/g, " ").trim() : "";
+}
+
+function botQuoteLine(nym, text) {
+  var own = text.split("\n").filter(function (l) { return l.charAt(0) !== ">"; });
+  return nickLineQuote("> @" + nickHeaderName(nym) + ": " + own.join("\n> "));
 }
 
 function botQuoteText(publishedContent, asked) {

@@ -99,19 +99,41 @@
             try { return localStorage.getItem(GATEWAY_KEY) !== '0'; } catch (_) { return true; }
         },
 
-        setMeshGateway(on) {
+        meshSettingsForSync() {
+            return { meshPrefer: this.meshPreferOn(), meshGateway: this.meshGatewayOn(), meshCover: this.meshCoverOn() };
+        },
+
+        applySyncedMeshSettings(s) {
+            const take = (name, box, now, set) => {
+                if (typeof s[name] !== 'boolean') return;
+                const el = document.getElementById(box);
+                if (el) el.checked = s[name];
+                if (s[name] !== now) set(s[name]);
+            };
+            take('meshPrefer', 'meshPreferToggle', this.meshPreferOn(), (v) => this.setMeshPrefer(v, true));
+            take('meshGateway', 'meshGatewayToggle', this.meshGatewayOn(), (v) => this.setMeshGateway(v, true));
+            take('meshCover', 'meshCoverToggle', this.meshCoverOn(), (v) => this.setMeshCover(v, true));
+        },
+
+        _meshPrefNoted(name, fromSync) {
+            if (!fromSync && typeof this.notePrefChanged === 'function') this.notePrefChanged(name);
+        },
+
+        setMeshGateway(on, fromSync) {
             try { localStorage.setItem(GATEWAY_KEY, on ? '1' : '0'); } catch (_) { }
             if (this._mesh && this._mesh.running) this._mesh._broadcastAnnounce().catch(() => { });
             this._meshGatewayTick();
+            this._meshPrefNoted('meshGateway', fromSync);
         },
 
         meshCoverOn() {
             try { return localStorage.getItem(COVER_KEY) === '1'; } catch (_) { return false; }
         },
 
-        setMeshCover(on) {
+        setMeshCover(on, fromSync) {
             try { if (on) localStorage.setItem(COVER_KEY, '1'); else localStorage.removeItem(COVER_KEY); } catch (_) { }
             if (this._mesh && this._mesh.coverChanged) this._mesh.coverChanged();
+            this._meshPrefNoted('meshCover', fromSync);
         },
 
         _meshCarriesEvents() {
@@ -334,16 +356,6 @@
             const section = (title) => `<div class="nav-title mesh-sec"><span class="nav-title-text">${title}</span></div>`;
             const tile = (i) => `<span class="channel-tile" aria-hidden="true">${icon(ICONS[i], 12)}</span>`;
             const act = (id, i, name, sub) => `<div class="mesh-row mesh-tappable" role="button" tabindex="0" data-action="${id}">${tile(i)}<span class="mesh-row-text"><span class="mesh-row-name">${name}</span><span class="mesh-row-sub">${sub}</span></span></div>`;
-            const toggle = (id, action, title, sub, on) => `<div class="mesh-power">
-                        <div class="mesh-power-text">
-                            <div class="mesh-power-title">${u(title)}</div>
-                            <div class="mesh-power-sub">${u(sub)}</div>
-                        </div>
-                        <label class="nym-switch" title="${u(title)}">
-                            <input type="checkbox" role="switch" id="${id}" data-on-change="${action}" aria-label="${u(title)}"${on ? ' checked' : ''}>
-                            <span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span>
-                        </label>
-                    </div>`;
             const list = this._meshNoticeList();
             const rows = list.map((n) => {
                 const a = this._meshNoticeAuthor(n);
@@ -368,8 +380,6 @@
                 map,
                 carry: section(u('Messages without internet')) +
                     `<p class="mesh-hint">${u(helpers ? 'Someone nearby has internet and is passing your messages on.' : box ? 'There is a drop box nearby. It keeps messages for up to 6 days and hands them on to people who pass by.' : 'Private messages and groups travel from phone to phone until they arrive.')}</p>` +
-                    toggle('meshGatewaySwitch', 'meshToggleGateway', 'Share my internet with the mesh', 'Delivers sealed messages for people nearby who are offline', this.meshGatewayOn()) +
-                    toggle('meshCoverSwitch', 'meshToggleCover', 'Decoy traffic', 'Sends fake messages to Nymchat phones nearby and passes yours through them, so nobody listening can tell when you write. Uses more battery.', this.meshCoverOn()) +
                     act('meshExportPack', 'out', u('Save a mail pack'), carrying ? esc(this.uiText('Carrying {count} for others', { count: carrying })) : u('A file of sealed messages to hand over any way you like')) +
                     act('meshImportPack', 'in', u('Open a mail pack'), u('Reads your messages and carries the rest')),
                 link: act('meshOpenLink', 'qr', u('Link phones by code'), u('Over the same Wi-Fi or hotspot, no internet needed')),

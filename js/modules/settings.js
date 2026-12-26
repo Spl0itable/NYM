@@ -25,7 +25,8 @@ const NYM_SETTINGS_SECTION_KEYS = {
     channels: ['pinnedChannels', 'userJoinedChannels', 'sortByProximity', 'pinnedLandingChannel',
         'hideNonPinned', 'closedPMs', 'leftGroups', 'closedPMTimes',
         'leftGroupTimes', 'leftGroupRoles'],
-    data: ['lowDataMode', 'cachePMs', 'tutorialSeen', 'botPmWelcomed', 'botPmClearedAt', 'botMaxRuns', 'botAnonEnabled', 'botProModel', 'reportedTargets']
+    data: ['lowDataMode', 'cachePMs', 'tutorialSeen', 'botPmWelcomed', 'botPmClearedAt', 'botMaxRuns', 'botAnonEnabled', 'botProModel', 'reportedTargets',
+        'coverTraffic', 'meshPrefer', 'meshGateway', 'meshCover', 'meshWifi']
 };
 
 const NYM_SETTINGS_NEVER_SYNCED = new Set(['connectionMode', 'relayUrl', 'relayDirectMode', 'relayDirectAck', 'relayFallbackNoticeOff', 'meshEnabled', 'meshGhostMode', 'ghostMode', 'attestAuthority', 'sidebarSectionCollapsed', 'settingsSectionsCollapsed', 'settingsSectionsSplit', 'globalEmojiBlocks', 'globalEmojiBlockUrls', 'aiConsent', 'aiTranslateConsent', 'autoEphemeral', 'vault', 'screenSecurity', 'incognitoKeyboard', 'syncDevice', 'pqDeviceId', 'backgroundConnectivity', 'backgroundConnectivityChosen', 'backgroundConnectivityTs', 'backgroundConnectivityFp', 'rememberSearches']);
@@ -44,6 +45,7 @@ const NYM_PREF_STAMPS_KEY = 'nym_pref_sync_ts';
 const NYM_SET_STAMPS_KEY = 'nym_set_sync';
 const NYM_COLUMNS_SET_KEY = 'nym_columns_set';
 const NYM_SETTINGS_DIRTY_KEY = 'nym_settings_dirty';
+const NYM_SETTINGS_SYNCED_AT_KEY = 'nym_settings_synced_at';
 const NYM_PRIVACY_ROW = Object.freeze({
     d1Bytes: 65535,
     listBytes: 61440,
@@ -227,6 +229,8 @@ Object.assign(NYM.prototype, {
             emojiCategoryFavorites: this._getDefaultCategoryFavorites(),
             ...(this._getFavoriteGifs().length ? { favoriteGifs: this._getFavoriteGifs().slice(0, 100) } : {}),
             recentEmojis: this.sanitizeRecentEmojis(this.recentEmojis),
+            ...(typeof this.meshSettingsForSync === 'function' ? this.meshSettingsForSync() : {}),
+            ...(typeof this.coverTrafficOn === 'function' ? { coverTraffic: this.coverTrafficOn() } : {}),
             gesturesEnabled: this.settings.gesturesEnabled !== false,
             swipeLeftAction: this.settings.swipeLeftAction || 'quote',
             swipeRightAction: this.settings.swipeRightAction || 'translate',
@@ -401,6 +405,9 @@ Object.assign(NYM.prototype, {
         try {
             if (!(m.botProModel > 0) && localStorage.getItem('nym_botpm_pro_model')) m.botProModel = 1;
             if (!(m.streetDetail > 0) && localStorage.getItem('nym_street_detail') === '0') m.streetDetail = 1;
+            for (const [name, key] of [['coverTraffic', 'nym_cover_traffic'], ['meshPrefer', 'nym_mesh_prefer'], ['meshGateway', 'nym_mesh_gateway'], ['meshCover', 'nym_mesh_cover']]) {
+                if (!(m[name] > 0) && localStorage.getItem(key) !== null) m[name] = 1;
+            }
             if (!(m.columnsLayout > 0)) {
                 const cols = JSON.parse(localStorage.getItem('nym_columns_layout') || '[]');
                 if (Array.isArray(cols) && cols.length) m.columnsLayout = 1;
@@ -420,6 +427,7 @@ Object.assign(NYM.prototype, {
         const now = Date.now();
         for (const name of [].concat(names)) if (name) this._prefStampSet(name, now);
         try { localStorage.setItem(NYM_SETTINGS_DIRTY_KEY, '1'); } catch (_) { }
+        this.paintSettingsSync();
         this._debouncedNostrSettingsSave(NYM_PREF_SYNC_DEBOUNCE_MS, { wanted: true });
     },
 
@@ -442,6 +450,7 @@ Object.assign(NYM.prototype, {
         const at = since > 0 ? since : Date.now();
         if (!(this._settingsSaveHeldSince > 0) || at < this._settingsSaveHeldSince) this._settingsSaveHeldSince = at;
         try { localStorage.setItem(NYM_SETTINGS_DIRTY_KEY, '1'); } catch (_) { }
+        this.paintSettingsSync();
         return true;
     },
 
@@ -674,6 +683,97 @@ Object.assign(NYM.prototype, {
     },
 
     // Coalesces rapid state changes (e.g. incoming group messages) into a single Nostr publish.
+    _settingsSyncNoteFor() {
+        let n = this._settingsSyncNote;
+        if (!n || n.pk !== this.pubkey) {
+            let at = 0;
+            try { at = Number(localStorage.getItem(NYM_SETTINGS_SYNCED_AT_KEY)) || 0; } catch (_) { }
+            n = this._settingsSyncNote = { pk: this.pubkey, at, busy: false, saveFailed: false, loadFailed: false };
+        }
+        return n;
+    },
+
+    _noteSettingsSync(change) {
+        const n = Object.assign(this._settingsSyncNoteFor(), change);
+        if (change.at) { try { localStorage.setItem(NYM_SETTINGS_SYNCED_AT_KEY, String(change.at)); } catch (_) { } }
+        this.paintSettingsSync();
+        return n;
+    },
+
+    settingsSyncKind() {
+        const n = this._settingsSyncNoteFor();
+        let dirty = false;
+        try { dirty = localStorage.getItem(NYM_SETTINGS_DIRTY_KEY) === '1'; } catch (_) { }
+        const locked = !!this._settingsRestoreUnreadable && typeof this.pqRootLocked === 'function' && this.pqRootLocked();
+        return window.NymLayoutModel.syncKind({
+            durable: !!this.pubkey && typeof isNostrLoggedIn === 'function' && isNostrLoggedIn(),
+            locked,
+            online: typeof navigator === 'undefined' || navigator.onLine !== false,
+            busy: n.busy,
+            failed: n.saveFailed || n.loadFailed || !!this._settingsRestoreUnreadable,
+            dirty,
+            at: n.at,
+        });
+    },
+
+    settingsSyncText(kind, now) {
+        if (kind === 'locked') return this.uiText('Link this device to sync your settings');
+        if (kind === 'offline') return this.uiText('Offline. Settings will sync when you reconnect.');
+        if (kind === 'busy') return this.uiText('Syncing settings…');
+        if (kind === 'error') return this.uiText("Couldn't sync settings. Tap to try again.");
+        if (kind === 'waiting') return this.uiText('Changes waiting to sync');
+        if (kind === 'never') return this.uiText('Settings not synced yet');
+        const at = this._settingsSyncNoteFor().at;
+        if (now - at < 60000) return this.uiText('Settings synced just now');
+        return this.uiText('Settings synced {time} ago', { time: window.NymLayoutModel.relativeTime(now, at, (s) => this.uiText(s)) });
+    },
+
+    paintSettingsSync() {
+        if (!this._settingsPanelOpen() || !window.NymLayoutModel) return;
+        const row = document.getElementById('settingsSyncStatus');
+        if (!row) return;
+        const kind = this.settingsSyncKind();
+        row.classList.toggle('nm-hidden', kind === 'off');
+        row.dataset.kind = kind;
+        const label = row.querySelector('.settings-sync-text');
+        const text = kind === 'off' ? '' : this.settingsSyncText(kind, Date.now());
+        if (label && label.textContent !== text) label.textContent = text;
+    },
+
+    settingsSyncOpened() {
+        this.paintSettingsSync();
+        if (this._settingsSyncTick) clearInterval(this._settingsSyncTick);
+        this._settingsSyncTick = setInterval(() => {
+            if (this._settingsPanelOpen()) { this.paintSettingsSync(); return; }
+            clearInterval(this._settingsSyncTick);
+            this._settingsSyncTick = null;
+        }, 5000);
+        const kind = this.settingsSyncKind();
+        if (this._settingsHydrated && (kind === 'error' || (kind === 'ok' && Date.now() - this._settingsSyncNoteFor().at > 60000))) this.settingsSyncNow();
+    },
+
+    async settingsSyncNow() {
+        const kind = this.settingsSyncKind();
+        if (kind === 'off' || kind === 'busy') return;
+        if (kind === 'locked' && typeof window.openSettingsAt === 'function') { window.openSettingsAt('pqRootLink'); return; }
+        this._noteSettingsSync({ busy: true });
+        try {
+            const unread = !!this._settingsRestoreUnreadable;
+            await this.settingsLoadFromD1(unread ? undefined : { delta: true });
+            let dirty = false;
+            try { dirty = localStorage.getItem(NYM_SETTINGS_DIRTY_KEY) === '1'; } catch (_) { }
+            if (this._settingsHydrated && (dirty || this._settingsSyncNoteFor().saveFailed)) {
+                if (this._settingsSaveTimer) clearTimeout(this._settingsSaveTimer);
+                this._settingsSaveTimer = null;
+                this._settingsSaveDue = 0;
+                this._settingsSaveSince = 0;
+                if (typeof nostrSettingsSave === 'function') nostrSettingsSave();
+                return;
+            }
+        } catch (_) { }
+        this._noteSettingsSync({ busy: false });
+    },
+
     _settingsPanelOpen() {
         if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function') return false;
         const modal = document.getElementById('settingsModal');
@@ -718,6 +818,7 @@ Object.assign(NYM.prototype, {
             return;
         }
         try { localStorage.setItem(NYM_SETTINGS_DIRTY_KEY, '1'); } catch (_) { }
+        this.paintSettingsSync();
         this._debouncedNostrSettingsSave(NYM_PREF_SYNC_DEBOUNCE_MS);
     },
 
@@ -958,7 +1059,7 @@ Object.assign(NYM.prototype, {
         }
         this._publishedSectionJson[dTag] = finalJson;
         // Only ping other devices when something changed.
-        return true;
+        return ok !== 'same';
     },
 
     // A write replaces the whole row, so carry forward keys this client doesn't know about.
@@ -1040,6 +1141,7 @@ Object.assign(NYM.prototype, {
 
     _publishEncryptedSettings(settingsData) {
         const run = this._publishEncryptedSettingsNow(settingsData);
+        run.catch(() => this._noteSettingsSync({ busy: false, saveFailed: true }));
         this._settingsPublishInflight = run;
         const done = () => { if (this._settingsPublishInflight === run) this._settingsPublishInflight = null; };
         run.then(done, done);
@@ -1067,6 +1169,28 @@ Object.assign(NYM.prototype, {
             this._lastSettingsSyncTs = now;
             try { localStorage.setItem('nym_last_settings_sync_ts', String(now)); } catch (_) { }
         }
+
+        this._noteSettingsSync({ busy: true });
+        const settingsChanged = [];
+        const sections = this._splitSettingsBySection(settingsData);
+        for (const [section, rawPayload] of Object.entries(sections)) {
+            const dTag = `nymchat-settings-${section}`;
+            const payload = this._mergeUnknownSectionKeys(dTag, rawPayload);
+            // Bound: the trimmer reads channelLastActivity to decide what to drop.
+            const trimFns = section === 'channels'
+                ? [this._trimChannelsReadState.bind(this)]
+                : null;
+            if (await this._publishCategoryWrap(payload, dTag, now, trimFns)) {
+                settingsChanged.push(section);
+            }
+        }
+        if (Object.keys(sections).every((section) => this._publishedSectionJson && this._publishedSectionJson[`nymchat-settings-${section}`])) {
+            try { localStorage.removeItem(NYM_SETTINGS_DIRTY_KEY); } catch (_) { }
+            this._noteSettingsSync(Object.assign({ busy: false, saveFailed: false }, settingsChanged.length ? { at: Date.now() } : {}));
+        } else {
+            this._noteSettingsSync({ busy: false, saveFailed: true });
+        }
+        await this._publishSettingsChangedPing(settingsChanged, now);
 
         // Published per group as nymchat-keys-<groupId> so one big group can't exceed the NIP-44 cap.
         if (this.groupEphemeralKeys && this.groupEphemeralKeys.size > 0) {
@@ -1248,21 +1372,6 @@ Object.assign(NYM.prototype, {
             }
         } catch (_) { }
 
-        const sections = this._splitSettingsBySection(settingsData);
-        for (const [section, rawPayload] of Object.entries(sections)) {
-            const dTag = `nymchat-settings-${section}`;
-            const payload = this._mergeUnknownSectionKeys(dTag, rawPayload);
-            // Bound: the trimmer reads channelLastActivity to decide what to drop.
-            const trimFns = section === 'channels'
-                ? [this._trimChannelsReadState.bind(this)]
-                : null;
-            if (await this._publishCategoryWrap(payload, dTag, now, trimFns)) {
-                changed.push(section);
-            }
-        }
-        if (Object.keys(sections).every((section) => this._publishedSectionJson && this._publishedSectionJson[`nymchat-settings-${section}`])) {
-            try { localStorage.removeItem(NYM_SETTINGS_DIRTY_KEY); } catch (_) { }
-        }
         if (typeof this._sfJoinSettingsPing === 'function') await this._sfJoinSettingsPing(changed, now);
         await this._publishSettingsChangedPing(changed, now);
     },
@@ -1543,12 +1652,12 @@ Object.assign(NYM.prototype, {
         return false;
     },
 
-    _sendWrappedIfFits(wrapped, dTag) {
+    _sendWrappedIfFits(wrapped, dTag, tier) {
         if (JSON.stringify(['EVENT', wrapped]).length > 65000) {
             console.warn(`[NostrSync] ${dTag} wrapped event too large for relays; skipping publish`);
             return;
         }
-        this.sendDMToRelays(['EVENT', wrapped]);
+        this.sendDMToRelays(['EVENT', wrapped], { tier });
     },
 
     // Returns whether settings reached a durable source; false leaves the section dirty for retry.
@@ -1558,7 +1667,7 @@ Object.assign(NYM.prototype, {
         // Pings aren't written to D1; awaited because D1 is authoritative in proxy-pool mode.
         let d1Ok = false;
         if (!opts.skipD1) {
-            try { d1Ok = await this._saveSettingsBlobToD1(dTag, JSON.stringify(payload)); }
+            try { d1Ok = await this._saveSettingsBlobToD1(dTag, JSON.stringify(payload), true); }
             catch (_) { d1Ok = false; }
         } else {
             d1Ok = true;
@@ -1567,6 +1676,11 @@ Object.assign(NYM.prototype, {
         const d1Available = !!(this._getApiHost && this._getApiHost());
         const durable = () => (d1Available ? d1Ok : true);
         if (opts.skipRelay) return d1Ok;
+        if (d1Ok === 'same') {
+            if (this.useRelayProxy) return 'same';
+            d1Ok = true;
+        }
+        const tier = dTag === 'nymchat-sync-ping' ? 0 : (/^nymchat-(history|keys|groups)\b/.test(dTag) ? 2 : 1);
 
         const rumor = {
             kind: 30078,
@@ -1593,7 +1707,7 @@ Object.assign(NYM.prototype, {
                 const pq2 = this.pqSelfUsesPq2();
                 const wrapped = await this._settingsCryptoCall(pq2 ? 'pq2Nip59Wrap' : 'pqNip59Wrap', [rumor, this.privkey, this.pubkey, selfKemPk, null, extraTags]);
                 if (wrapped && JSON.stringify(['EVENT', wrapped]).length <= 65000) {
-                    this.sendDMToRelays(['EVENT', wrapped]);
+                    this.sendDMToRelays(['EVENT', wrapped], { tier });
                     return durable();
                 }
                 if (wrapped) {
@@ -1606,7 +1720,7 @@ Object.assign(NYM.prototype, {
                 console.warn(`[NostrSync] ${dTag} sealed payload exceeds NIP-44 plaintext limit; skipping publish`);
                 return d1Ok;
             }
-            this._sendWrappedIfFits(wrapped, dTag);
+            this._sendWrappedIfFits(wrapped, dTag, tier);
             return durable();
         }
 
@@ -1627,13 +1741,13 @@ Object.assign(NYM.prototype, {
         if (selfKemPk) {
             const pqWrapped = wrapWith(window.NymCrypto.pq2Encrypt(sealJson, ephSk, this.pubkey, selfKemPk));
             if (JSON.stringify(['EVENT', pqWrapped]).length <= 65000) {
-                this.sendDMToRelays(['EVENT', pqWrapped]);
+                this.sendDMToRelays(['EVENT', pqWrapped], { tier });
                 return durable();
             }
             console.warn(`[NostrSync] ${dTag} too large for a post-quantum wrap; falling back to NIP-44`);
         }
         const wrapped = wrapWith(NT.nip44.encrypt(sealJson, NT.nip44.getConversationKey(ephSk, this.pubkey)));
-        this._sendWrappedIfFits(wrapped, dTag);
+        this._sendWrappedIfFits(wrapped, dTag, tier);
         return durable();
     },
 
@@ -1914,7 +2028,7 @@ Object.assign(NYM.prototype, {
         if (typeof this._pmCursorResetAfterLink === 'function') this._pmCursorResetAfterLink();
     },
 
-    async _saveSettingsBlobToD1(dTag, plaintext) {
+    async _saveSettingsBlobToD1(dTag, plaintext, tellSame) {
         if (!this.pubkey) return false;
         // See _publishEncryptedSettings: never write over rows we could not read.
         if (this._settingsRestoreUnreadable) return false;
@@ -1939,7 +2053,7 @@ Object.assign(NYM.prototype, {
             if (hash) {
                 let lastHash = null;
                 try { lastHash = localStorage.getItem(hashKey); } catch (_) { }
-                if (lastHash === hash) return true; // unchanged — nothing to write
+                if (lastHash === hash) return tellSame ? 'same' : true; // unchanged — nothing to write
             }
             const blob = await this._encryptSettingsBlob(toStore, { classical });
             if (!blob) return false;
@@ -2109,10 +2223,10 @@ Object.assign(NYM.prototype, {
 
     pullReadState() {
         const sync = this._settingsSync;
-        if (!this.pubkey || !sync || sync.pk !== this.pubkey || !sync.fullOk) return Promise.resolve(false);
+        if (!this.pubkey || !sync || sync.pk !== this.pubkey || !(sync.fullOk || sync.answered)) return Promise.resolve(false);
         if (!this._getApiHost || !this._getApiHost()) return Promise.resolve(false);
         const now = Date.now();
-        if (this._readStatePulledAt && now - this._readStatePulledAt < READ_STATE_PULL_GAP_MS) return Promise.resolve(false);
+        if (this._readStatePulledAt && now - this._readStatePulledAt < (sync.fullOk ? READ_STATE_PULL_GAP_MS : 60000)) return Promise.resolve(false);
         this._readStatePulledAt = now;
         return this.settingsLoadFromD1({ delta: true }).then(() => true, () => false);
     },
@@ -2161,6 +2275,9 @@ Object.assign(NYM.prototype, {
         }
         this._settingsDeltaCalls = false;
         const promise = this._settingsLoadFromD1Run(pubkey, mode).then(async (r) => {
+            if (this.pubkey === pubkey && mode !== 'root') {
+                this._noteSettingsSync(r === 'failed' ? { loadFailed: true } : { loadFailed: false, at: Date.now() });
+            }
             const reconcile = r === 'loaded' || r === 'empty' || (r === 'delta' && this._settingsDeltaCalls);
             if (reconcile && this.pubkey === pubkey && typeof this._chReconcileRow === 'function') {
                 try { await this._chReconcileRow(this._loadedCallsRow); } catch (_) { }
@@ -2487,6 +2604,10 @@ Object.assign(NYM.prototype, {
             this._lastInboundSections[realCat] = { ...payload };
             if (realCat === 'nymchat-calls') callsRow = (payload.callHistory && typeof payload.callHistory === 'object') ? payload.callHistory : {};
             decoded.push({ cat, realCat, payload, updatedAt: entry.updatedAt || 0 });
+            if (realCat.startsWith('nymchat-settings-')) {
+                if (this._publishedSectionJson) delete this._publishedSectionJson[realCat];
+                this._clearSettingsContentHashes([cat]);
+            }
         }
         if (this.pubkey !== pubkey) return 'failed';
         if (callsRow) {

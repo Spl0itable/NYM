@@ -194,7 +194,7 @@ Object.assign(NYM.prototype, {
         if (this._meshOutboxWho(entry) !== this.pubkey) return false;
         // The `nymmesh` tag lets radio recipients drop the Nostr copy.
         return !!await this.publishMessage(
-            entry.content, entry.target, entry.target, null, entry.threadRoot || null,
+            entry.content, entry.target, entry.target, entry.threadRoot || null,
             {
                 createdAt: entry.createdAt,
                 localId: entry.localId,

@@ -246,7 +246,7 @@
             this.onFrame = opts.onFrame || (() => { });
             this.onLinkChange = opts.onLinkChange || (() => { });
             const T = G.NymMeshTransport;
-            const wire = { onFrame: (f) => this.onFrame(f), onLinkChange: () => this.onLinkChange(), log: this.log };
+            const wire = { onFrame: (f) => this.onFrame(f), onLinkChange: (id) => this.onLinkChange(id), log: this.log };
             this.radio = T && T.isSupported() ? new T.WebBluetoothTransport(wire) : null;
             this.rtc = rtcSupported() ? new RtcLinks(wire) : null;
             this.parts = [this.radio, this.rtc].filter(Boolean);
@@ -259,6 +259,7 @@
         addPeer() { return this.radio ? this.radio.addPeer() : Promise.reject(new Error('Bluetooth is not available in this browser')); }
         async forgetPeer(id) { const p = this._owner(id); if (p === this.rtc) return p.forget(id); return p ? p.forgetPeer(id) : undefined; }
         async sendTo(id, bytes) { const p = this._owner(id); return p && typeof p.sendTo === 'function' ? p.sendTo(id, bytes) : false; }
+        dropLink(id) { const p = this._owner(id); if (p && typeof p.dropLink === 'function') p.dropLink(id); }
         async broadcast(bytes, exceptLinkId) {
             const done = await Promise.all(this.parts.map((p) => p.broadcast(bytes, exceptLinkId).catch(() => false)));
             return done.some(Boolean);

@@ -8,10 +8,11 @@ import '../emoji/gif_picker.dart';
 import '../translate/translate_languages.dart' show kTranslateFavoritesKey;
 
 class SyncedStores {
-  SyncedStores(this.prefs, this._changed);
+  SyncedStores(this.prefs, this._changed, this._recentsChanged);
 
   final SharedPreferences prefs;
   final void Function() _changed;
+  final void Function() _recentsChanged;
 
   static const List<String> keys = [
     kEmojiCategoryFavoritesKey,
@@ -29,15 +30,19 @@ class SyncedStores {
       EmojiFavoritesStore(prefs, kTranslateFavoritesKey, onChanged: _changed);
   late final FavoriteGifsStore gifs = FavoriteGifsStore(prefs, onChanged: _changed);
   late final EmojiRecentsStore recents =
-      EmojiRecentsStore(prefs, onChanged: _changed);
+      EmojiRecentsStore(prefs, onChanged: _recentsChanged);
 }
 
 final syncedStoresProvider = FutureProvider<SyncedStores>((ref) async {
   final prefs = await ref.watch(emojiPrefsProvider.future);
   return SyncedStores(
-      prefs, () => ref.read(settingsProvider.notifier).notifySyncedChange());
+      prefs,
+      () => ref.read(settingsProvider.notifier).notifySyncedChange(),
+      () => ref.read(settingsProvider.notifier).notePrefChanged('recentEmojis'));
 });
 
 final syncedStoresRevisionProvider = StateProvider<int>((ref) => 0);
 
 final columnsLayoutRevisionProvider = StateProvider<int>((ref) => 0);
+
+final coverTrafficRevisionProvider = StateProvider<int>((ref) => 0);

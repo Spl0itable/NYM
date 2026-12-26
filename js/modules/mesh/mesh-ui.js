@@ -211,8 +211,9 @@
             try { return localStorage.getItem(MESH_PREFER_KEY) !== '0'; } catch (_) { return true; }
         },
 
-        setMeshPrefer(on) {
+        setMeshPrefer(on, fromSync) {
             try { localStorage.setItem(MESH_PREFER_KEY, on ? '1' : '0'); } catch (_) { }
+            if (typeof this._meshPrefNoted === 'function') this._meshPrefNoted('meshPrefer', fromSync);
         },
 
         meshPmFits(content) {
@@ -428,7 +429,7 @@
         async meshChannelPublishOpts(channel, content, opts) {
             if (!this.meshWantsChannelCopy(channel, opts && opts.claim)) return opts;
             let id = null;
-            try { id = await this._mesh.sendPublicMessage(content, channel); } catch (_) { id = null; }
+            try { id = await this._mesh.sendPublicMessage(window.NymNickParse.lineQuote(content), channel); } catch (_) { id = null; }
             if (!id) return opts;
             const base = opts || {};
             const extra = Array.isArray(base.extraTags) ? base.extraTags : [];
@@ -650,11 +651,28 @@
             return this.uiText(n === 1 ? one : many.replace('{count}', String(n)));
         },
 
+        _syncMeshSettings() {
+            const sec = document.querySelector('.settings-section[data-section-key="mesh"]');
+            if (!sec) return;
+            sec.classList.toggle('nm-hidden', !this._meshAvailable);
+            const on = {
+                meshEnabledToggle: !!(this._mesh && this._mesh.running),
+                meshPreferToggle: this.meshPreferOn(),
+                meshGatewayToggle: this.meshGatewayOn(),
+                meshCoverToggle: this.meshCoverOn(),
+            };
+            for (const id of Object.keys(on)) {
+                const el = document.getElementById(id);
+                if (el) el.checked = on[id];
+            }
+        },
+
         _renderMeshStatusRow() {
             if (typeof this._syncComposerConnHint === 'function') this._syncComposerConnHint();
             const row = document.getElementById('meshStatusRow');
             const label = document.getElementById('meshStatusLabel');
             const links = document.getElementById('meshStatusLinks');
+            this._syncMeshSettings();
             if (!row || !label) return;
             const mesh = this._mesh;
             const running = !!(mesh && mesh.running);
@@ -760,7 +778,10 @@
 
         async toggleMesh() {
             if (this._mesh && this._mesh.running) await this.stopMesh();
-            else await this.startMesh();
+            else {
+                try { await this.startMesh(); }
+                finally { this._syncMeshSettings(); }
+            }
         },
 
         // Both directions verify first: the originator signs, so a gateway is a postbox, not an author.
@@ -1228,6 +1249,7 @@
 
         // Nothing comes back from the mesh for our own packet, so echo locally.
         async _sendChannelOverMesh(content, channel, claim) {
+            content = window.NymNickParse.lineQuote(content);
             const bluetooth = isBluetoothMeshChannel(channel);
             if (bluetooth && !(this._mesh && this._mesh.running)) {
                 this.displaySystemMessage(this.uiText("The Bluetooth mesh isn't running."));
@@ -1298,7 +1320,7 @@
             if (!entry || entry.kind !== 'channel') return null;
             if (typeof this.publishMessage !== 'function') return null;
             const event = await this.publishMessage(
-                entry.content, entry.target, entry.target, null, entry.threadRoot || null,
+                entry.content, entry.target, entry.target, entry.threadRoot || null,
                 {
                     buildOnly: true,
                     ...(claim ? { claim } : {}),
@@ -1462,6 +1484,7 @@
             const RADAR = icon('<circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="4.75"></circle><path d="M12 12 L18.36 5.64"></path>');
             const CLOSE = icon('<path d="M18 6 6 18M6 6l12 12"></path>');
             const PLUS = '<svg class="channel-glyph" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>';
+            const GEAR = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
             const short = running && mesh.peerID ? String(mesh.peerID).slice(0, 8) : '';
             const onLine = esc(this.uiText('On · your mesh ID {id}', { id: '\u0000' })).split('\u0000');
             const powerSub = !running
@@ -1511,15 +1534,7 @@
                         <span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span>
                     </label>
                 </div>
-                ${running ? `<div class="mesh-power">
-                    <div class="mesh-power-text">
-                        <div class="mesh-power-sub">${u('Send over Bluetooth first when the person is nearby')}</div>
-                    </div>
-                    <label class="nym-switch" title="${u('Send over Bluetooth first when the person is nearby')}">
-                        <input type="checkbox" role="switch" id="meshPreferSwitch" data-on-change="meshTogglePrefer" aria-label="${u('Send over Bluetooth first when the person is nearby')}"${this.meshPreferOn() ? ' checked' : ''}>
-                        <span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span>
-                    </label>
-                </div>` : ''}
+                ${row(' mesh-tappable', 'id="meshSettingsRow" role="button" tabindex="0" data-action="meshOpenSettings"', `<span class="channel-tile" aria-hidden="true">${GEAR}</span>`, u('Mesh settings'), u('Sending, sharing and decoy traffic'))}
                 ${off.notices}
                 ${section(this.uiText('Channels'))}
                 ${row(' mesh-tappable', 'id="meshChannelRow" role="button" tabindex="0" data-action="meshOpenChannel"', `<span class="channel-tile" aria-hidden="true">${G.NymMeshChannel.glyphSvg(10)}</span>`, '#mesh', u('Public · everyone in range'))}

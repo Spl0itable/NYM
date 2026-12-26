@@ -133,6 +133,7 @@
                 nym_vault_check: await this._vaultEncWith(key, 'nymchat-vault-ok'),
                 nym_encrypt_at_rest_pref: '1',
                 nym_tutorial_seen: 'true',
+                nym_pq_notice_quiet: '1',
             };
             data['nym_nickname_' + pubkey] = nym;
             for (const k of LOOK_KEYS) {

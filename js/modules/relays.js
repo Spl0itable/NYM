@@ -3981,7 +3981,7 @@ Object.assign(NYM.prototype, {
         if (typeof this.persistChannelMessages === 'function') this.persistChannelMessages(key);
         const el = typeof this.findMessageElementAnywhere === 'function' ? this.findMessageElementAnywhere(eventId) : null;
         if (el) el.remove();
-        this.publishMessage(msg.content, msg.geohash || msg.channel || key, msg.geohash || '', null, msg.threadRoot || null);
+        this.publishMessage(msg.content, msg.geohash || msg.channel || key, msg.geohash || '', msg.threadRoot || null);
         return true;
     },
 

@@ -189,9 +189,7 @@ Object.assign(NYM.prototype, {
     saveRecentEmojis() {
         this.recentEmojis = this.sanitizeRecentEmojis(this.recentEmojis);
         try { localStorage.setItem('nym_recent_emojis', JSON.stringify(this.recentEmojis)); } catch (_) { }
-        if (typeof this._debouncedNostrSettingsSave === 'function') {
-            this._debouncedNostrSettingsSave(5000, { wanted: true });
-        }
+        if (typeof this.notePrefChanged === 'function') this.notePrefChanged('recentEmojis');
     },
 
     addToRecentEmojis(emoji, scope) {
@@ -223,8 +221,7 @@ Object.assign(NYM.prototype, {
     },
 
     _recentEmojisForPicker() {
-        const isMobile = window.innerWidth <= 768;
-        const limit = isMobile ? 20 : 24;
+        const limit = 24;
         return this.recentEmojis.filter(e => {
             if (typeof e !== 'string') return true;
             const m = e.match(/^:([a-zA-Z0-9_]+):$/);
@@ -661,7 +658,7 @@ Object.assign(NYM.prototype, {
             try { await this.awaitAttestBadge(); } catch (_) { }
         }
         if (!this._claimHolds(claim)) return false;
-        const ev = await this.publishMessage(BR.encode(messageId, e), gh, gh, null, null, { buildOnly: true, quiet: true, claim, createdAt, extraTags: [['expiration', String(createdAt + 86400)]] });
+        const ev = await this.publishMessage(BR.encode(messageId, e), gh, gh, null, { buildOnly: true, quiet: true, claim, createdAt, extraTags: [['expiration', String(createdAt + 86400)]] });
         if (!ev || !ev.sig) return false;
         this._bitchatMirrorNote(entry, nowMs);
         if (this.processedMessageEventIds) this.processedMessageEventIds.add(ev.id);

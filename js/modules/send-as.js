@@ -280,7 +280,7 @@
                 const lines = quotes.savedQuote.text.split('\n');
                 const quoteLine = `> @${quotes.savedQuote.author}: ${lines[0]}` +
                     (lines.length > 1 ? '\n' + lines.slice(1).map((l) => `> ${l}`).join('\n') : '');
-                content = rawInput ? `${quoteLine}\n\n${rawInput}` : quoteLine;
+                content = this.channelQuote(rawInput ? `${quoteLine}\n\n${rawInput}` : quoteLine, this.currentGeohash);
             }
             return {
                 typed,
@@ -301,7 +301,7 @@
 
         _sendAsEvent(sender, snap, createdAt) {
             const opts = createdAt ? { createdAt } : null;
-            return this._buildChannelEvent(sender, snap.content, snap.geohash, snap.quote, snap.threadRoot, opts);
+            return this._buildChannelEvent(sender, snap.content, snap.geohash, snap.threadRoot, opts);
         },
 
         _sendAsRelays(channelKey, blocked) {

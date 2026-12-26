@@ -21,6 +21,7 @@ import '../../services/mesh/noise/noise_crypto.dart';
 import '../../services/mesh/protocol/mesh_profile.dart';
 import '../../services/mesh/protocol/route_exchange.dart';
 import '../../core/constants/storage_keys.dart';
+import '../../core/utils/nick_parse.dart' show lineQuote;
 import '../../core/utils/nym_utils.dart' show isPlaceholderNym;
 import '../../state/settings_provider.dart';
 import '../calls/call_mesh.dart';
@@ -58,7 +59,7 @@ const Duration kMeshChannelRecent = Duration(minutes: 10);
 const Duration kMeshReachTick = Duration(seconds: 15);
 
 bool meshPmFits(String content) =>
-    utf8.encode(content).length <= kMeshPmMaxBytes;
+    utf8.encode(lineQuote(content, short: true)).length <= kMeshPmMaxBytes;
 
 final Set<String> _forgotPwGroups = <String>{};
 
@@ -338,7 +339,7 @@ class MeshBridge implements CallMesh {
 
   Future<String?> sendChannelCopy(String key, String content) async {
     try {
-      final id = await _service.sendPublicMessage(content,
+      final id = await _service.sendPublicMessage(lineQuote(content),
           channel: '#${key.toLowerCase()}');
       return id.isEmpty ? null : id;
     } catch (_) {
@@ -1436,6 +1437,7 @@ class MeshBridge implements CallMesh {
       {String? threadRoot}) async {
     if (view.kind == ViewKind.channel) {
       if (groupLocked(view)) return;
+      content = lineQuote(content);
       final echo = _app.sendLocal(content, threadRoot: threadRoot)
         ?..viaMesh = true;
       final channel = '#${view.id.toLowerCase()}';
@@ -1457,6 +1459,7 @@ class MeshBridge implements CallMesh {
     } else if (view.kind == ViewKind.pm) {
       _pinIfGhosted(view.id);
       final peerId = peerIdForPubkey(view.id);
+      if (peerId != null) content = lineQuote(content, short: true);
       if (peerId == null) {
         // Out of range: keep the local echo and queue for Nostr where allowed; for pinned peers this fails closed.
         final echo = _app.sendLocal(content, threadRoot: threadRoot)

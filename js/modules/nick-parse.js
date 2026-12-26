@@ -275,6 +275,44 @@
         return h ? h.author + (h.suffix ? '#' + h.suffix : '') : null;
     }
 
+    const QUOTE_LINE_BYTES = 1000;
+    const QUOTE_SHORT_CHARS = 80;
+    const QUOTE_SHORT_BYTES = 160;
+    const QUOTE_SHORT_TOTAL = 255;
+    const utf8Len = (s) => new TextEncoder().encode(s).length;
+
+    function cutSnippet(s, chars, bytes) {
+        const all = Array.from(s);
+        if (all.length <= chars && utf8Len(s) <= bytes) return s;
+        let out = '';
+        let used = 0;
+        for (let i = 0; i < all.length && i < chars - 1; i++) {
+            const n = utf8Len(all[i]);
+            if (used + n > bytes - 3) break;
+            out += all[i];
+            used += n;
+        }
+        return out + '\u2026';
+    }
+
+    function lineQuote(text, short) {
+        const src = str(text);
+        if (!src.startsWith('> @')) return src;
+        const lines = src.split('\n');
+        const h = quoteHeader(lines[0]);
+        if (!h) return src;
+        let i = 1;
+        const parts = [h.body];
+        while (i < lines.length && lines[i].startsWith('>')) parts.push(lines[i++].replace(/^>\s?/, ''));
+        const head = lines[0].slice(0, lines[0].length - h.body.length).trimEnd() + ' ';
+        const full = parts.join(' ').trim();
+        const rest = lines.slice(i).join('\n').trim();
+        const make = (s) => (head + s).trimEnd() + (rest ? '\n\n' + rest : '');
+        let snippet = cutSnippet(full, Infinity, QUOTE_LINE_BYTES);
+        if (short && utf8Len(make(snippet)) > QUOTE_SHORT_TOTAL) snippet = cutSnippet(full, QUOTE_SHORT_CHARS, QUOTE_SHORT_BYTES);
+        return parts.length === 1 && snippet === full ? src : make(snippet);
+    }
+
     function quoteAuthors(text) {
         const out = [];
         for (const line of str(text).split('\n')) {
@@ -494,7 +532,7 @@
     }
 
     G.NymNickParse = Object.freeze({
-        NAME_MAX, isTag, mentions, splitMentions, quoteHeader, quoteLabel, quoteAuthors, headerName, mentionName, mentionText,
+        NAME_MAX, isTag, mentions, splitMentions, quoteHeader, lineQuote, quoteLabel, quoteAuthors, headerName, mentionName, mentionText,
         resolveMention, resolveTarget, blockTarget, channelTarget, selfMention, groupArgs, stripEnvelope, shield, insertMention, tailOf, baseOf
     });
 })();

@@ -1458,10 +1458,10 @@ Object.assign(NYM.prototype, {
             return this._sendChannelOverMesh(content, window.NymMeshChannel.KEY);
         }
         if (this.currentGeohash) {
-            return this.publishMessage(content, this.currentGeohash, this.currentGeohash, null, threadRoot);
+            return this.publishMessage(content, this.currentGeohash, this.currentGeohash, threadRoot);
         }
         if (this.currentChannel) {
-            return this.publishMessage(content, this.currentChannel, this.currentChannel, null, threadRoot);
+            return this.publishMessage(content, this.currentChannel, this.currentChannel, threadRoot);
         }
         throw new Error('No active conversation to send to');
     },

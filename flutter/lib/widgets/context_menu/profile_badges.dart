@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import '../../core/theme/nym_colors.dart';
 import '../common/nym_tooltip.dart';
 
-/// The blue verified checkmark badge shown after a verified developer or bot nym.
+const String kNymBadgeAsset = 'assets/images/NYM-badge.png';
+
 class VerifiedBadge extends StatelessWidget {
   const VerifiedBadge({super.key, this.size = 20, this.tooltip});
 
@@ -13,20 +14,44 @@ class VerifiedBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final badge = Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: context.nym.isLight
-            ? const Color(0xFF1A8CD8)
-            : const Color(0xFF1DA1F2),
-        shape: BoxShape.circle,
-      ),
-      // The check is drawn, not a Text glyph: Flutter's U+2713 fallback font ignores weight and renders thinner.
-      child: CustomPaint(
-        size: Size.square(size),
-        painter: _CheckPainter(scale: size / 20.0),
+    final check = size * 0.55;
+    final badge = SizedBox.square(
+      dimension: size,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            right: size * 0.08,
+            bottom: size * 0.08,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(size * 0.23),
+              child: ColoredBox(
+                color: Colors.black,
+                child: Image.asset(
+                  kNymBadgeAsset,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.medium,
+                  excludeFromSemantics: true,
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 0,
+            bottom: 0,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: context.nym.isLight
+                    ? const Color(0xFF1A8CD8)
+                    : const Color(0xFF1DA1F2),
+                shape: BoxShape.circle,
+              ),
+              child: CustomPaint(
+                size: Size.square(check),
+                painter: _CheckPainter(scale: check / 20.0),
+              ),
+            ),
+          ),
+        ],
       ),
     );
     final t = tooltip;
@@ -45,14 +70,14 @@ class _CheckPainter extends CustomPainter {
     final paint = Paint()
       ..color = Colors.white
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0 * s
+      ..strokeWidth = 3.0 * s
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..isAntiAlias = true;
     final path = Path()
-      ..moveTo(6.0 * s, 10.6 * s)
-      ..lineTo(8.9 * s, 13.4 * s)
-      ..lineTo(14.2 * s, 6.8 * s);
+      ..moveTo(5.4 * s, 10.6 * s)
+      ..lineTo(8.6 * s, 13.7 * s)
+      ..lineTo(14.5 * s, 6.7 * s);
     canvas.drawPath(path, paint);
   }
 

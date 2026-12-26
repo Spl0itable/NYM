@@ -324,6 +324,11 @@ class StorageSync {
       'botAnonEnabled',
       'botProModel',
       'reportedTargets',
+      'coverTraffic',
+      'meshPrefer',
+      'meshGateway',
+      'meshCover',
+      'meshWifi',
     ],
   };
 
@@ -538,6 +543,11 @@ class StorageSync {
       flat['botProModel'] = kv.getString(StorageKeys.botpmProModel) ?? '';
       flat[ReportRecord.syncField] = _reportedTargetsForSync(kv);
       flat['streetDetail'] = kv.getString(StorageKeys.streetDetail) != '0';
+      flat['coverTraffic'] = kv.getBool(StorageKeys.coverTraffic);
+      flat['meshPrefer'] = kv.getBool(StorageKeys.meshPrefer, defaultValue: true);
+      flat['meshGateway'] = !kv.getBool(StorageKeys.meshGatewayOff);
+      flat['meshCover'] = kv.getBool(StorageKeys.meshCover);
+      flat['meshWifi'] = !kv.getBool(StorageKeys.meshWifiOff);
       flat['appVerifiedFilter'] =
           normalizeAppVerifiedFilter(kv.getString(StorageKeys.appVerifiedFilter));
       flat['filterPacks'] = _kvJsonList(kv, StorageKeys.filterPacks)

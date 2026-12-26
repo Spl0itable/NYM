@@ -49,9 +49,15 @@
             try { return localStorage.getItem(KEY) === 'true'; } catch (_) { return false; }
         },
 
-        setCoverTraffic(on) {
+        setCoverTraffic(on, fromSync) {
+            if (fromSync) {
+                const box = document.getElementById('coverTrafficToggle');
+                if (box) box.checked = on;
+                if (on === this.coverTrafficOn()) return;
+            }
             try { if (on) localStorage.setItem(KEY, 'true'); else localStorage.removeItem(KEY); } catch (_) { }
             this._coverArm();
+            if (!fromSync && typeof this.notePrefChanged === 'function') this.notePrefChanged('coverTraffic');
         },
 
         _coverArm() {

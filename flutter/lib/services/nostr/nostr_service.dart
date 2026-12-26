@@ -51,6 +51,7 @@ import 'event_mapper.dart';
 import 'event_signer.dart';
 import 'identity_service.dart';
 import '../../core/utils/isolate_gate.dart';
+import '../../core/utils/nick_parse.dart' show lineQuote;
 import '../../core/utils/revisioned_list.dart';
 
 enum RelaySwitchOutcome { done, proxyUnreachable, offline, busy, failed }
@@ -2415,6 +2416,7 @@ class NostrService {
     List<List<String>> extraTags = const [],
   }) async {
     final isGeo = geohash != null && geohash.isNotEmpty;
+    if (isGeo) content = lineQuote(content);
     final kind = isGeo ? EventKind.geoChannel : EventKind.namedChannel;
     final hasStamp = createdAtSec != null && createdAtSec > 0;
     final nowSec =
@@ -3241,6 +3243,11 @@ class NostrService {
   }) async {
     final sig = signer;
     if (sig == null) return null;
+    final tier = dTag == 'nymchat-sync-ping'
+        ? WrapTier.critical
+        : RegExp(r'^nymchat-(history|keys|groups)\b').hasMatch(dTag)
+            ? WrapTier.bulk
+            : WrapTier.normal;
     final self = identity.pubkey;
     final now = createdAt ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
@@ -3319,7 +3326,7 @@ class NostrService {
             : await gatedCompute(buildNymSyncWrapIsolate, job);
         if (json == null) return null;
         final wrapped = NostrEvent.fromJson(json);
-        publishDmQueued(wrapped, tier: WrapTier.normal);
+        publishDmQueued(wrapped, tier: tier);
         return wrapped;
       } catch (_) {
         // Isolate failure: build inline below instead.
@@ -3338,7 +3345,7 @@ class NostrService {
         inlineKem.kemPk,
       );
       if (wrapped != null) {
-        publishDmQueued(wrapped, tier: WrapTier.normal);
+        publishDmQueued(wrapped, tier: tier);
         return wrapped;
       }
       // An oversized hybrid falls back to classical rather than going unpublished.
@@ -3349,7 +3356,7 @@ class NostrService {
       null, // Classical wrap layer.
     );
     if (wrapped == null) return null;
-    publishDmQueued(wrapped, tier: WrapTier.normal);
+    publishDmQueued(wrapped, tier: tier);
     return wrapped;
   }
 

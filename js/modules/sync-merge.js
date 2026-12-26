@@ -70,6 +70,12 @@
         botAnonEnabled: Object.freeze(['botAnonEnabled']),
         botProModel: Object.freeze(['botProModel']),
         streetDetail: Object.freeze(['streetDetail']),
+        recentEmojis: Object.freeze(['recentEmojis']),
+        coverTraffic: Object.freeze(['coverTraffic']),
+        meshPrefer: Object.freeze(['meshPrefer']),
+        meshGateway: Object.freeze(['meshGateway']),
+        meshCover: Object.freeze(['meshCover']),
+        meshWifi: Object.freeze(['meshWifi']),
     });
 
     const RX_EVENT = /^[0-9a-f]{16}$/;

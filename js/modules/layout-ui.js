@@ -780,7 +780,7 @@
         var ui = function (s) { return n && typeof n.uiText === 'function' ? n.uiText(s) : s; };
         nav.setAttribute('aria-label', ui('Settings sections'));
         settingsSections(m).forEach(function (sec) {
-            if (sec.classList.contains('mobile-only')) return;
+            if (sec.classList.contains('mobile-only') || sec.classList.contains('nm-hidden')) return;
             var span = sec.querySelector('.settings-section-header span');
             var b = document.createElement('button');
             b.type = 'button';
@@ -796,7 +796,7 @@
     function selectSettingsPane(key) {
         var m = settingsModal();
         if (!m) return;
-        var secs = settingsSections(m).filter(function (s) { return !s.classList.contains('mobile-only'); });
+        var secs = settingsSections(m).filter(function (s) { return !s.classList.contains('mobile-only') && !s.classList.contains('nm-hidden'); });
         if (!secs.some(function (s) { return s.dataset.sectionKey === key; })) key = secs.length ? secs[0].dataset.sectionKey : '';
         stPane = key;
         secs.forEach(function (s) { s.classList.toggle('st-active', s.dataset.sectionKey === key); });

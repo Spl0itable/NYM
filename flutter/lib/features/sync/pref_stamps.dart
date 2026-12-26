@@ -30,6 +30,16 @@ class PrefStamps {
           kv.getString(StorageKeys.streetDetail) == '0') {
         m['streetDetail'] = 1;
       }
+      const switches = {
+        'coverTraffic': StorageKeys.coverTraffic,
+        'meshPrefer': StorageKeys.meshPrefer,
+        'meshGateway': StorageKeys.meshGatewayOff,
+        'meshCover': StorageKeys.meshCover,
+        'meshWifi': StorageKeys.meshWifiOff,
+      };
+      switches.forEach((name, key) {
+        if ((m[name] ?? 0) <= 0 && kv.getString(key) != null) m[name] = 1;
+      });
       if ((m['columnsLayout'] ?? 0) <= 0 &&
           _hasLayout(kv.getString(StorageKeys.columnsLayout))) {
         m['columnsLayout'] = 1;

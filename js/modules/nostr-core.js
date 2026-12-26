@@ -1155,6 +1155,7 @@ Object.assign(NYM.prototype, {
 
     // Never cuts a multi-byte character; mirrors the mesh `_chunk` (mesh-service.js).
     chunkBitchatContent(content) {
+        content = window.NymNickParse.lineQuote(content, true);
         const bytes = new TextEncoder().encode(content);
         const max = this.BITCHAT_MAX_CONTENT_BYTES;
         if (bytes.length <= max) return [content];
@@ -3423,7 +3424,12 @@ Object.assign(NYM.prototype, {
         return !!at && at < (nowSec || Math.floor(Date.now() / 1000));
     },
 
-    _buildChannelEvent(sender, content, geohash, quoteData, threadRoot, opts) {
+    channelQuote(content, channelKey) {
+        const P = window.NymNickParse;
+        return P && this.channelWire(channelKey || 'nymchat').kind === 20000 ? P.lineQuote(content) : content;
+    },
+
+    _buildChannelEvent(sender, content, geohash, threadRoot, opts) {
         const replayAt = opts && typeof opts.createdAt === 'number' && opts.createdAt > 0
             ? opts.createdAt : 0;
         const nowMs = replayAt ? replayAt * 1000 : Date.now();
@@ -3443,21 +3449,7 @@ Object.assign(NYM.prototype, {
             threadRoot = null;
         }
 
-        let wireContent = content;
-        if (quoteData) {
-            tags.push(['nymquote', quoteData.author, this._capUtf8(typeof quoteData.text === 'string' ? quoteData.text : (quoteData.fullText || ''), 1000)]);
-            const lines = content.split('\n');
-            const nonQuoteLines = [];
-            let pastQuote = false;
-            for (const line of lines) {
-                if (!pastQuote && line.startsWith('>')) continue;
-                if (!pastQuote && line.trim() === '') { pastQuote = true; continue; }
-                pastQuote = true;
-                nonQuoteLines.push(line);
-            }
-            const userMessage = nonQuoteLines.join('\n').trim();
-            wireContent = userMessage ? `@${quoteData.author} ${userMessage}` : `@${quoteData.author}`;
-        }
+        const wireContent = this.channelQuote(content, channelKey);
 
         tags.push(...sender.emojiTags(wireContent));
         if (typeof this.quoteTagsForContent === 'function') tags.push(...this.quoteTagsForContent(content));
@@ -3483,12 +3475,12 @@ Object.assign(NYM.prototype, {
         return { event, wire, channelKey, nowMs, now, threadRoot };
     },
 
-    async publishMessage(content, channel = this.currentChannel, geohash = this.currentGeohash, quoteData = null, threadRoot = null, opts = null) {
+    async publishMessage(content, channel = this.currentChannel, geohash = this.currentGeohash, threadRoot = null, opts = null) {
         if (typeof this.isBluetoothMeshChannel === 'function' && (this.isBluetoothMeshChannel(geohash) || (!geohash && this.isBluetoothMeshChannel(channel)))) return null;
         try {
             const buildOnly = !!(opts && opts.buildOnly);
             const claim = (opts && opts.claim) || this._claimChannelKey();
-            const built = this._buildChannelEvent({ ...this._channelSender(), pubkey: claim.pubkey, nym: claim.nym }, content, geohash, quoteData, threadRoot, opts);
+            const built = this._buildChannelEvent({ ...this._channelSender(), pubkey: claim.pubkey, nym: claim.nym }, content, geohash, threadRoot, opts);
             const { wire, channelKey, nowMs, now } = built;
             threadRoot = built.threadRoot;
             let event = built.event;

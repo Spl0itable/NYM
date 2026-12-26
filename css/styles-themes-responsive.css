@@ -69,8 +69,8 @@ body.light-mode div.message-input {
     }
 }
 
-body.light-mode .verified-badge::before {
-    background: #1a8cd8;
+body.light-mode .verified-badge::after {
+    background-color: #1a8cd8;
 }
 
 @media (max-width: 768px) {
@@ -1655,10 +1655,6 @@ body.light-mode .relay-stats-row {
 }
 
 @media (max-width: 480px) {
-    .relay-stats-cards {
-        grid-template-columns: repeat(3, 1fr);
-    }
-
     .relay-stats-content {
         padding: 18px 14px;
     }

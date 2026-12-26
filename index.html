@@ -1399,6 +1399,10 @@
                         <div class="relay-stat-label">Connected</div>
                     </div>
                     <div class="relay-stat-card">
+                        <div class="relay-stat-value" id="rsUptime">--</div>
+                        <div class="relay-stat-label">Uptime</div>
+                    </div>
+                    <div class="relay-stat-card">
                         <div class="relay-stat-value" id="rsLatency">--</div>
                         <div class="relay-stat-label">Avg Latency</div>
                     </div>
@@ -1826,6 +1830,7 @@
             <button class="modal-close" data-action="closeModal" data-modal-id="settingsModal" aria-label="Close">✕</button>
             <div class="modal-header">Settings</div>
             <div class="modal-body">
+                <button type="button" class="settings-sync nm-hidden" id="settingsSyncStatus" data-action="settingsSyncNow" data-no-i18n><span class="settings-sync-dot" aria-hidden="true"></span><span class="settings-sync-text"></span></button>
                 <div class="settings-search">
                     <svg class="settings-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.5" y2="16.5"></line></svg>
                     <input type="text" class="form-input" id="settingsSearchInput" placeholder="Search settings..." data-on-input="filterSettingsFromInput" autocomplete="off">
@@ -2639,6 +2644,45 @@
                         <div class="blocked-list" id="blockedChannelsList">
                             <div class="nm-dim12">No blocked channels</div>
                         </div>
+                    </div>
+                    </div>
+                </div>
+
+                <div class="settings-section" data-settings-section data-section-key="mesh">
+                    <button type="button" class="settings-section-header" data-action="toggleSettingsSection" aria-expanded="true">
+                        <span>Mesh</span>
+                        <svg class="settings-section-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                    <div class="settings-section-body">
+                    <div class="form-group" id="meshEnabledGroup">
+                        <label class="setting-toggle-row">
+                            <span class="form-label" id="meshEnabledLabel">Bluetooth mesh</span>
+                            <span class="nym-switch"><input type="checkbox" role="switch" id="meshEnabledToggle" aria-labelledby="meshEnabledLabel" aria-describedby="meshEnabledHint" data-on-change="meshToggle"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
+                        </label>
+                        <div class="form-hint" id="meshEnabledHint">Chat with people nearby, no internet needed</div>
+                    </div>
+
+                    <div class="form-group" id="meshPreferGroup">
+                        <label class="setting-toggle-row">
+                            <span class="form-label" id="meshPreferLabel">Send over Bluetooth first when the person is nearby</span>
+                            <span class="nym-switch"><input type="checkbox" role="switch" id="meshPreferToggle" aria-labelledby="meshPreferLabel" data-on-change="meshTogglePrefer"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
+                        </label>
+                    </div>
+
+                    <div class="form-group" id="meshGatewayGroup">
+                        <label class="setting-toggle-row">
+                            <span class="form-label" id="meshGatewayLabel">Share my internet with the mesh</span>
+                            <span class="nym-switch"><input type="checkbox" role="switch" id="meshGatewayToggle" aria-labelledby="meshGatewayLabel" aria-describedby="meshGatewayHint" data-on-change="meshToggleGateway"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
+                        </label>
+                        <div class="form-hint" id="meshGatewayHint">Delivers sealed messages for people nearby who are offline</div>
+                    </div>
+
+                    <div class="form-group" id="meshCoverGroup">
+                        <label class="setting-toggle-row">
+                            <span class="form-label" id="meshCoverLabel">Decoy traffic</span>
+                            <span class="nym-switch"><input type="checkbox" role="switch" id="meshCoverToggle" aria-labelledby="meshCoverLabel" aria-describedby="meshCoverHint" data-on-change="meshToggleCover"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
+                        </label>
+                        <div class="form-hint" id="meshCoverHint">Sends fake messages to Nymchat phones nearby and passes yours through them, so nobody listening can tell when you write. Uses more battery.</div>
                     </div>
                     </div>
                 </div>

@@ -777,6 +777,7 @@
                 this._ctNotice(this._ct("The Bluetooth mesh isn't running."));
                 return false;
             }
+            content = window.NymNickParse.lineQuote(content, true);
             const sentAs = { nym: this.nym, pubkey: this.pubkey };
             let mid;
             try { mid = await mesh.sendPrivateMessage(peerID, content); } catch (err) {

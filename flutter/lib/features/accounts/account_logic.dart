@@ -327,10 +327,7 @@ class AccountLogic {
   static const Set<String> nativeDeviceKeys = {
     'nym_installed',
     'nym_mesh_enabled',
-    'nym_mesh_prefer',
-    'nym_mesh_cover',
     'nym_mesh_box',
-    'nym_cover_traffic',
     'nym_tor',
     'nym_ghost_mode',
     'nym_heartbeat_token',

@@ -1261,6 +1261,11 @@
             const revealPending = this.pqRootRevealPending() && this.pqHasRoot();
             if (!this.pqUpgradeNoticePending() && !linkPending && !revealPending) return;
             if (this._pqNoticeOpen) return;
+            if (!linkPending && localStorage.getItem('nym_pq_notice_quiet') === '1') {
+                this.dismissPqUpgradeNotice();
+                this.dismissPqRootReveal();
+                return;
+            }
             if (!this._pqNoticeAfterHold && this._pqComposerBusy()) {
                 if (this._pqNoticeHeld) return;
                 this._pqNoticeHeld = true;

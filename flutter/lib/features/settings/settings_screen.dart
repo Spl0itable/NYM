@@ -40,6 +40,8 @@ import '../../services/platform/background_connectivity.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
+import '../sync/synced_stores.dart';
+import 'settings_sync_status.dart';
 import '../layout/layout_model.dart';
 import '../layout/pointer_input.dart';
 import '../reactions/hover_actions.dart';
@@ -86,6 +88,7 @@ import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/dialog_button.dart';
 import '../layout/slide_out_list.dart';
 import '../mesh/mesh_channel.dart';
+import '../mesh/mesh_controller.dart';
 
 /// Post-quantum status line, named so a test can hold the translation catalog to it.
 const String kCoverTrafficHint =
@@ -196,6 +199,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   final _landingFocus = FocusNode();
   String _search = '';
   String _pane = 'appearance';
+  String? _jumpTo;
+  final GlobalKey _jumpKey = GlobalKey();
   int _profileFormRev = 0;
 
   /// Inline error under the transfer field.
@@ -222,6 +227,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     'safety': true,
     'messaging': true,
     'channels': true,
+    'mesh': true,
     'mobile': true,
     'data': true,
   };
@@ -318,6 +324,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     if (section != null && _open.containsKey(section)) {
       _pane = section;
       _open[section] = true;
+      if (widget.initialSection == section) {
+        _jumpTo = section;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final at = _jumpKey.currentContext;
+          if (mounted && at != null) Scrollable.ensureVisible(at);
+        });
+      }
     }
     final seed = widget.initialSearch;
     if (seed != null && seed.isNotEmpty) {
@@ -492,6 +505,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     ref.watch(appStateProvider.select(settingsAppSignature));
     // Re-render the pending user-to-user transfers list.
     ref.watch(visibleSettingsTransfersProvider);
+    ref.watch(coverTrafficRevisionProvider);
 
     // Mobile Gestures only at ≤768px width.
     final isMobileWidth = MediaQuery.of(context).size.width <= 768;
@@ -533,6 +547,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         title: tr('Channels'),
         groups: _channels(settings, ctrl),
       ),
+      if (MeshController.isSupportedPlatform)
+        _SectionSpec(
+          key: 'mesh',
+          title: tr('Mesh'),
+          groups: _mesh(settings, ctrl),
+        ),
       if (isMobileWidth)
         _SectionSpec(
           key: 'mobile',
@@ -583,7 +603,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _header(c),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: SettingsSyncStatus(onLocked: _showLinkDevice),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                 ],
               ),
               ModalChrome.closeChip(c, () => Navigator.of(context).pop()),
@@ -604,7 +632,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     style: TextStyle(color: c.textDim, fontSize: 13),
                   ),
                 ),
-              for (final s in shown)
+              for (final s in shown) ...[
+                if (s.spec.key == _jumpTo) SizedBox(key: _jumpKey, height: 0),
                 SettingsSection(
                   key: ValueKey('settingsSection-${s.spec.key}'),
                   title: s.spec.title,
@@ -616,6 +645,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     for (final g in s.groups) g.child,
                   ],
                 ),
+              ],
               _actions(c),
             ],
           ),
@@ -769,6 +799,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         ),
       ),
     );
+  }
+
+  void _showLinkDevice() {
+    setState(() {
+      _search = '';
+      _searchController.clear();
+      _pane = 'profile';
+      _open['profile'] = true;
+      _jumpTo = 'profile';
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final at = _jumpKey.currentContext;
+      if (mounted && at != null) Scrollable.ensureVisible(at);
+    });
   }
 
   Widget _searchBar(NymColors c) {
@@ -3094,6 +3138,65 @@ class _SectionSpec {
 }
 
 /// One searchable form group; [text] is its full rendered text.
+extension _MeshSettings on _SettingsScreenState {
+  List<_GroupSpec> _mesh(Settings settings, SettingsController ctrl) {
+    ref.watch(meshControllerProvider.select(
+        (m) => (m.gatewayOn, m.coverOn, m.boxOn, m.wifiOn)));
+    final mesh = ref.read(meshControllerProvider.notifier);
+    _GroupSpec row(String id, String label, String? hint, bool value,
+            ValueChanged<bool> onChanged) =>
+        _GroupSpec(
+          text: '$label ${hint ?? ''}',
+          child: SettingsToggleRow(
+            key: ValueKey('setting-$id'),
+            switchKey: Key('${id}Switch'),
+            label: label,
+            hint: hint,
+            value: value,
+            onChanged: onChanged,
+          ),
+        );
+    return [
+      row(
+          'meshEnabled',
+          tr('Bluetooth mesh'),
+          tr('Chat with people nearby, no internet needed'),
+          settings.meshEnabled,
+          ctrl.setMeshEnabled),
+      row(
+          'meshPrefer',
+          tr('Send over Bluetooth first when the person is nearby'),
+          null,
+          settings.meshPrefer,
+          ctrl.setMeshPrefer),
+      row(
+          'meshWifi',
+          tr('Use Wi-Fi too'),
+          tr('Links phones on the same Wi-Fi or hotspot by themselves. It reaches further and moves files faster.'),
+          mesh.wifiOn,
+          mesh.setWifi),
+      row(
+          'meshGateway',
+          tr('Share my internet with the mesh'),
+          tr('Delivers sealed messages for people nearby who are offline'),
+          mesh.gatewayOn,
+          mesh.setGateway),
+      row(
+          'meshCover',
+          tr('Decoy traffic'),
+          tr('Sends fake messages to Nymchat phones nearby and passes yours through them, so nobody listening can tell when you write. Uses more battery.'),
+          mesh.coverOn,
+          mesh.setCover),
+      row(
+          'meshBox',
+          tr('Use this phone as a drop box'),
+          tr('Leave an old phone plugged in where people pass by. It keeps sealed messages for up to 6 days instead of 3, and phones nearby see it as a drop box.'),
+          mesh.boxOn,
+          mesh.setBox),
+    ];
+  }
+}
+
 extension _ChatLockSettings on _SettingsScreenState {
   _GroupSpec _remotePanicGroup() {
     ref.watch(remotePanicRevisionProvider);
@@ -3313,6 +3416,7 @@ String? settingsSectionForAnchor(String? anchor) {
     'safety',
     'messaging',
     'channels',
+    'mesh',
     'mobile',
     'data',
   };

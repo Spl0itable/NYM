@@ -189,6 +189,7 @@ class DuressStore {
       'nym_nostr_login_profile': jsonEncode({'name': full, 'avatar': null}),
       'nym_nickname_$pubkey': full,
       'nym_tutorial_seen': 'true',
+      StorageKeys.pqNoticeQuiet: '1',
       StorageKeys.vaultEnabled: 'true',
       StorageKeys.vaultMethod: 'password',
       StorageKeys.vaultSalt: sealed.salt,

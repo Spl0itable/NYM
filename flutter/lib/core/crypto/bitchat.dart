@@ -9,6 +9,7 @@ import 'package:pointycastle/digests/sha256.dart';
 import 'package:pointycastle/api.dart' show KeyParameter;
 
 import '../../services/mesh/protocol/bitchat_packet.dart' as mesh;
+import '../utils/nick_parse.dart' show lineQuote;
 import 'keys.dart';
 
 /// bitchat transport: HKDF(compressed shared point, info "nip44-v2") key, XChaCha20-Poly1305, `v2:<base64url>`.
@@ -454,6 +455,7 @@ const int kBitchatMaxContentBytes = 255;
 
 /// Splits [content] into bitchat-sized pieces without cutting a multi-byte character.
 List<String> chunkBitchatContent(String content) {
+  content = lineQuote(content, short: true);
   final bytes = utf8.encode(content);
   if (bytes.length <= kBitchatMaxContentBytes) return [content];
   final out = <String>[];

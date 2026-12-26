@@ -172,6 +172,7 @@ class SettingsController extends StateNotifier<Settings> {
   void setMeshPrefer(bool v) {
     _kv.setBool(StorageKeys.meshPrefer, v);
     state = state.copyWith(meshPrefer: v);
+    _changed(const ['meshPrefer']);
   }
 
   void setShowTimestamps(bool v) {

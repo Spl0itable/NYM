@@ -66,7 +66,7 @@
             let sent;
             if (t.group) sent = await this.sendGroupMessage(content, t.group, { threadRoot: t.threadRoot });
             else if (t.pm) sent = await this.sendPM(content, t.pm, { threadRoot: t.threadRoot });
-            else if (t.geohash) sent = await this.publishMessage(content, t.geohash, t.geohash, null, t.threadRoot);
+            else if (t.geohash) sent = await this.publishMessage(content, t.geohash, t.geohash, t.threadRoot);
             else throw new Error(this._mt("There's no open chat to send this to."));
             if (sent === false) throw new Error(this._mt("The message couldn't be published."));
             return true;

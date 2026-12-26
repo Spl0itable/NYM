@@ -93,6 +93,12 @@ const Map<String, List<String>> kStampedPrefs = {
   'botAnonEnabled': ['botAnonEnabled'],
   'botProModel': ['botProModel'],
   'streetDetail': ['streetDetail'],
+  'recentEmojis': ['recentEmojis'],
+  'coverTraffic': ['coverTraffic'],
+  'meshPrefer': ['meshPrefer'],
+  'meshGateway': ['meshGateway'],
+  'meshCover': ['meshCover'],
+  'meshWifi': ['meshWifi'],
 };
 
 final RegExp _event = RegExp(r'^[0-9a-f]{16}$');

@@ -63,6 +63,16 @@ Each released version corresponds to a tag on
 - Typing dots and read signals are shown only when they come from a Nymchat
   app, so other software can't flood you with fake ones. Polls, statuses and
   direct file transfers follow in February 2027.
+- The mesh switches moved from the mesh screen to a Mesh section in Settings.
+- Nymbot and the Nymchat developer carry the Nymchat icon with a small blue
+  check next to their name.
+- Settings shows when it last synced, and says so if it couldn't. Tap to retry.
+- Decoy Traffic and the mesh sending, sharing and Wi-Fi switches sync between
+  your devices.
+- The emoji sheet shows 24 recent emoji on phones, six to a row.
+- Network Stats shows how long you have been connected, in an even grid of six.
+- Replies in channels and on the mesh show as real quotes in the Bitchat app,
+  Nymbot's answers included.
 
 ### Fixed
 - Unread counts for private messages, groups, channels, threads and the bell now
@@ -72,6 +82,12 @@ Each released version corresponds to a tag on
 - Calls reconnect after a network change instead of dropping, and larger group
   calls use less data.
 - Two mesh messages sent at the same moment no longer lose one of them.
+- The unlock screen stays up while a duress PIN opens the decoy, instead of a
+  black screen with a spinner, and no first-run notice gives the decoy away.
+- Fixed faults that kept phones running Nymchat from finding each other on the
+  mesh, or from finding each other again after Bluetooth was turned off and on.
+- Settings, recent emoji and read chats reach your other devices again when you
+  are in many groups or one saved item can't be opened.
 
 ## [3.75.543] - 2026-08-26
 

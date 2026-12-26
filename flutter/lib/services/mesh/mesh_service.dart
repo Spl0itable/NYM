@@ -499,6 +499,14 @@ class MeshService {
       t.cancel();
     }
     _heldTimers.clear();
+    for (final t in _greeting.values) {
+      t.cancel();
+    }
+    _greeting.clear();
+    _soonTimer?.cancel();
+    _soonTimer = null;
+    _answered.clear();
+    _announceRows.clear();
     for (final t in _callUnacked.values) {
       t.cancel();
     }
@@ -853,8 +861,12 @@ class MeshService {
       timestamp: packet.timestamp,
       payload: packet.payload,
     );
+    final nearAnnounce = packet.type == MeshMessageType.announce &&
+        !packet.isRSR &&
+        packet.ttl >= MeshConstants.messageTtl;
     if (!_seen.checkAndAdd(key)) {
       _pendingRelays[key]?.heard.add(linkId);
+      if (nearAnnounce) _announcedOn(key, senderPeerID, linkId);
       debugLog
           ?.call('  ↳ deduped (seen) type=0x${packet.type.toRadixString(16)}');
       return false;
@@ -872,7 +884,18 @@ class MeshService {
     var unverified = false;
     switch (packet.type) {
       case MeshMessageType.announce:
+        _announceRows[key] = (ok: false, links: {});
+        while (_announceRows.length > 64) {
+          _announceRows.remove(_announceRows.keys.first);
+        }
         unverified = !await _handleAnnounce(packet, senderPeerID, rssi, linkId);
+        final row = _announceRows[key];
+        if (!unverified && row != null) {
+          _announceRows[key] = (ok: true, links: const {});
+          for (final l in row.links) {
+            _bindLink(senderPeerID, l);
+          }
+        }
         break;
       case MeshMessageType.boardPost:
         unverified = !await _handleNotice(packet);
@@ -892,7 +915,13 @@ class MeshService {
         unverified = !withheld && !await _verifiedFrom(packet, senderPeerID);
         break;
       case MeshMessageType.leave:
-        if (await _verifiedFrom(packet, senderPeerID)) _removePeer(senderPeerID);
+        if (await _verifiedFrom(packet, senderPeerID)) {
+          final near = _linkPeers[linkId]?.peerID == senderPeerID;
+          _removePeer(senderPeerID);
+          if (near && packet.ttl >= MeshConstants.messageTtl) {
+            unawaited(_control?.dropLink(linkId));
+          }
+        }
         break;
       case MeshMessageType.noiseHandshake:
         if (forUs) await _handleHandshake(senderPeerID, packet.payload);
@@ -962,6 +991,16 @@ class MeshService {
       gossip.onPublicPacketSeen(packet);
       // Persist on the tick; encoding per packet is too expensive.
       _gossipDirty = true;
+    }
+
+    if (reassembled &&
+        !withheld &&
+        !unverified &&
+        !directedToUs &&
+        !packet.isRSR &&
+        packet.type != MeshMessageType.leave &&
+        PacketPayloadLimits.isRelayableType(packet.type)) {
+      _relayToNarrowLinks(packet, linkId);
     }
 
     // Never relay packets addressed solely to us or directed packets we consumed.
@@ -1057,6 +1096,7 @@ class MeshService {
     if (!verified) return false;
     if (pin == null) _pinSigningKey(noiseHex, announcement.signingPublicKey);
 
+    final isNew = !(_peers[senderPeerID]?.isVerified ?? false);
     final peer =
         _peers.putIfAbsent(senderPeerID, () => MeshPeer(peerID: senderPeerID));
     peer.nickname = announcement.nickname;
@@ -1097,17 +1137,113 @@ class MeshService {
 
     peer.touch();
     _emitPeers();
+    _scheduleAnnounceSooner();
+    if (isNew) {
+      _announceSoon();
+    } else if (!packet.isRSR && packet.ttl >= MeshConstants.messageTtl) {
+      _answerAnnounce(peer, linkId);
+    }
     // Meeting a peer is when mail can move; unawaited so the announce path never stalls.
     unawaited(_courierEncounter(peer));
     if (_pendingPlaintext.containsKey(senderPeerID)) {
       unawaited(_startHandshake(senderPeerID));
     }
-    final linked = linkFor(senderPeerID) != null;
-    if (!wasLinked && linked) unawaited(_askHistory(senderPeerID));
-    if (!hadEvents && linked && peer.carriesEvents && !_ghosted) {
-      unawaited(_askEvents(senderPeerID));
-    }
+    _askOnLink(peer, wasLinked: wasLinked, hadEvents: hadEvents);
     return true;
+  }
+
+  void _askOnLink(MeshPeer peer,
+      {required bool wasLinked, required bool hadEvents}) {
+    final linked = linkFor(peer.peerID) != null;
+    if (!wasLinked && linked) unawaited(_askHistory(peer.peerID));
+    if (!hadEvents && linked && peer.carriesEvents && !_ghosted) {
+      unawaited(_askEvents(peer.peerID));
+    }
+  }
+
+  final Map<String, ({bool ok, Set<String> links})> _announceRows = {};
+
+  void _announcedOn(String key, String peerID, String linkId) {
+    final row = _announceRows[key];
+    if (row == null) return;
+    row.ok ? _bindLink(peerID, linkId) : row.links.add(linkId);
+  }
+
+  void _bindLink(String peerID, String linkId) {
+    final peer = _peers[peerID];
+    if (peer == null) return;
+    final wasLinked = linkFor(peerID) != null;
+    _linkPeers[linkId] = (peerID: peerID, at: _nowMs());
+    if (!wasLinked) {
+      peer.hops = 1;
+      _emitPeers();
+    }
+    _answerAnnounce(peer, linkId);
+    _askOnLink(peer,
+        wasLinked: wasLinked, hadEvents: peer.carriesEvents && wasLinked);
+  }
+
+  final Map<String, Timer> _greeting = {};
+  final Map<String, ({int count, int at})> _answered = {};
+
+  MeshLinkControl? get _control {
+    final t = _transport;
+    return t is MeshLinkControl ? t as MeshLinkControl : null;
+  }
+
+  bool _knowsUs(MeshPeer? peer) =>
+      peer?.directNeighbors
+          ?.any((n) => _sameBytes(n, identity.peerIdBytes)) ??
+      false;
+
+  void _greet(String linkId, [int step = 0]) {
+    _greeting.remove(linkId)?.cancel();
+    if (step >= MeshConstants.greetAfter.length) return;
+    if (step == 0) {
+      unawaited(_broadcastAnnounce(onlyLinkId: linkId));
+      _greet(linkId, 1);
+      return;
+    }
+    final gap =
+        MeshConstants.greetAfter[step] - MeshConstants.greetAfter[step - 1];
+    _greeting[linkId] = Timer(gap, () {
+      _greeting.remove(linkId);
+      if (!_running) return;
+      if (_transport is MeshLinkTransport && !_transportHas(linkId)) return;
+      final near = _linkPeers[linkId];
+      if (near != null && _knowsUs(_peers[near.peerID])) return;
+      unawaited(_broadcastAnnounce(onlyLinkId: linkId));
+      _greet(linkId, step + 1);
+    });
+  }
+
+  void _answerAnnounce(MeshPeer peer, String linkId) {
+    if (_knowsUs(peer) || _greeting.containsKey(linkId)) return;
+    final row = _answered[linkId];
+    if (row != null &&
+        (row.count >= MeshConstants.answersPerLink ||
+            _nowMs() - row.at < MeshConstants.answerGap.inMilliseconds)) {
+      return;
+    }
+    _answered[linkId] = (count: (row?.count ?? 0) + 1, at: _nowMs());
+    _greeting[linkId] =
+        Timer(Duration(milliseconds: 100 + _random.nextInt(300)), () {
+      _greeting.remove(linkId);
+      if (_running) unawaited(_broadcastAnnounce(onlyLinkId: linkId));
+    });
+  }
+
+  void _relayToNarrowLinks(BitchatPacket packet, String linkId) {
+    final control = _control;
+    final t = _transport;
+    final ttl = min(packet.ttl, MeshConstants.messageTtl) - 1;
+    if (control == null || t is! MeshLinkTransport || ttl < 1) return;
+    for (final l in (t as MeshLinkTransport).linkIds.toList()) {
+      if (l == linkId || control.maxFrame(l) >= MeshLinkControl.fullFrame) {
+        continue;
+      }
+      unawaited(_sendPacket(packet.copyWith(ttl: ttl), onlyLinkId: l));
+    }
   }
 
   /// bitchat public message: raw UTF-8, nickname from the announce, content-derived id.
@@ -1431,6 +1567,7 @@ class MeshService {
     if (inner == null || inner.type != fragment.originalType) return true;
     if (inner.isRSR && !packet.isRSR) return true;
     if (packet.isRSR) inner = inner.copyWith(isRSR: true);
+    if (packet.ttl < inner.ttl) inner = inner.copyWith(ttl: packet.ttl);
     return await _processPacket(inner, linkId, rssi, reassembled: true) ||
         isBitchatVerifyMeshPacket(inner);
   }
@@ -1478,9 +1615,13 @@ class MeshService {
   void _onLink(MeshLinkEvent event) {
     // Announce on a new link so the peer learns us immediately.
     if (event.change == MeshLinkChange.connected) {
-      unawaited(_broadcastAnnounce());
+      _answered.remove(event.linkId);
+      _greet(event.linkId);
+      _scheduleAnnounceSooner();
       return;
     }
+    _greeting.remove(event.linkId)?.cancel();
+    _answered.remove(event.linkId);
     final gone = _linkPeers.remove(event.linkId);
     if (gone != null && linkFor(gone.peerID) == null) {
       gossip.forgetPeer(gone.peerID);
@@ -1546,12 +1687,34 @@ class MeshService {
   static final Uint8List _capabilities = Uint8List.fromList([0x00, 0x01]);
 
   /// Jittered, load-adaptive announce gap against rhythm fingerprinting; stays under the stale timeout.
+  Timer? _soonTimer;
+
+  void _announceSoon() {
+    _soonTimer ??= Timer(Duration(milliseconds: 150 + _random.nextInt(500)), () {
+      _soonTimer = null;
+      if (!_running) return;
+      unawaited(_broadcastAnnounce());
+      _scheduleAnnounce();
+    });
+  }
+
+  void _scheduleAnnounceSooner() {
+    if (_announceGap != _announceBase) _scheduleAnnounce();
+  }
+
+  Duration? _announceGap;
+
+  Duration get _announceBase => _peers.isNotEmpty
+      ? MeshConstants.announceInterval
+      : _transport.connectedLinkCount > 0
+          ? MeshConstants.announceIntervalUnknown
+          : MeshConstants.announceIntervalIdle;
+
   void _scheduleAnnounce() {
     _announceTimer?.cancel();
     if (!_running) return;
-    final base = _peers.isEmpty
-        ? MeshConstants.announceIntervalIdle
-        : MeshConstants.announceInterval;
+    final base = _announceBase;
+    _announceGap = base;
     final spreadMs = MeshConstants.announceJitter.inMilliseconds;
     final jitterMs = _random.nextInt(spreadMs * 2 + 1) - spreadMs;
     var next = base + Duration(milliseconds: jitterMs);
@@ -1563,7 +1726,7 @@ class MeshService {
   }
 
   /// Broadcasts our announce; nickname, keys and nostrLink go out in clear, so only Ghost Mode cloaks them together.
-  Future<void> _broadcastAnnounce() async {
+  Future<void> _broadcastAnnounce({String? onlyLinkId}) async {
     if (!_running) return;
     final ghost = _ghosted;
     final direct = directPeers();
@@ -1594,7 +1757,7 @@ class MeshService {
       payload: payload,
       sign: true,
     );
-    await _sendPacket(packet);
+    await _sendPacket(packet, onlyLinkId: onlyLinkId);
   }
 
   // Diagnostics: ping / pong
@@ -2183,13 +2346,30 @@ class MeshService {
         return;
       }
     }
+    final control = _control;
+    if (control != null) {
+      final t = _transport;
+      final bySize = <int, List<String>>{};
+      for (final l in onlyLinkId != null
+          ? [onlyLinkId]
+          : t is MeshLinkTransport
+              ? (t as MeshLinkTransport).linkIds.toList()
+              : const <String>[]) {
+        if (l == exceptLinkId) continue;
+        (bySize[control.maxFrame(l)] ??= []).add(l);
+      }
+      if (bySize.keys.any((n) => n < MeshLinkControl.fullFrame)) {
+        await Future.wait([
+          for (final e in bySize.entries) _sendSized(packet, e.key, e.value)
+        ]);
+        return;
+      }
+    }
     final fragments = PacketFragmenter.fragment(packet);
     final paced = fragments.length > 1;
     for (var i = 0; i < fragments.length; i++) {
-      final t = fragments[i].type;
-      final bytes = fragments[i].toBytes(
-          padding: t == MeshMessageType.noiseHandshake ||
-              t == MeshMessageType.noiseEncrypted);
+      final bytes =
+          fragments[i].toBytes(padding: _padsType(fragments[i].type));
       if (bytes != null) {
         await _broadcast(bytes,
             exceptLinkId: exceptLinkId, onlyLinkId: onlyLinkId);
@@ -2199,6 +2379,27 @@ class MeshService {
       }
     }
   }
+
+  Future<void> _sendSized(
+      BitchatPacket packet, int limit, List<String> links) async {
+    final fragments = PacketFragmenter.fragment(packet,
+        limit: limit, padded: _padsType(packet.type));
+    for (var i = 0; i < fragments.length; i++) {
+      final bytes =
+          fragments[i].toBytes(padding: _padsType(fragments[i].type));
+      if (bytes != null) {
+        await Future.wait(
+            [for (final l in links) _broadcast(bytes, onlyLinkId: l)]);
+      }
+      if (i != fragments.length - 1) {
+        await Future<void>.delayed(MeshConstants.interFragmentDelay);
+      }
+    }
+  }
+
+  static bool _padsType(int type) =>
+      type == MeshMessageType.noiseHandshake ||
+      type == MeshMessageType.noiseEncrypted;
 
   Future<void> _broadcast(Uint8List? bytes,
       {String? exceptLinkId, String? onlyLinkId}) async {

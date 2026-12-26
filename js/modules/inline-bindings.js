@@ -56,6 +56,7 @@ window.filterSettings = function (query) {
     var sections = modal.querySelectorAll('.settings-section[data-section-key]');
     var anyResult = false;
     sections.forEach(function (sec) {
+        if (sec.classList.contains('nm-hidden')) return;
         var headerSpan = sec.querySelector('.settings-section-header span');
         var sectionTitle = headerSpan ? headerSpan.textContent.toLowerCase() : '';
         var sectionMatches = !!q && sectionTitle.indexOf(q) !== -1;
@@ -306,6 +307,8 @@ window.nymHaptic = function (kind) {
         'openRelayStats':             function () { window.openRelayStats(); },
         'openMeshPanel':              function () { nym().openMeshPanel(); nym().closeSidebar(); },
         'meshToggle':                 function () { nym().toggleMesh(); },
+        'settingsSyncNow':            function () { nym().settingsSyncNow(); },
+        'meshOpenSettings':           function () { window.openSettingsAt('mesh'); },
         'meshTogglePrefer':           function (_e, t) { nym().setMeshPrefer(!!t.checked); },
         'meshAddPeer':                function () { nym().addMeshPeer(); },
         'meshToggleGhost':            function () { var n = nym(); n.setMeshGhostMode(!(n._mesh && n._mesh.ghostEnabled)); },

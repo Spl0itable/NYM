@@ -45,6 +45,35 @@ class VaultBootUnlock extends ConsumerStatefulWidget {
   ConsumerState<VaultBootUnlock> createState() => _VaultBootUnlockState();
 }
 
+class VaultCover extends StatefulWidget {
+  const VaultCover({super.key, required this.theme, required this.pin});
+
+  final ThemeData theme;
+  final String pin;
+
+  @override
+  State<VaultCover> createState() => _VaultCoverState();
+}
+
+class _VaultCoverState extends State<VaultCover> {
+  late final _pw = TextEditingController(text: '0' * widget.pin.length);
+
+  @override
+  void dispose() {
+    _pw.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'Nymchat',
+        debugShowCheckedModeBanner: false,
+        theme: widget.theme,
+        themeAnimationStyle: AnimationStyle.noAnimation,
+        home: VaultGateView(controller: _pw, busy: true, autofocus: false),
+      );
+}
+
 class VaultLockedApp extends StatelessWidget {
   const VaultLockedApp({super.key, required this.app, required this.lock});
 
@@ -67,6 +96,7 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
 
   String? _error;
   bool _busy = false;
+  bool _passed = false;
   bool _invalidated = false;
   BiometricKind? _kind;
 
@@ -86,7 +116,9 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     final pin = ref.read(duressProvider)?.takeDuressPin();
     if (pin == null) return;
     _pw.text = pin;
+    _passed = _busy = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _busy = false;
       if (mounted) _unlock();
     });
   }
@@ -116,6 +148,7 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
       _error = null;
     });
     final vault = ref.read(identityVaultProvider);
+    final cover = _passed ? ref.read(duressProvider) : null;
     try {
       final Map<String, String> secrets;
       if (_isBiometric) {
@@ -128,7 +161,9 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
         secrets = await vault.unlock(password);
       }
       if (mounted) widget.onUnlocked(secrets);
+      _uncover(cover);
     } catch (e) {
+      _uncover(cover);
       if (!mounted) return;
       if (!_isBiometric && _pw.text.isNotEmpty) {
         final duress = ref.read(duressProvider);
@@ -150,6 +185,11 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
       });
       if (invalidated) await _forget();
     }
+  }
+
+  void _uncover(DuressHost? host) {
+    if (host == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => host.duressSettled());
   }
 
   static String _messageOf(Object e) {
@@ -232,10 +272,59 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return GateTheme(child: _gateBody(context.nym.gate, _isBiometric));
+  bool _panicking = false;
+
+  void _panic() {
+    if (_panicking) return;
+    _panicking = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    startLockScreenPanic(context, ref, onComplete: widget.onForget);
   }
+
+  @override
+  Widget build(BuildContext context) => VaultGateView(
+        controller: _pw,
+        biometric: _isBiometric,
+        kind: _kind,
+        invalidated: _invalidated,
+        busy: _busy,
+        error: _error,
+        autofocus: !_passed,
+        onUnlock: _unlock,
+        onForget: _forget,
+        onPanic: _panic,
+      );
+}
+
+class VaultGateView extends StatelessWidget {
+  const VaultGateView({
+    super.key,
+    required this.controller,
+    this.biometric = false,
+    this.kind,
+    this.invalidated = false,
+    this.busy = false,
+    this.error,
+    this.autofocus = true,
+    this.onUnlock,
+    this.onForget,
+    this.onPanic,
+  });
+
+  final TextEditingController controller;
+  final bool biometric;
+  final BiometricKind? kind;
+  final bool invalidated;
+  final bool busy;
+  final String? error;
+  final bool autofocus;
+  final VoidCallback? onUnlock;
+  final VoidCallback? onForget;
+  final VoidCallback? onPanic;
+
+  @override
+  Widget build(BuildContext context) =>
+      GateTheme(child: _gateBody(context.nym.gate, biometric));
 
   Widget _gateBody(NymColors c, bool isBio) {
     return Material(
@@ -260,19 +349,10 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     );
   }
 
-  bool _panicking = false;
-
-  void _panic() {
-    if (_panicking) return;
-    _panicking = true;
-    FocusManager.instance.primaryFocus?.unfocus();
-    startLockScreenPanic(context, ref, onComplete: widget.onForget);
-  }
-
   Widget _wordmark() {
     return PanicHoldDetector(
       key: const Key('vaultWordmarkPanic'),
-      onHold: _panic,
+      onHold: () => onPanic?.call(),
       child: const Padding(
         padding: EdgeInsets.only(bottom: NymSpace.s6),
         child: NymchatWordmark(),
@@ -342,22 +422,22 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
       };
 
   Widget _primary(bool isBio) {
-    final kind = _kind ?? BiometricKind.generic;
-    final bio = isBio && !_invalidated;
+    final shown = kind ?? BiometricKind.generic;
+    final bio = isBio && !invalidated;
     return GateButton.primary(
-      label: _invalidated
+      label: invalidated
           ? tr("Can't unlock?")
           : isBio
-              ? _bioButton(kind)
+              ? _bioButton(shown)
               : tr('Unlock'),
-      icon: bio ? _bioIcon(kind) : null,
-      labelOpacity: bio && _kind == null ? 0 : 1,
-      busy: _busy,
-      onTap: _busy
+      icon: bio ? _bioIcon(shown) : null,
+      labelOpacity: bio && kind == null ? 0 : 1,
+      busy: busy,
+      onTap: busy
           ? null
-          : _invalidated
-              ? _forget
-              : _unlock,
+          : invalidated
+              ? onForget
+              : onUnlock,
     );
   }
 
@@ -367,8 +447,8 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
       _title(c, tr('Unlock your identity')),
       if (isBio)
         Opacity(
-          opacity: _kind == null ? 0 : 1,
-          child: _lede(c, _bioLede(_kind ?? BiometricKind.generic)),
+          opacity: kind == null ? 0 : 1,
+          child: _lede(c, _bioLede(kind ?? BiometricKind.generic)),
         )
       else
         _lede(
@@ -380,36 +460,36 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
         ModalChrome.focusRing(
           c,
           child: TextField(
-            controller: _pw,
-            autofocus: true,
+            controller: controller,
+            autofocus: autofocus,
             obscureText: true,
-            enabled: !_busy,
+            enabled: !busy,
             keyboardType: TextInputType.visiblePassword,
-            onSubmitted: (_) => _unlock(),
+            onSubmitted: (_) => onUnlock?.call(),
             decoration: ModalChrome.inputDecoration(c, tr('Password or PIN')),
             style: TextStyle(color: c.inputText, fontSize: 15),
           ),
         ),
-      if (_error != null)
+      if (error != null)
         Padding(
           padding: const EdgeInsets.only(top: 10),
           child: Text(
-            _error!,
+            error!,
             textAlign: TextAlign.center,
             style: TextStyle(color: c.danger, fontSize: NymType.md, height: 1.4),
           ),
         ),
       const SizedBox(height: 16),
       _primary(isBio),
-      if (!_invalidated) ...[
+      if (!invalidated) ...[
         const SizedBox(height: 8),
         GateButton(
           label:
               isBio ? tr("Can't unlock?") : tr('Forgot your password or PIN?'),
-          onTap: _busy ? null : _forget,
+          onTap: busy ? null : onForget,
         ),
       ],
-      if (_busy)
+      if (busy)
         Padding(
           padding: const EdgeInsets.only(top: 12),
           child: Text(

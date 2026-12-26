@@ -61,10 +61,7 @@ class MeshCarry {
       .read(keyValueStoreProvider)
       .getBool(StorageKeys.meshGatewayOff);
 
-  void setGateway(bool on) {
-    unawaited(_ref
-        .read(keyValueStoreProvider)
-        .setBool(StorageKeys.meshGatewayOff, !on));
+  void gatewayChanged() {
     unawaited(service.announceNow());
     _gatewayTick();
     onChanged();
@@ -73,8 +70,7 @@ class MeshCarry {
   bool get coverOn =>
       _ref.read(keyValueStoreProvider).getBool(StorageKeys.meshCover);
 
-  Future<void> setCover(bool on) async {
-    await _ref.read(keyValueStoreProvider).setBool(StorageKeys.meshCover, on);
+  void coverChanged() {
     service.coverChanged();
     onChanged();
   }
@@ -82,9 +78,8 @@ class MeshCarry {
   bool get boxOn =>
       _ref.read(keyValueStoreProvider).getBool(StorageKeys.meshBox);
 
-  Future<void> setBox(bool on) async {
-    await _ref.read(keyValueStoreProvider).setBool(StorageKeys.meshBox, on);
-    service.events.becomeBox(on);
+  void boxChanged() {
+    service.events.becomeBox(boxOn);
     unawaited(service.announceNow());
     onChanged();
   }

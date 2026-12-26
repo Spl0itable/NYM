@@ -37,6 +37,19 @@ class MeshConstants {
   /// Slower announce while no peer is known, saving battery and exposure.
   static const Duration announceIntervalIdle = Duration(seconds: 90);
 
+  static const Duration announceIntervalUnknown = Duration(seconds: 12);
+
+  static const List<Duration> greetAfter = [
+    Duration.zero,
+    Duration(milliseconds: 400),
+    Duration(milliseconds: 1500),
+    Duration(seconds: 5),
+    Duration(seconds: 12),
+  ];
+
+  static const Duration answerGap = Duration(seconds: 3);
+  static const int answersPerLink = 3;
+
   static const Duration fragmentTimeout = Duration(seconds: 30);
 
   /// Random relay jitter bounds, avoiding synchronized flooding.

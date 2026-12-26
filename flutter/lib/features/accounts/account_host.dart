@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/storage_keys.dart';
+import '../../core/theme/nym_colors.dart';
+import '../../core/theme/nym_theme.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../services/nostr/nostr_service.dart';
 import '../../services/notification_service.dart';
@@ -16,6 +18,7 @@ import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../i18n/i18n.dart';
 import '../identity/duress.dart';
+import '../identity/vault_boot_unlock.dart' show VaultCover;
 import '../toasts/toast_center.dart';
 import 'account_logic.dart';
 import 'account_runtime.dart';
@@ -51,6 +54,7 @@ abstract class DuressHost {
   DuressStore get duress;
   Future<bool> duressTry(String pin);
   String? takeDuressPin();
+  void duressSettled();
 }
 
 final duressProvider = Provider<DuressHost?>((ref) {
@@ -156,9 +160,51 @@ class AccountSession extends ChangeNotifier
     final hit = await duress.find(pin);
     if (hit == null || _busy) return false;
     _duressPin = pin;
-    final ok = await _execute(duress.planFor(hit));
-    if (!ok) _duressPin = null;
+    _look = _readLook();
+    _coverPin = pin;
+    var ok = false;
+    try {
+      ok = await _execute(duress.planFor(hit));
+    } finally {
+      if (!ok) {
+        _duressPin = null;
+        duressSettled();
+      }
+    }
+    _coverTimer?.cancel();
+    if (_coverPin != null && !_disposed) {
+      _coverTimer = Timer(const Duration(seconds: 20), duressSettled);
+    }
     return ok;
+  }
+
+  ThemeData? _look;
+  String? _coverPin;
+  Timer? _coverTimer;
+
+  ThemeData? get look => _look;
+
+  String? get coverPin => _coverPin;
+
+  ThemeData? _readLook() {
+    try {
+      final c = _container;
+      return c == null
+          ? _look
+          : buildNymThemeData(c.read(nymColorsProvider),
+              a11y: c.read(nymA11yProvider));
+    } catch (_) {
+      return _look;
+    }
+  }
+
+  @override
+  void duressSettled() {
+    _coverTimer?.cancel();
+    _coverTimer = null;
+    if (_coverPin == null) return;
+    _coverPin = null;
+    if (!_disposed) notifyListeners();
   }
 
   final AccountRuntime runtime;
@@ -187,6 +233,7 @@ class AccountSession extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _coverTimer?.cancel();
     if (_watch != null) runtime.changes.removeListener(_onIndexChanged);
     _watch?.stopAll();
     _container?.dispose();
@@ -241,6 +288,7 @@ class AccountSession extends ChangeNotifier
           } catch (_) {}
         }
         seen = NostrService.recentProcessedWraps(InactiveProbe.seenCap);
+        _look = _readLook();
         _prefs?.revoke();
         _container = null;
         if (!_disposed) notifyListeners();
@@ -505,11 +553,27 @@ class _AccountHostState extends State<AccountHost>
       listenable: widget.session,
       builder: (context, _) {
         final c = widget.session.container;
-        if (c == null) return const _SwitchingScreen();
-        return UncontrolledProviderScope(
-          key: ValueKey(widget.session.generation),
-          container: c,
-          child: _AccountReporter(child: widget.builder()),
+        final look = widget.session.look;
+        final pin = widget.session.coverPin;
+        return Stack(
+          textDirection: TextDirection.ltr,
+          fit: StackFit.expand,
+          children: [
+            if (c != null)
+              UncontrolledProviderScope(
+                key: ValueKey(widget.session.generation),
+                container: c,
+                child: _AccountReporter(child: widget.builder()),
+              )
+            else if (pin == null || look == null)
+              _SwitchingScreen(look: look),
+            if (pin != null && look != null)
+              VaultCover(
+                key: const ValueKey('vaultCover'),
+                theme: look,
+                pin: pin,
+              ),
+          ],
         );
       },
     );
@@ -517,19 +581,25 @@ class _AccountHostState extends State<AccountHost>
 }
 
 class _SwitchingScreen extends StatelessWidget {
-  const _SwitchingScreen();
+  const _SwitchingScreen({this.look});
+
+  final ThemeData? look;
 
   @override
   Widget build(BuildContext context) {
-    return const Directionality(
+    final c = look?.extension<NymColors>();
+    return Directionality(
       textDirection: TextDirection.ltr,
       child: ColoredBox(
-        color: Color(0xFF000000),
+        color: c?.bg ?? const Color(0xFF000000),
         child: Center(
           child: SizedBox(
             width: 28,
             height: 28,
-            child: CircularProgressIndicator(strokeWidth: 2),
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: c?.primary ?? const Color(0xFFFFFFFF),
+            ),
           ),
         ),
       ),

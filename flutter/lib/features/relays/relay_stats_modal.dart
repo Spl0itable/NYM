@@ -507,7 +507,11 @@ class _RelayStatsModalState extends ConsumerState<RelayStatsModal> {
                       onUseProxy: _useProxy,
                     ),
                     const SizedBox(height: 12),
-                    _Cards(connected: connected, stats: stats),
+                    _Cards(
+                      connected: connected,
+                      sinceMs: ref.read(appStateProvider).onlineSinceMs,
+                      stats: stats,
+                    ),
                     const SizedBox(height: 14),
                     _ThroughputSection(
                       history: stats?.throughputHistory ?? const [],
@@ -988,8 +992,10 @@ class _ModeButtonState extends State<_ModeButton> {
 }
 
 class _Cards extends StatelessWidget {
-  const _Cards({required this.connected, required this.stats});
+  const _Cards(
+      {required this.connected, required this.sinceMs, required this.stats});
   final int connected;
+  final int sinceMs;
 
   /// Null before boot; untracked metrics then show `--`, `0` or `0 B`.
   final RelayStats? stats;
@@ -1004,9 +1010,11 @@ class _Cards extends StatelessWidget {
     final dataIn = stats != null ? formatBytes(stats!.bytesReceived) : '0 B';
     final dataOut = stats != null ? formatBytes(stats!.bytesSent) : '0 B';
 
-    // 5 columns, 3 at ≤480px.
-    final columns =
-        MediaQuery.sizeOf(context).width <= _kMobileMaxWidth ? 3 : 5;
+    final uptime = sinceMs > 0
+        ? formatUptime(DateTime.now().millisecondsSinceEpoch - sinceMs)
+        : '--';
+
+    const columns = 3;
     return LayoutBuilder(builder: (context, cons) {
       const gap = 6.0;
       final cardW = (cons.maxWidth - gap * (columns - 1)) / columns;
@@ -1015,6 +1023,7 @@ class _Cards extends StatelessWidget {
         runSpacing: gap,
         children: [
           _StatCard(width: cardW, value: '$connected', label: tr('Connected')),
+          _StatCard(width: cardW, value: uptime, label: tr('Uptime')),
           _StatCard(width: cardW, value: latency, label: tr('Avg Latency')),
           _StatCard(width: cardW, value: events, label: tr('Events')),
           _StatCard(width: cardW, value: dataIn, label: tr('Data In')),
@@ -1028,6 +1037,15 @@ class _Cards extends StatelessWidget {
 /// Switches to `X.Xk` only past 9999.
 String _abbreviateCount(int n) =>
     n > 9999 ? '${(n / 1000).toStringAsFixed(1)}k' : '$n';
+
+String formatUptime(int ms) {
+  final s = ms < 0 ? 0 : ms ~/ 1000;
+  if (s < 60) return '${s}s';
+  final m = s ~/ 60;
+  if (m < 60) return '${m}m';
+  final h = m ~/ 60;
+  return h < 24 ? '${h}h ${m % 60}m' : '${h ~/ 24}d ${h % 24}h';
+}
 
 /// `N B`, `X.X KB`, `X.X MB`, else `X.XX GB` (binary units).
 String formatBytes(int b) {

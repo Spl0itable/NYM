@@ -229,11 +229,45 @@ class MeshController extends StateNotifier<MeshUiState> {
   bool get wifiOn =>
       !_ref.read(keyValueStoreProvider).getBool(StorageKeys.meshWifiOff);
 
-  Future<void> setWifi(bool on) async {
+  bool get gatewayOn =>
+      !_ref.read(keyValueStoreProvider).getBool(StorageKeys.meshGatewayOff);
+  bool get coverOn =>
+      _ref.read(keyValueStoreProvider).getBool(StorageKeys.meshCover);
+  bool get boxOn =>
+      _ref.read(keyValueStoreProvider).getBool(StorageKeys.meshBox);
+
+  void _noted(String name, bool fromSync) {
+    if (!fromSync) _ref.read(settingsProvider.notifier).notePrefChanged(name);
+  }
+
+  Future<void> setGateway(bool on, {bool fromSync = false}) async {
+    await _ref
+        .read(keyValueStoreProvider)
+        .setBool(StorageKeys.meshGatewayOff, !on);
+    _carry?.gatewayChanged();
+    state = state.copyWith(gatewayOn: on);
+    _noted('meshGateway', fromSync);
+  }
+
+  Future<void> setCover(bool on, {bool fromSync = false}) async {
+    await _ref.read(keyValueStoreProvider).setBool(StorageKeys.meshCover, on);
+    _carry?.coverChanged();
+    state = state.copyWith(coverOn: on);
+    _noted('meshCover', fromSync);
+  }
+
+  Future<void> setBox(bool on) async {
+    await _ref.read(keyValueStoreProvider).setBool(StorageKeys.meshBox, on);
+    _carry?.boxChanged();
+    state = state.copyWith(boxOn: on);
+  }
+
+  Future<void> setWifi(bool on, {bool fromSync = false}) async {
     await _ref
         .read(keyValueStoreProvider)
         .setBool(StorageKeys.meshWifiOff, !on);
     state = state.copyWith(wifiOn: on);
+    _noted('meshWifi', fromSync);
     await restart();
   }
 

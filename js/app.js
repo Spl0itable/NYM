@@ -3886,8 +3886,14 @@ function restorePqRootFromBackup(code) {
             if (verdict !== 'ok') { resolve(verdict); return; }
             resolve(linkPqRootCode(trimmed) ? 'linked' : 'invalid');
         };
-        if (typeof nym._pqWhenRootSettles === 'function') nym._pqWhenRootSettles(run);
-        else run();
+        const until = Date.now() + 300000;
+        const poll = () => {
+            const settled = typeof nym.pqRootSettled !== 'function' || nym.pqRootSettled();
+            if (settled || nym.pubkey !== pubkey) { run(); return; }
+            if (Date.now() > until) { resolve('skipped'); return; }
+            setTimeout(poll, 500);
+        };
+        poll();
     });
 }
 window.restorePqRootFromBackup = restorePqRootFromBackup;
@@ -4554,6 +4560,7 @@ async function showSettings() {
 
     const coverToggle = document.getElementById('coverTrafficToggle');
     if (coverToggle && typeof nym.coverTrafficOn === 'function') coverToggle.checked = nym.coverTrafficOn();
+    if (typeof nym._syncMeshSettings === 'function') nym._syncMeshSettings();
     const typingIndicatorsSel = document.getElementById('typingIndicatorsSelect');
     if (typingIndicatorsSel) {
         const scope = nym.settings.typingIndicatorsScope;
@@ -4646,6 +4653,7 @@ async function showSettings() {
     refreshAppCacheSize();
 
     document.getElementById('settingsModal').classList.add('active');
+    if (typeof nym.settingsSyncOpened === 'function') nym.settingsSyncOpened();
 }
 
 // Format a byte count into a short human-readable string (e.g. 1.2 MB).
@@ -5016,7 +5024,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1185;
+const NYMCHAT_BUILD = 1186;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -7196,6 +7204,12 @@ async function applyNostrSettings(s, opts) {
     if (typeof s.streetDetail === 'boolean' && typeof nym._applySyncedStreetDetail === 'function') {
         try { nym._applySyncedStreetDetail(s.streetDetail); } catch (_) { }
     }
+    if (typeof s.coverTraffic === 'boolean' && typeof nym.setCoverTraffic === 'function') {
+        try { nym.setCoverTraffic(s.coverTraffic, true); } catch (_) { }
+    }
+    if (typeof nym.applySyncedMeshSettings === 'function') {
+        try { nym.applySyncedMeshSettings(s); } catch (_) { }
+    }
 
     if (s.encryptAtRestPreferred === true) {
         try { localStorage.setItem('nym_encrypt_at_rest_pref', '1'); } catch (_) { }
@@ -7651,8 +7665,11 @@ async function applyNostrSettings(s, opts) {
         if (typeof nym._refreshEmojiFavoritesInPlace === 'function') nym._refreshEmojiFavoritesInPlace();
     }
 
-    if (Array.isArray(s.recentEmojis) && s.recentEmojis.length > 0) {
-        nym.recentEmojis = nym.sanitizeRecentEmojis([...s.recentEmojis, ...(nym.recentEmojis || [])]);
+    const olderRecents = !Array.isArray(s.recentEmojis) && Array.isArray(gateIn.recentEmojis);
+    const remoteRecents = olderRecents ? gateIn.recentEmojis : s.recentEmojis;
+    if (Array.isArray(remoteRecents) && remoteRecents.length > 0) {
+        const own = nym.recentEmojis || [];
+        nym.recentEmojis = nym.sanitizeRecentEmojis(olderRecents ? [...own, ...remoteRecents] : [...remoteRecents, ...own]);
         try { localStorage.setItem('nym_recent_emojis', JSON.stringify(nym.recentEmojis)); } catch (_) { }
     }
 
@@ -8634,12 +8651,18 @@ function closeRelayStatsModal() {
 let _rsSampleInterval = null;
 let _rsRenderInterval = null;
 
+function noteOnline(s) {
+    if (!nym._anyRelayOpen()) s.onlineSince = 0;
+    else if (!s.onlineSince) s.onlineSince = Date.now();
+}
+
 function startRelayStatsSampling() {
     if (_rsSampleInterval) return;
     _rsSampleInterval = setInterval(() => {
-        if (document.hidden) return;
         if (typeof nym === 'undefined') return;
         const s = nym.relayStats;
+        noteOnline(s);
+        if (document.hidden) return;
         s.throughputHistory.push(s.eventsThisSecond);
         if (s.throughputHistory.length > 60) s.throughputHistory.shift();
         s.eventsThisSecond = 0;
@@ -8662,6 +8685,16 @@ function formatBytes(b) {
     if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
     if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
     return (b / 1073741824).toFixed(2) + ' GB';
+}
+
+function formatUptime(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60) return s + 's';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + 'm';
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + 'h ' + (m % 60) + 'm';
+    return Math.floor(h / 24) + 'd ' + (h % 24) + 'h';
 }
 
 function renderRelayStats() {
@@ -8732,6 +8765,9 @@ function renderRelayStats() {
     const elDataOut = document.getElementById('rsDataOut');
 
     if (elConn) elConn.textContent = connected;
+    noteOnline(s);
+    const elUp = document.getElementById('rsUptime');
+    if (elUp) elUp.textContent = s.onlineSince ? formatUptime(Date.now() - s.onlineSince) : '--';
     if (elLat) elLat.textContent = avgLat !== null ? avgLat + 'ms' : '--';
     if (elEvt) elEvt.textContent = s.totalEvents > 9999 ? (s.totalEvents / 1000).toFixed(1) + 'k' : s.totalEvents;
     if (elData) elData.textContent = formatBytes(s.bytesReceived);

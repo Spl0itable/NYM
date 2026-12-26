@@ -4551,7 +4551,7 @@ body.a11y-contrast.light-mode {
 
 .relay-stats-cards {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     gap: 6px;
     margin-bottom: 16px;
     padding: 0 4px;
@@ -7415,6 +7415,12 @@ body.light-mode .mesh-row.mesh-tappable:hover {
 
 #pickerSheetModal .in-sheet .emoji-grid {
     grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
+}
+
+@media (max-width: 600px) {
+    #pickerSheetModal .in-sheet .emoji-grid {
+        grid-template-columns: repeat(6, 1fr);
+    }
 }
 
 #pickerSheetModal .in-sheet .emoji-option {

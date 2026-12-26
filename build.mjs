@@ -265,7 +265,7 @@ async function run() {
     'js/modules/columns.js', 'js/modules/threads.js', 'js/modules/key-backup.js',
     'js/modules/passkey-backup.js',
     'js/modules/mesh/mesh-protocol.js', 'js/modules/mesh/mesh-crypto.js', 'js/modules/mesh/mesh-transport.js', 'js/modules/mesh/mesh-courier.js', 'js/modules/mesh/mesh-sync.js', 'js/modules/mesh/mesh-extras.js', 'js/modules/mesh/mesh-route-exchange.js', 'js/modules/mesh/mesh-notices.js', 'js/modules/mesh/mesh-topology.js', 'js/modules/mesh/mesh-events.js', 'js/modules/mesh/mesh-cover.js', 'js/modules/mesh/mesh-links.js', 'js/modules/mesh/mesh-service.js', 'js/modules/mesh/mesh-ui.js', 'js/modules/mesh/mesh-offline-ui.js', 'js/modules/mesh/mesh-outbox.js',
-    'js/vendor/qrcode.min.js', 'images/nym-qr-mark.png', 'js/vendor/jsqr.min.js',
+    'js/vendor/qrcode.min.js', 'images/nym-qr-mark.png', 'images/nym-badge.png', 'js/vendor/jsqr.min.js',
   ];
   const precache = criticalSources
     .map((rel) => assetMap.get(rel))

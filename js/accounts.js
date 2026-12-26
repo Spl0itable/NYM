@@ -14,7 +14,7 @@
 
     const DEVICE_KEYS = new Set([
         'nym_connection_mode', 'nym_relay_url', 'nym_relay_direct_mode', 'nym_relay_direct_ack', 'nym_relay_fallback_notice_off',
-        'nym_mesh_ghost_mode', 'nym_mesh_enabled', 'nym_mesh_prefer', 'nym_mesh_cover', 'nym_mesh_box', 'nym_cover_traffic', 'nym_tor', 'nym_attest_authority', 'nym_sidebar_section_collapsed',
+        'nym_mesh_ghost_mode', 'nym_mesh_enabled', 'nym_mesh_box', 'nym_tor', 'nym_attest_authority', 'nym_sidebar_section_collapsed',
         'nym_settings_sections_collapsed', 'nym_settings_sections_split', 'nym_global_emoji_blocks', 'nym_global_emoji_block_urls', 'nym_global_pm_blocks', 'nym_global_channel_blocks',
         'nym_screen_security', 'nym_incognito_keyboard', 'nym_background_connectivity'
     ]);

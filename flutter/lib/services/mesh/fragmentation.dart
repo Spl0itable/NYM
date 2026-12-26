@@ -11,14 +11,17 @@ class PacketFragmenter {
   const PacketFragmenter._();
 
   /// Returns [packet] when it fits, else its fragments, or empty when it cannot be fragmented.
-  static List<BitchatPacket> fragment(BitchatPacket packet) {
-    if (packet.type == MeshMessageType.fragment) return [packet];
-
-    final fullData = packet.toBytes(padding: false);
-    if (fullData == null) return const [];
-    if (fullData.length <= MeshConstants.fragmentSizeThreshold) {
-      return [packet];
+  static List<BitchatPacket> fragment(BitchatPacket packet,
+      {int limit = MeshConstants.fragmentSizeThreshold, bool padded = false}) {
+    final small = limit < MeshConstants.fragmentSizeThreshold;
+    final fullData = packet.toBytes(padding: small && padded);
+    if (packet.type == MeshMessageType.fragment) {
+      return small && fullData != null && fullData.length > limit
+          ? const []
+          : [packet];
     }
+    if (fullData == null) return const [];
+    if (fullData.length <= limit) return [packet];
 
     final hasRoute = packet.route != null && packet.route!.isNotEmpty;
     final headerSize = hasRoute ? 15 : 13;
@@ -32,7 +35,7 @@ class PacketFragmenter {
         routeSize +
         fragmentHeaderSize +
         paddingBuffer;
-    var maxDataSize = MeshConstants.fragmentSizeThreshold - overhead;
+    var maxDataSize = limit - overhead;
     if (maxDataSize > MeshConstants.maxFragmentSize) {
       maxDataSize = MeshConstants.maxFragmentSize;
     }
@@ -47,7 +50,7 @@ class PacketFragmenter {
       chunks.add(Uint8List.sublistView(fullData, offset, end));
     }
     // bitchat caps reassembly at 256 fragments per id.
-    if (chunks.length > 256) return const [];
+    if (chunks.length > (small ? 1024 : 256)) return const [];
 
     final out = <BitchatPacket>[];
     for (var i = 0; i < chunks.length; i++) {

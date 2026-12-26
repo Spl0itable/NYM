@@ -7,6 +7,7 @@ class StorageKeys {
   static const pqEpoch = 'nym_pq_epoch';
   static const pqDeviceId = 'nym_pq_device_id';
   static const pqUpgradeNotice = 'nym_pq_upgrade_notice';
+  static const pqNoticeQuiet = 'nym_pq_notice_quiet';
   static const pqUpgradeSeen = 'nym_pq_upgrade_seen';
 
   /// Post-quantum root secret: nsec-grade key material, so it lives in secure storage via [SecretKeys.all].
@@ -248,6 +249,7 @@ class StorageKeys {
   static const emojiPackFavorites = 'nym_emoji_pack_favorites';
   static const emojiCategoryFavorites = 'nym_emoji_category_favorites';
   static const recentEmojis = 'nym_recent_emojis';
+  static const settingsSyncedAt = 'nym_settings_synced_at';
   static const favoriteGifs = 'nym_favorite_gifs';
 
   // Bot / shop

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart' show StringCharacters;
@@ -407,6 +408,52 @@ QuoteHead? parseQuoteHead(String line) {
     }
   }
   return cand ?? fb;
+}
+
+const int _quoteLineBytes = 1000;
+const int _quoteShortChars = 80;
+const int _quoteShortBytes = 160;
+const int _quoteShortTotal = 255;
+
+int _utf8Len(String s) => utf8.encode(s).length;
+
+String _cutSnippet(String s, int? chars, int bytes) {
+  final all = s.runes.toList();
+  if ((chars == null || all.length <= chars) && _utf8Len(s) <= bytes) return s;
+  final out = StringBuffer();
+  var used = 0;
+  for (var i = 0; i < all.length && (chars == null || i < chars - 1); i++) {
+    final ch = String.fromCharCode(all[i]);
+    final n = _utf8Len(ch);
+    if (used + n > bytes - 3) break;
+    out.write(ch);
+    used += n;
+  }
+  out.write('\u2026');
+  return out.toString();
+}
+
+String lineQuote(String text, {bool short = false}) {
+  if (!text.startsWith('> @')) return text;
+  final lines = text.split('\n');
+  final h = parseQuoteHead(lines.first);
+  if (h == null) return text;
+  var i = 1;
+  final parts = [h.body];
+  while (i < lines.length && lines[i].startsWith('>')) {
+    parts.add(lines[i++].replaceFirst(RegExp(r'^>\s?'), ''));
+  }
+  final head =
+      '${lines.first.substring(0, lines.first.length - h.body.length).trimRight()} ';
+  final full = parts.join(' ').trim();
+  final rest = lines.skip(i).join('\n').trim();
+  String make(String s) =>
+      '${(head + s).trimRight()}${rest.isEmpty ? '' : '\n\n$rest'}';
+  var snippet = _cutSnippet(full, null, _quoteLineBytes);
+  if (short && _utf8Len(make(snippet)) > _quoteShortTotal) {
+    snippet = _cutSnippet(full, _quoteShortChars, _quoteShortBytes);
+  }
+  return parts.length == 1 && snippet == full ? text : make(snippet);
 }
 
 List<String> quoteHeadLabels(String text) => [

@@ -4453,7 +4453,6 @@ Object.assign(NYM.prototype, {
 
         const savedQuote = this.pendingQuote ? { author: this.pendingQuote.author, text: this.pendingQuote.text, fullText: this.pendingQuote.fullText } : null;
         const quoteSource = (this.pendingQuote && this.pendingQuote.sourceId) || '';
-        const quoteData = savedQuote;
         const rawInput = content;
 
         const threadRoot = (typeof this._threadRootForSend === 'function')
@@ -4483,6 +4482,14 @@ Object.assign(NYM.prototype, {
             this.clearQuoteReply();
         }
 
+        let meshPmContent = content;
+        if (!content.startsWith('/')) {
+            if (meshPm) meshPmContent = window.NymNickParse.lineQuote(content, true);
+            if (!this.inPMMode && this.currentGeohash) {
+                content = meshOnly ? window.NymNickParse.lineQuote(content) : this.channelQuote(content, this.currentGeohash);
+            }
+        }
+
         this.commandHistory.push(content);
         this.historyIndex = this.commandHistory.length;
         if (window.nymHaptic) window.nymHaptic('light');
@@ -4503,8 +4510,8 @@ Object.assign(NYM.prototype, {
                     channelClaim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
                     await this.sendGroupMessage(content, this.currentGroup, { threadRoot, claim: channelClaim });
                 } else if (this.inPMMode && this.currentPM && meshPm
-                    && (pmRoute !== 'meshFirst' || (typeof this.meshPmFits === 'function' && this.meshPmFits(content)))) {
-                    await this.sendPMOverMesh(content, this.currentPM, meshPm, { failover: true, threadRoot });
+                    && (pmRoute !== 'meshFirst' || (typeof this.meshPmFits === 'function' && this.meshPmFits(meshPmContent)))) {
+                    await this.sendPMOverMesh(meshPmContent, this.currentPM, meshPm, { failover: true, threadRoot });
                 } else if (this.inPMMode && this.currentPM) {
                     channelClaim = typeof this._claimChannelKey === 'function' ? this._claimChannelKey() : null;
                     await this.sendPM(content, this.currentPM, { threadRoot, claim: channelClaim, quoteSource });
@@ -4517,7 +4524,7 @@ Object.assign(NYM.prototype, {
                         const baseOpts = channelClaim ? { claim: channelClaim } : null;
                         const pubOpts = typeof this.meshChannelPublishOpts === 'function'
                             ? await this.meshChannelPublishOpts(this.currentGeohash, content, baseOpts) : baseOpts;
-                        await this.publishMessage(content, this.currentGeohash, this.currentGeohash, quoteData, threadRoot, pubOpts);
+                        await this.publishMessage(content, this.currentGeohash, this.currentGeohash, threadRoot, pubOpts);
                     }
                     // Use rawInput for trigger detection, since the quote prepend may hide the prefix.
                     const ownInput = rawInput.replace(/^>.*$/gm, '>');
