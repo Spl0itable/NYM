@@ -137,5 +137,10 @@ class MultiMeshTransport
   }
 
   @override
+  Future<void> dropRepeats(String linkId, Iterable<String> others) async {
+    if (radio case final MeshLinkControl r) await r.dropRepeats(linkId, others);
+  }
+
+  @override
   Future<void> openSystemSettings() => radio.openSystemSettings();
 }

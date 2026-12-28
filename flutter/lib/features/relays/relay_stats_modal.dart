@@ -581,10 +581,10 @@ class _RelayStatsModalState extends ConsumerState<RelayStatsModal> {
                     _TogglePanel(
                       title: tr('Using too much data?'),
                       semanticLabel: tr('Low Data Mode'),
-                      hint: tr('Enable Low Data Mode to connect only to '
-                          'the default relays, load geo relays only for '
-                          'the channels you open, and count people online '
-                          'by their recent messages.'),
+                      hint: tr('Turn on Low Data Mode to connect only to '
+                          'the default relays, load pictures and videos '
+                          'only when you tap them, and show typing only '
+                          'in the open chat.'),
                       enabled: lowData,
                       onToggle: (v) => ref
                           .read(settingsProvider.notifier)

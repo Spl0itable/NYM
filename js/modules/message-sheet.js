@@ -245,7 +245,7 @@
                 `<div class="msg-sheet-head"><span class="msg-sheet-author" data-no-i18n><span class="msg-sheet-nym">${window.NymSuffix.sqHtml(ctx.baseNym, suffix)}</span></span><span class="msg-sheet-time">${esc(this._msgSheetTime(msgEl))}</span></div>` +
                 `<div class="msg-sheet-text" data-no-i18n>${this.mentionSuffixHtml(preview.text)}</div>` +
                 '</div>' +
-                (preview.thumb ? `<img class="msg-sheet-thumb${thumbBlur ? ' blurred' : ''}" alt="" src="${esc(typeof this.getProxiedMediaUrl === 'function' ? this.getProxiedMediaUrl(preview.thumb) : preview.thumb)}">` : '') +
+                (preview.thumb && (typeof this._ldIsOpen !== 'function' || this._ldIsOpen(preview.thumb)) ? `<img class="msg-sheet-thumb${thumbBlur ? ' blurred' : ''}" alt="" src="${esc(typeof this.getProxiedMediaUrl === 'function' ? this.getProxiedMediaUrl(preview.thumb) : preview.thumb)}">` : '') +
                 '</div>' +
                 '<div class="msg-sheet-react">' +
                 emojis.filter((e) => !(typeof this._emojiStringBlocked === 'function' && this._emojiStringBlocked(e))).map((e) => `<button type="button" class="msg-sheet-emoji" data-emoji="${esc(e)}">${this._msgSheetEmojiHtml(e)}</button>`).join('') +

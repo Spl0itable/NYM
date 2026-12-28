@@ -694,6 +694,18 @@
             if (fid) this._sfCommit(F().folderRemove(state, fid, [ref], Date.now()).state);
         },
 
+        _sfFolderFor(pubkey) {
+            return this._sfReady() ? F().folderOf(this._sfState(), N().pinKey('dm', pubkey)) || '' : '';
+        },
+
+        _sfPutBack(pubkey, fid) {
+            const state = this._sfState();
+            const ref = N().pinKey('dm', pubkey);
+            if (!state.folders[fid] || F().folderOf(state, ref)) return;
+            const r = F().folderAdd(state, fid, [ref], Date.now());
+            if (!r.error) this._sfCommit(r.state);
+        },
+
         async _sfPromptName(title, okLabel, def) {
             const S = F().STRINGS;
             if (typeof window.showAppPrompt !== 'function') return null;
@@ -1026,7 +1038,7 @@
         setTimeout(check, 0);
     }
 
-    after('deletePM', function (pubkey) {
+    after('deletePMDirect', function (pubkey) {
         dropWhenGone(this, N().pinKey('dm', pubkey));
     });
 

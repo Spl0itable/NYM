@@ -52,6 +52,7 @@ import '../../zaps/ln_invoice_card.dart';
 import '../nostr_ref_card.dart';
 import '../inline_network_image.dart';
 import '../media_fallbacks.dart';
+import '../low_data_media.dart';
 import 'link_preview.dart';
 import 'nym_format.dart';
 import 'discord_timestamp.dart';
@@ -230,7 +231,7 @@ class MessageContent extends ConsumerWidget {
         else
           body,
         for (final url in previewUrls)
-          LinkPreviewCard(key: ValueKey(url), url: url, blur: blurImages),
+          LowDataLinkPreview(key: ValueKey(url), url: url, blur: blurImages),
         // Reference cards also sit outside the collapsible body.
         for (final token in nostrRefs)
           NostrRefCard(
@@ -3669,6 +3670,14 @@ class _MediaTile extends ConsumerWidget {
         borderRadius: inGallery ? BorderRadius.zero : null,
         playbackKey:
             scope == null ? null : PlaybackKeeper.keyFor(scope, item.url),
+      );
+    }
+
+    if (watchLowDataHeld(ref, item.url)) {
+      return LowDataPicture(
+        key: ValueKey('ld-${item.url}'),
+        inGallery: inGallery,
+        onLoad: () => ref.read(lowDataOpenedProvider.notifier).open(item.url),
       );
     }
 

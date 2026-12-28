@@ -1,4 +1,5 @@
 import '../core/utils/nym_utils.dart';
+import 'message.dart';
 
 /// A 1:1 PM conversation meta entry (`pmConversations`).
 class PMConversation {
@@ -22,4 +23,18 @@ class PMConversation {
         nym: capNym((j['nym'] ?? '') as String),
         lastMessageTime: (j['lastMessageTime'] as num?)?.toInt() ?? 0,
       );
+}
+
+class ClosedPm {
+  const ClosedPm({
+    required this.chat,
+    required this.messages,
+    required this.read,
+    required this.unread,
+  });
+
+  final PMConversation chat;
+  final List<Message> messages;
+  final Map<String, int> read;
+  final Map<String, int> unread;
 }

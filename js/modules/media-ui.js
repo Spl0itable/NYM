@@ -468,6 +468,7 @@
             if (!el) return;
             const v = el.querySelector('video');
             if (!v) return;
+            if (el.classList.contains('ld-held')) this._ldLoadRound(el);
             if (el.classList.contains('sound')) {
                 el.classList.remove('sound');
                 v.muted = true;

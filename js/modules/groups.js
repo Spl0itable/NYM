@@ -1797,10 +1797,14 @@ Object.assign(NYM.prototype, {
                 if (typeof this._cacheDelete === 'function') this._cacheDelete('pms', gck);
                 document.getElementById('pmList')?.querySelector(`[data-group-id="${groupId}"]`)?.remove();
                 this.updateViewMoreButton('pmList');
+                const wasOpen = this.currentGroup === groupId;
+                if (typeof this._cvTakeColumn === 'function') this._cvTakeColumn(gck);
                 if (this.currentGroup === groupId) {
                     this.currentGroup = null;
                     this.inPMMode = false;
                     this.switchChannel(this.currentChannel || 'nymchat', this.currentChannel || 'nymchat');
+                }
+                if (wasOpen) {
                     this.displaySystemMessage(this.uiText(`You were removed from "{removedFrom}" by {removerName}.`, { removedFrom, removerName }), 'system', removerMask ? { kind: 'info' } : { kind: 'info', people: [senderPubkey] });
                 }
                 const titleSelf = banTag ? `Banned from ${removedFrom}` : `Removed from ${removedFrom}`;
@@ -3194,6 +3198,7 @@ Object.assign(NYM.prototype, {
         this.groupEphemeralKeys.delete(groupId);
         this._saveEphemeralKeys();
         if (typeof this._clearGroupSyncData === 'function') this._clearGroupSyncData(groupId);
+        if (typeof this._cvTakeColumn === 'function') this._cvTakeColumn(groupConvKeyForRead);
 
         try { localStorage.removeItem(`nym_groups_${this.pubkey}`); } catch (_) { }
         if (typeof this._vcForget === 'function') this._vcForget('group-' + groupId);

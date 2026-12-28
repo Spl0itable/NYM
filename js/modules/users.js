@@ -1804,6 +1804,7 @@ Object.assign(NYM.prototype, {
     // Predicted + real mirrors, so a dead primary host doesn't take the message's media down.
     _registerMediaFallbacks(url, hashHex, server) {
         if (!this.mediaFallbacks) this.mediaFallbacks = new Map();
+        if (typeof this._ldMarkOpen === 'function') this._ldMarkOpen(url);
         const predicted = BLOSSOM_SERVERS
             .filter(s => s !== server)
             .map(s => this._predictMirrorUrl(s, hashHex, url));

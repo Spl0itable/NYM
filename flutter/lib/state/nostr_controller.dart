@@ -97,6 +97,7 @@ import '../features/messages/bridge_block.dart';
 import '../features/messages/encrypted_blob.dart';
 import '../features/messages/own_send_refusal.dart';
 import '../features/messages/trust_graph.dart';
+import '../features/messages/low_data_media.dart';
 import '../features/messages/media_fallbacks.dart';
 import '../features/media_notes/media_note_sender.dart' show kMeshNotRunning;
 import '../features/media_notes/media_note_stores.dart';
@@ -1276,6 +1277,7 @@ class NostrController {
       notificationTaps.markReady();
       if (restoredView?.kind == ViewKind.channel) _persistJoinedChannels();
       // Seed Low Data Mode before the relay layer shards its geo relays.
+      _syncChannelScope();
       if (_ref.read(settingsProvider).lowDataMode) {
         unawaited(service.setLowDataMode(true));
       }
@@ -11387,8 +11389,11 @@ class NostrController {
     // Stamp the read watermark and drop the badge so a re-invite can't resurrect a stale count.
     appState.clearUnread(GroupLogic.groupStorageKey(groupId));
 
+    _markDirty(GroupLogic.groupStorageKey(groupId));
+
     // Fall back to the default channel if the group was open.
-    if (_ref.read(appStateProvider).view.kind == ViewKind.group &&
+    if (!appState.columnsShown &&
+        _ref.read(appStateProvider).view.kind == ViewKind.group &&
         _ref.read(appStateProvider).view.id == groupId) {
       appState.switchView(ChatView.channel('nymchat'));
     }
@@ -14270,7 +14275,30 @@ class NostrController {
             !appState.isDiscoveredChannel(c.key))
           c.key,
     });
+    _syncChannelScope();
     _syncSidebarTyping();
+  }
+
+  void _syncChannelScope() {
+    final svc = _service;
+    if (svc == null) return;
+    final appState = _ref.read(appStateProvider.notifier);
+    final state = _ref.read(appStateProvider);
+    final view = state.view;
+    bool scoped(String key) =>
+        key.isNotEmpty &&
+        !isBluetoothMeshChannel(key) &&
+        !state.blockedChannels.contains(key.toLowerCase());
+    svc.setScopedChannels(<String>{
+      kDefaultChannel,
+      if (view.kind == ViewKind.channel && scoped(view.id)) view.id,
+      if (_mainGeohash.isNotEmpty) _mainGeohash,
+      for (final g in _columnGeohashes) g,
+      for (final c in state.channels)
+        if (scoped(c.key) && !appState.isDiscoveredChannel(c.key)) c.key,
+      for (final k in state.pinnedChannels)
+        if (scoped(k)) k,
+    });
   }
 
   ProviderSubscription<bool>? _sidebarTypingScopeSub;
@@ -14279,13 +14307,15 @@ class NostrController {
     _sidebarTypingScopeSub ??= _ref.listen<bool>(
       settingsProvider.select((s) =>
           _indicatorScopeAllows(s.typingIndicatorsScope, 'channel') &&
-          !s.groupChatPMOnlyMode),
+          !s.groupChatPMOnlyMode &&
+          !s.lowDataMode),
       (_, _) => _syncSidebarTyping(),
     );
     final settings = _ref.read(settingsProvider);
     _service?.subscribeSidebarTyping(
         _indicatorScopeAllows(settings.typingIndicatorsScope, 'channel') &&
-            !settings.groupChatPMOnlyMode);
+            !settings.groupChatPMOnlyMode &&
+            !settings.lowDataMode);
   }
 
   bool _pruneGeoRelays() {
@@ -14401,6 +14431,7 @@ class NostrController {
     final pk = pinKey('channel', key);
     if (pk.isEmpty) return false;
     nav.togglePin(pk);
+    _syncChannelScope();
     return nav.isChatPinned(pk);
   }
 
@@ -14442,6 +14473,35 @@ class NostrController {
       _dropFolderRef(pinKey('channel', key));
     }
     return ok;
+  }
+
+  void deletePm(String pubkey) {
+    final app = _ref.read(appStateProvider.notifier);
+    final me = _ref.read(appStateProvider).selfPubkey;
+    final view = _ref.read(appStateProvider).view;
+    final wasOpen = !app.columnsShown &&
+        view.kind == ViewKind.pm &&
+        view.id == pubkey;
+    final ref = pinKey('dm', pubkey);
+    final folders = _ref.read(sidebarFoldersProvider);
+    final folder = folders.ready ? folderOfState(folders.state, ref) : '';
+    final was = app.closePM(pubkey);
+    _dropFolderRef(ref);
+    if (wasOpen) switchChannel(kDefaultChannel);
+    if (was == null) {
+      showToast(tr('PM conversation deleted'));
+      return;
+    }
+    showUndoToast(tr('PM conversation deleted'), () {
+      if (_ref.read(appStateProvider).selfPubkey != me) return;
+      app.undeletePM(was);
+      _markDirty(PmLogic.pmStorageKey(pubkey));
+      if (folder.isNotEmpty && folders.state.folders.containsKey(folder)) {
+        folders.commit(
+            folderAdd(folders.state, folder, [ref], folders.nowMs).state);
+      }
+      if (wasOpen && !app.columnsShown) app.switchView(ChatView.pm(pubkey));
+    });
   }
 
   void _dropFolderRef(String ref) {
@@ -14649,6 +14709,7 @@ class NostrController {
     final opened = was.difference(appState.closedPMs);
     for (final pk in appState.closedPMs.difference(was)) {
       unawaited(_ref.read(viewedChatsProvider).remove('pm-$pk'));
+      _markDirty(PmLogic.pmStorageKey(pk));
     }
     final quiet = opened.isNotEmpty &&
         appState.closedPMs.difference(was).isEmpty &&
@@ -15707,7 +15768,10 @@ class NostrController {
       if (cachePms) {
         for (final key in pmKeys) {
           final msgs = state.messages[key];
-          if (msgs == null) continue;
+          if (msgs == null) {
+            if (appState.chatGone(key)) pmPayload[key] = const [];
+            continue;
+          }
           // Transient Nymbot info bubbles and unreconciled rows never persist.
           pmPayload[key] = _capPm(msgs
               .where((m) =>
@@ -20855,6 +20919,7 @@ class NostrController {
       }
       lastUploadFailure = '';
       onProgress?.call(1.0);
+      _ref.read(lowDataOpenedProvider.notifier).open(done.url);
       final fallbacks = _ref.read(mediaFallbacksProvider);
       fallbacks.recordPredictedMirrors(done.url, [
         for (final s in kBlossomServers)

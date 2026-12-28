@@ -951,7 +951,8 @@
                     if (it.kind === 'image') {
                         const src = this._ctMediaSrc(it);
                         const blur = this._blursImagesFrom(it.pubkey, !!it.pubkey && it.pubkey === this.pubkey);
-                        thumb = src ? `<img src="${esc(src)}"${blur ? ' class="blurred"' : ''} alt="" loading="lazy" decoding="async">` : '';
+                        const held = src && !it.local && typeof this._ldIsOpen === 'function' && !this._ldIsOpen(it.url);
+                        thumb = held ? `<span class="ct-media-video">${esc(this._ct('Picture'))}</span>` : src ? `<img src="${esc(src)}"${blur ? ' class="blurred"' : ''} alt="" loading="lazy" decoding="async">` : '';
                     } else {
                         thumb = `<span class="ct-media-video">${esc(this._ct(it.name === 'round' ? C().STRINGS.round : 'Video'))}</span>`;
                     }
@@ -1001,6 +1002,7 @@
                 })).filter((x) => x.src);
                 const at = items.findIndex((x) => x.idx === idx);
                 if (at >= 0) {
+                    if (!it.local && typeof this._ldMarkOpen === 'function') this._ldMarkOpen(it.url);
                     this.openMediaViewer(items, at, {
                         returnFocus: () => document.querySelector('#chatMediaModal .ct-media-tile[data-idx="' + idx + '"]'),
                         onReveal: (x) => {

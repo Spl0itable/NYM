@@ -78,6 +78,19 @@ class BleMeshTransport
   final Set<String> _lostWhileConnecting = {};
   final Set<String> _refreshing = {};
   final Set<String> _muted = {};
+  final Map<String, DateTime> _callingUs = {};
+
+  static const Duration _callGrace = Duration(seconds: 10);
+  static const int _dialSpreadMs = 1200;
+
+  bool _theyDialledUs(String id) {
+    if (_subscribedCentrals.containsKey(id)) {
+      final heard = _heardAt[id];
+      return heard != null && _now().difference(heard) < silentAfter;
+    }
+    final since = _callingUs[id];
+    return since != null && _now().difference(since) < _callGrace;
+  }
 
   GATTCharacteristic? _localCharacteristic;
 
@@ -95,13 +108,8 @@ class BleMeshTransport
   final String _advertisedNameString;
 
   @visibleForTesting
-  static Advertisement meshAdvertisement({
-    required TargetPlatform platform,
-    required String peerID,
-    required UUID serviceUuid,
-  }) =>
+  static Advertisement meshAdvertisement({required UUID serviceUuid}) =>
       Advertisement(
-        name: platform == TargetPlatform.android ? null : peerID,
         serviceUUIDs: [serviceUuid],
       );
 
@@ -204,6 +212,7 @@ class BleMeshTransport
     _serviceReady = false;
     _heardAt.clear();
     _muted.clear();
+    _callingUs.clear();
     _lostWhileConnecting.clear();
     _log('stop(): tearing down radio');
     for (final s in _subs) {
@@ -260,7 +269,7 @@ class BleMeshTransport
 
   @visibleForTesting
   static int usableFrame(int length) =>
-      length <= 20 ? MeshLinkControl.fullFrame : min(length, 512);
+      length <= 20 ? MeshLinkControl.unknownFrame : min(length, 512);
 
   @override
   int maxFrame(String linkId) {
@@ -331,6 +340,7 @@ class BleMeshTransport
     final gone = Map.of(_subscribedCentrals);
     _subscribedCentrals.clear();
     _muted.clear();
+    _callingUs.clear();
     for (final e in gone.entries) {
       e.value.queue.close();
       _linkGone(e.key);
@@ -345,11 +355,24 @@ class BleMeshTransport
     _log('dropping link $linkId');
     _noteLinkFailure(linkId);
     _linkGone(linkId);
-    await _disconnect(link.peripheral);
+    if (!_theyDialledUs(linkId)) await _disconnect(link.peripheral);
+  }
+
+  @override
+  Future<void> dropRepeats(String linkId, Iterable<String> others) async {
+    if (!_centralLinks.containsKey(linkId)) return;
+    for (final id in others.toList()) {
+      if (id == linkId || _subscribedCentrals.containsKey(id)) continue;
+      if (!_centralLinks.containsKey(id)) continue;
+      _log('peer on $linkId also held as $id; closing the older link');
+      await dropLink(id);
+    }
   }
 
   void _adoptSubscriber(String id, Central central) {
     _muted.remove(id);
+    _callingUs.remove(id);
+    _heardAt[id] = _now();
     _subscribedCentrals.remove(id)?.queue.close();
     final link = _PeripheralLink(central);
     link.queue = LinkQueue(
@@ -525,6 +548,7 @@ class BleMeshTransport
     if (_centralLinks.containsKey(id) || _connecting.contains(id)) return;
     final until = _cooldownUntil[id];
     if (until != null && _now().isBefore(until)) return;
+    if (_theyDialledUs(id)) return;
     _connecting.add(id);
     _lostWhileConnecting.remove(id);
     final epoch = _epoch;
@@ -535,8 +559,9 @@ class BleMeshTransport
     _log('discovered peer $id (rssi ${e.rssi}) — connecting');
     try {
       await Future<void>.delayed(
-          Duration(milliseconds: _random.nextInt(400)));
+          Duration(milliseconds: _random.nextInt(_dialSpreadMs)));
       stillOn();
+      if (_theyDialledUs(id)) return;
       // iOS connect() has no timeout, so bound it or a stuck peer is never retried.
       await _central.connect(e.peripheral).timeout(_connectTimeout);
       stillOn();
@@ -568,7 +593,7 @@ class BleMeshTransport
         _log('peer $id has no mesh characteristic — dropping (backing off); '
             'gatt: ${dump.isEmpty ? '(no services)' : dump}');
         _noteLinkFailure(id);
-        await _disconnect(e.peripheral);
+        if (!_theyDialledUs(id)) await _disconnect(e.peripheral);
         return;
       }
       await _central
@@ -601,7 +626,11 @@ class BleMeshTransport
     } catch (err) {
       _log('connect to $id failed: $err');
       _noteLinkFailure(id);
-      unawaited(_disconnect(e.peripheral));
+      if (_theyDialledUs(id)) {
+        _log('$id is already linked from its side; leaving that link up');
+      } else {
+        unawaited(_disconnect(e.peripheral));
+      }
     } finally {
       _connecting.remove(id);
     }
@@ -669,8 +698,11 @@ class BleMeshTransport
     // Android surfaces central connect/disconnect; other platforms throw.
     try {
       _subs.add(_peripheral.connectionStateChanged.listen((e) {
-        if (e.state == ConnectionState.disconnected) {
-          final id = e.central.uuid.toString();
+        final id = e.central.uuid.toString();
+        if (e.state == ConnectionState.connected) {
+          if (!_centralLinks.containsKey(id)) _callingUs[id] = _now();
+        } else if (e.state == ConnectionState.disconnected) {
+          _callingUs.remove(id);
           final link = _subscribedCentrals.remove(id);
           if (link != null) {
             link.queue.close();
@@ -690,20 +722,14 @@ class BleMeshTransport
     _peripheralStarting = true;
     try {
       if (!_serviceReady) await _publishService();
-      final advertisement = meshAdvertisement(
-        platform: defaultTargetPlatform,
-        peerID: _advertisedNameString,
-        serviceUuid: _serviceUuid,
-      );
+      final advertisement = meshAdvertisement(serviceUuid: _serviceUuid);
       try {
         await _peripheral.startAdvertising(advertisement).timeout(_stepTimeout);
       } catch (err) {
         if (!'$err'.contains('error code: 3')) rethrow;
       }
       _advertising = _started;
-      _log(advertisement.name == null
-          ? 'advertising mesh service'
-          : 'advertising mesh service as "${advertisement.name}"');
+      _log('advertising mesh service');
     } catch (e) {
       _log('startAdvertising failed: $e');
     } finally {
@@ -772,12 +798,12 @@ class _CentralLink {
   final Peripheral peripheral;
   GATTCharacteristic characteristic;
   late final LinkQueue queue;
-  int maxFrame = MeshLinkControl.fullFrame;
+  int maxFrame = MeshLinkControl.unknownFrame;
 }
 
 class _PeripheralLink {
   _PeripheralLink(this.central);
   final Central central;
   late final LinkQueue queue;
-  int maxFrame = MeshLinkControl.fullFrame;
+  int maxFrame = MeshLinkControl.unknownFrame;
 }

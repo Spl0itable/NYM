@@ -329,6 +329,8 @@ Object.assign(NYM.prototype, {
         };
         const media = parts.body.media.map((x) => x[0] === 'v'
             ? '<span class="ps-media ps-video" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>'
+            : typeof this._ldIsOpen === 'function' && !this._ldIsOpen(x[1])
+            ? '<span class="ps-media ps-video" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></span>'
             : `<img class="ps-media${parts.blur ? ' blurred' : ''}" src="${e(this._psProxied(x[1], false))}" alt="" decoding="async" loading="lazy" draggable="false"${fb(x[1])}>`).join('');
         return { text: text ? ` <span class="ps-text">${text}</span>` : '', media: media ? `<span class="ps-thumbs">${media}</span>` : '' };
     },

@@ -10,6 +10,7 @@ import '../../services/tor/tor_media.dart';
 import '../../core/theme/nym_colors.dart';
 import '../i18n/i18n.dart';
 import '../layout/chat_cover.dart';
+import '../../state/settings_provider.dart';
 import '../messages/media_fallbacks.dart';
 import '../messages/format/media_source.dart';
 import '../messages/format/playback_keeper.dart';
@@ -48,6 +49,10 @@ class _RoundVideoNoteState extends ConsumerState<RoundVideoNote> {
   bool _covered = false;
   bool _ticking = true;
   String? _tempPath;
+
+  bool get _autoStart =>
+      widget.autoStart &&
+      (widget.localPath != null || !ref.read(settingsProvider).lowDataMode);
 
   bool get _shown => _visible && !_covered && _ticking;
 
@@ -112,7 +117,7 @@ class _RoundVideoNoteState extends ConsumerState<RoundVideoNote> {
     _unbind(old);
     _failed = false;
     _bind(key);
-    if (_session == null && _shown && widget.autoStart) _ensure();
+    if (_session == null && _shown && _autoStart) _ensure();
   }
 
   @override
@@ -260,7 +265,7 @@ class _RoundVideoNoteState extends ConsumerState<RoundVideoNote> {
     if (!_shown) return;
     final s = _session;
     if (s == null) {
-      if (widget.autoStart) _ensure();
+      if (_autoStart) _ensure();
     } else if (!s.controller.value.isPlaying) {
       s.controller.play();
     }
@@ -305,6 +310,9 @@ class _RoundVideoNoteState extends ConsumerState<RoundVideoNote> {
     ref.listen<Object?>(activeMediaNoteProvider, (_, next) {
       final s = _session;
       if (s != null && !identical(next, s) && s.sound) _backToLoop();
+    });
+    ref.listen<bool>(settingsProvider.select((s) => s.lowDataMode), (_, on) {
+      if (!on) _playIfShown();
     });
     final c = _controller;
     final ready = c != null && c.value.isInitialized;

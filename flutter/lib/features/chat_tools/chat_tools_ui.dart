@@ -29,6 +29,7 @@ import '../layout/slide_out_list.dart' show showChatRequestProvider;
 import '../media_notes/media_notes.dart' show parseMeshFileName;
 import '../messages/format/message_content.dart';
 import '../messages/inline_network_image.dart';
+import '../messages/low_data_media.dart';
 import '../messages/picture_blur.dart';
 import '../toasts/toast_center.dart';
 import 'chat_tools.dart';
@@ -896,6 +897,10 @@ class _ChatMediaPanelState extends ConsumerState<ChatMediaPanel> {
         !_unblurred.contains(key) &&
         blursPicturesFrom(ref, it.pubkey);
 
+    final lowData = ref.watch(settingsProvider.select((s) => s.lowDataMode));
+    final opened = ref.watch(lowDataOpenedProvider);
+    bool held(String url) => lowData && !opened.contains(url);
+
     void open(GalleryItem it, String key) {
       if (it.spoiler && !_revealed.contains(key)) {
         setState(() => _revealed.add(key));
@@ -921,6 +926,7 @@ class _ChatMediaPanelState extends ConsumerState<ChatMediaPanel> {
         }
         final at = viewer.indexWhere((v) => '${v.id}:${v.url}' == key);
         if (at >= 0) {
+          ref.read(lowDataOpenedProvider.notifier).open(it.url);
           openMediaViewer(context, viewer, at, onReveal: (v) {
             if (mounted) setState(() => _revealed.add('${v.id}:${v.url}'));
           });
@@ -967,6 +973,10 @@ class _ChatMediaPanelState extends ConsumerState<ChatMediaPanel> {
             final blurred = blurs(it, key);
             thumb = path != null
                 ? Image.file(File(path), fit: BoxFit.cover)
+                : held(it.url)
+                ? Center(
+                    child: Text(tr('Picture'),
+                        style: TextStyle(color: c.textDim, fontSize: 12)))
                 : InlineNetworkImage(
                     url: proxiedMedia(it.url),
                     fit: BoxFit.cover,

@@ -594,6 +594,9 @@ Object.assign(NYM.prototype, {
 
     applyLowDataMode(enabled) {
         this._syncPresenceSub();
+        this._syncSidebarTypingSub();
+        this._scheduleChannelScopeSync();
+        if (typeof this._ldModeChanged === 'function') this._ldModeChanged(enabled);
         if (enabled) {
             if (this.useRelayProxy && this._isAnyPoolOpen()) {
                 // _poolSendRelayConfig respects lowDataMode (defaults + DM relays + active geo relays).
@@ -1590,6 +1593,8 @@ Object.assign(NYM.prototype, {
         const subId = Math.random().toString(36).substring(2);
         if (!relay.subscriptions) relay.subscriptions = new Set();
         relay.historySubId = null;
+        relay.mainSubId = subId;
+        relay.scopeSig = this._channelScoped() ? this._scopedChannelKeys().join('\n') : '';
         for (const [id, part] of this._mainReqParts(subId, filters)) this._sendRelayReq(relay, relayUrl, id, part);
         this._sendPresenceSubToRelay(relay);
         this._sbTypingToRelay(relay);
@@ -1817,7 +1822,7 @@ Object.assign(NYM.prototype, {
     },
 
     _sbTypingWanted() {
-        if (this.settings && this.settings.groupChatPMOnlyMode) return false;
+        if (this.settings && (this.settings.groupChatPMOnlyMode || this.settings.lowDataMode)) return false;
         return typeof this.isTypingIndicatorAllowedFor !== 'function' || this.isTypingIndicatorAllowedFor('channel');
     },
 
@@ -1827,7 +1832,93 @@ Object.assign(NYM.prototype, {
         return ['REQ', id, { kinds: [24420], since: Math.floor(Date.now() / 1000) }];
     },
 
+    _channelScoped() {
+        return !!(this.settings && this.settings.lowDataMode && !this.settings.groupChatPMOnlyMode && !this.useRelayProxy);
+    },
+
+    _scopedChannelKeys() {
+        const keys = new Set();
+        const blocked = this.blockedChannels instanceof Set ? this.blockedChannels : null;
+        const add = (name) => {
+            const k = typeof name === 'string' ? name.toLowerCase() : '';
+            if (!k || (blocked && blocked.has(k)) || new TextEncoder().encode(k).length > 255) return;
+            if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(k)) return;
+            if (typeof this.meshGroupOnly === 'function' && this.meshGroupOnly(k)) return;
+            keys.add(k);
+        };
+        add('nymchat');
+        add(this.currentGeohash || this.currentChannel);
+        if (this._cvActive && Array.isArray(this._cvColumns)) {
+            for (const c of this._cvColumns) if (c && c.type === 'channel') add(c.geohash || c.channel);
+        }
+        for (const c of (this.userJoinedChannels || [])) add(c);
+        for (const c of (this.pinnedChannels || [])) add(c);
+        const landing = this.pinnedLandingChannel;
+        if (landing && landing.type === 'geohash') add(landing.geohash);
+        return [...keys].sort();
+    },
+
+    _scopedChannelFilters(keys, since, limit) {
+        const out = [];
+        const push = (list, kind, tag) => {
+            for (let i = 0; i < list.length; i += 50) {
+                const f = { kinds: [kind], [tag]: list.slice(i, i + 50), since };
+                if (limit) f.limit = limit;
+                out.push(f);
+            }
+        };
+        push(keys.filter((k) => this.isValidGeohash(k)), 20000, '#g');
+        push(keys.filter((k) => !this.isValidGeohash(k)), 23333, '#d');
+        return out;
+    },
+
+    _scheduleChannelScopeSync() {
+        if (this._channelScopeTimer) return;
+        this._channelScopeTimer = setTimeout(() => {
+            this._channelScopeTimer = null;
+            this._syncChannelScope();
+        }, 250);
+    },
+
+    _syncChannelScope() {
+        if (this.useRelayProxy || !this.relayPool) return;
+        const keys = this._channelScoped() ? this._scopedChannelKeys() : null;
+        const sig = keys ? keys.join('\n') : '';
+        const missing = new Set();
+        const now = Math.floor(Date.now() / 1000);
+        this.relayPool.forEach((relay, url) => {
+            if (!relay || !relay.ws || relay.ws.readyState !== WebSocket.OPEN || !relay.mainSubId) return;
+            if (relay.scopeSig === sig) return;
+            const had = relay.scopeSig ? new Set(relay.scopeSig.split('\n')) : null;
+            if (keys && had) for (const k of keys) if (!had.has(k)) missing.add(k);
+            const filters = this._buildCriticalFilters(now - 86400).filter((f) => this._isChannelFilter(f));
+            if (keys) for (const f of filters) f.since = now - 120;
+            const parts = this._mainReqParts(relay.mainSubId, filters);
+            const keep = new Set(parts.map((p) => p[0]));
+            for (const id of [...(relay.subscriptions || [])]) {
+                if (!String(id).startsWith(relay.mainSubId + '~g') || keep.has(id)) continue;
+                relay.subscriptions.delete(id);
+                if (relay.reqFilters) relay.reqFilters.delete(id);
+                this._safeWsSend(relay.ws, JSON.stringify(['CLOSE', id]), { critical: true });
+            }
+            for (const [id, part] of parts) this._sendRelayReq(relay, url, id, part);
+            relay.scopeSig = sig;
+        });
+        if (missing.size) this._scopedChannelHistory([...missing]);
+    },
+
+    _scopedChannelHistory(names) {
+        const filters = this._scopedChannelFilters(names, Math.floor(Date.now() / 1000) - 86400, 200);
+        this._oneShotReqAcquire(() => {
+            const subId = Math.random().toString(36).substring(2);
+            this._registerBackfillSub(subId, { timeoutMs: 6000 });
+            this._sendChannelReq(subId, filters, names[0], 'geohash');
+            this._waitForEoseOrTimeout(subId, 6000).then(() => this._oneShotReqDone());
+        });
+    },
+
     _scheduleSidebarTypingSync() {
+        this._scheduleChannelScopeSync();
         if (this._sbTypingTimer) return;
         this._sbTypingTimer = setTimeout(() => {
             this._sbTypingTimer = null;
@@ -1907,6 +1998,7 @@ Object.assign(NYM.prototype, {
 
     // Kind 20000 is ephemeral and not stored, so only open a typing sub for the viewed channel.
     subscribeToChannelTargeted(channelKey, channelType) {
+        if (this._channelScoped()) this._scheduleChannelScopeSync();
         if (this.channelLoadedFromRelays.has(channelKey)) {
             this._ensureChannelTypingSub(channelKey, channelType);
             return;
@@ -1924,6 +2016,7 @@ Object.assign(NYM.prototype, {
     },
 
     loadChannelFromRelays(channelKey, channelType) {
+        if (this._channelScoped()) this._scheduleChannelScopeSync();
         if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(channelKey)) return;
         if (typeof this.meshGroupOnly === 'function' && this.meshGroupOnly(channelKey)) return;
         if (this.channelLoadedFromRelays.has(channelKey)) {
@@ -4169,7 +4262,9 @@ Object.assign(NYM.prototype, {
         if (this.pubkey) {
             filters.push({ kinds: [1059], "#p": [this.pubkey], limit: this._pmD1Restores() ? 1 : 500 });
         }
-        if (channelMode) {
+        if (channelMode && this._channelScoped()) {
+            filters.push(...this._scopedChannelFilters(this._scopedChannelKeys(), chSince));
+        } else if (channelMode) {
             // Deliberately unscoped: the sidebar discovers channels by watching this stream.
             filters.push(d1Available ? { kinds: [20000], since: nowSec - 3600, limit: 200 } : { kinds: [20000], since: chSince });
             filters.push({ kinds: [23333], since: chSince });

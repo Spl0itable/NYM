@@ -11,6 +11,9 @@ import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../services/storage/key_value_store.dart';
 import '../../state/settings_provider.dart';
+import '../identity/gate_buttons.dart' show GateTheme;
+import '../identity/nymchat_wordmark.dart';
+import '../identity/setup_backdrop.dart';
 import '../notifications/background_catch_up.dart' show hasChosenIdentity;
 import '../translate/translate_languages.dart';
 import '../commands/command_i18n.dart';
@@ -89,46 +92,57 @@ class LanguageSelectScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final c = context.nym;
+    final c = context.nym.gate;
+    final short = MediaQuery.sizeOf(context).height < 480;
     return Scaffold(
       backgroundColor: c.bg,
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox(height: 8),
-                  Text(
-                    // English by design: no language has been chosen yet.
-                    'Choose your language',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: c.text,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
+      body: GateTheme(
+        child: SetupBackdrop(
+          child: SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 500, maxHeight: 760),
+                child: Padding(
+                  padding: EdgeInsets.all(short ? 14 : 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (!short) ...[
+                        const NymchatWordmark(),
+                        const SizedBox(height: NymSpace.s6),
+                      ],
+                      Text(
+                        // English by design: no language has been chosen yet.
+                        'Choose your language',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: NymType.xxl,
+                          fontWeight: FontWeight.w700,
+                          height: 1.3,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'You can change this anytime in Settings.',
+                        textAlign: TextAlign.center,
+                        style:
+                            TextStyle(color: c.textDim, fontSize: NymType.lg),
+                      ),
+                      const SizedBox(height: 20),
+                      Expanded(
+                        child: LanguagePickerList(
+                          gate: true,
+                          selectedCode: _preselected(ref),
+                          onSelected: (code) {
+                            applyUiLanguage(ref, code);
+                            onComplete();
+                          },
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'You can change this anytime in Settings.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: c.textDim, fontSize: 13),
-                  ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: LanguagePickerList(
-                      selectedCode: _preselected(ref),
-                      onSelected: (code) {
-                        applyUiLanguage(ref, code);
-                        onComplete();
-                      },
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -150,10 +164,12 @@ class LanguagePickerList extends StatefulWidget {
     super.key,
     required this.selectedCode,
     required this.onSelected,
+    this.gate = false,
   });
 
   final String selectedCode;
   final ValueChanged<String> onSelected;
+  final bool gate;
 
   @override
   State<LanguagePickerList> createState() => _LanguagePickerListState();
@@ -275,7 +291,7 @@ class _LanguagePickerListState extends State<LanguagePickerList> {
 
   double _initialOffset() {
     final i = _selectedIndex;
-    return i <= 3 ? 0 : (i - 3) * 64.0;
+    return i <= 3 ? 0 : (i - 3) * (widget.gate ? 68.0 : 64.0);
   }
 
   @override
@@ -302,7 +318,8 @@ class _LanguagePickerListState extends State<LanguagePickerList> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           NymFieldBox(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: EdgeInsets.symmetric(
+                horizontal: 12, vertical: widget.gate ? 4 : 0),
             child: Row(
               children: [
                 Icon(Icons.search, size: 18, color: NymField.icon(c)),
@@ -321,7 +338,7 @@ class _LanguagePickerListState extends State<LanguagePickerList> {
               ],
             ),
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: widget.gate ? 12 : 8),
           Expanded(
             child: ListView.builder(
               controller: _scroll,
@@ -335,6 +352,7 @@ class _LanguagePickerListState extends State<LanguagePickerList> {
                   subtitle: o.code.isEmpty ? '' : languageSubtitle(o.code),
                   selected: selected,
                   keyboard: keyboard,
+                  gate: widget.gate,
                   focusNode: selected
                       ? _selectedFocus
                       : i == 0
@@ -359,6 +377,7 @@ class _LanguageRow extends StatefulWidget {
     required this.selected,
     required this.keyboard,
     required this.onTap,
+    this.gate = false,
     this.focusNode,
   });
 
@@ -369,6 +388,7 @@ class _LanguageRow extends StatefulWidget {
   final String subtitle;
   final bool selected;
   final bool keyboard;
+  final bool gate;
   final VoidCallback onTap;
 
   @override
@@ -384,8 +404,9 @@ class _LanguageRowState extends State<_LanguageRow> {
     final name = widget.name;
     final subtitle = widget.subtitle;
     final selected = widget.selected;
+    final gate = widget.gate;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: EdgeInsets.symmetric(vertical: gate ? 4 : 2),
       child: Semantics(
         button: true,
         selected: selected,
@@ -407,10 +428,20 @@ class _LanguageRowState extends State<_LanguageRow> {
                   )
                 : null,
             decoration: BoxDecoration(
-              color: selected ? c.primary.withValues(alpha: 0.12) : null,
+              color: selected
+                  ? c.primary.withValues(alpha: 0.12)
+                  : gate
+                      ? Colors.white.withValues(alpha: c.isLight ? 0.7 : 0.04)
+                      : null,
               borderRadius: NymRadius.rsm,
               border: Border.all(
-                color: selected ? c.primary : c.glassBorder,
+                color: selected
+                    ? c.primary
+                    : gate
+                        ? (c.isLight
+                            ? const Color(0x290F172A)
+                            : const Color(0x24FFFFFF))
+                        : c.glassBorder,
                 width: selected ? 1.5 : 1,
               ),
             ),
@@ -426,8 +457,9 @@ class _LanguageRowState extends State<_LanguageRow> {
                         style: TextStyle(
                           color: c.text,
                           fontSize: 15,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w400,
+                          fontWeight: selected || gate
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                         ),
                       ),
                       if (subtitle.isNotEmpty)

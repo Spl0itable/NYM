@@ -175,6 +175,7 @@ window.nymHaptic = function (kind) {
             if (typeof window.NymFormat.refreshComposerTimestamps === 'function') window.NymFormat.refreshComposerTimestamps(document);
             if (typeof window.NymFormat.refreshSpoilerLabels === 'function') window.NymFormat.refreshSpoilerLabels(document);
             if (typeof window.NymFormat.refreshInvoices === 'function') window.NymFormat.refreshInvoices(document);
+            if (window.nym && typeof window.nym._refreshHeldLabels === 'function') window.nym._refreshHeldLabels();
         } catch (_) { }
     }
     setInterval(tick, 30000);
@@ -381,6 +382,7 @@ window.nymHaptic = function (kind) {
                 nym().expandImage(t.currentSrc || t.src);
             }
         },
+        'ldLoadMedia':                function (e, t) { e.stopPropagation(); nym()._ldLoadMedia(t); },
         'closeImageModal':            function () { window.closeImageModal(); },
         'downloadModalMedia':         function (e) { window.downloadModalMedia(e); },
         'imageModalPrev':             function (e) { e.stopPropagation(); if (window.navigateImageModalGallery) window.navigateImageModalGallery(-1); },

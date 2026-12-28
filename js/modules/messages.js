@@ -2528,8 +2528,17 @@ Object.assign(NYM.prototype, {
             messageEl.querySelectorAll('img:not(.avatar-message)').forEach(img => img.classList.add('blurred'));
         }
 
-        // iOS Safari: explicitly load videos inserted via innerHTML, with a blob fallback when Range (206) is unsupported.
-        const videos = messageEl.querySelectorAll('video.message-video');
+        this._primeMessageVideos(messageEl);
+
+        this._settleMessageImages(messageEl);
+        this._attachLinkPreviews(messageEl);
+        if (typeof this._attachNostrCards === 'function') this._attachNostrCards(messageEl, message);
+        this._attachMediaFallbacks(messageEl);
+    },
+
+    // iOS Safari: explicitly load videos inserted via innerHTML, with a blob fallback when Range (206) is unsupported.
+    _primeMessageVideos(root) {
+        const videos = root.querySelectorAll('video.message-video');
         if (videos.length > 0) {
             videos.forEach(vid => {
                 const source = vid.querySelector('source');
@@ -2556,11 +2565,6 @@ Object.assign(NYM.prototype, {
                 vid.load();
             });
         }
-
-        this._settleMessageImages(messageEl);
-        this._attachLinkPreviews(messageEl);
-        if (typeof this._attachNostrCards === 'function') this._attachNostrCards(messageEl, message);
-        this._attachMediaFallbacks(messageEl);
     },
 
     _blursImagesFrom(pubkey, own) {
@@ -6536,10 +6540,14 @@ Object.assign(NYM.prototype, {
         const verifyLabel = typeof this.uiText === 'function' ? this.uiText('bitchat verification link') : null;
 
         const lnText = typeof this._lnCardText === 'function' ? this._lnCardText() : {};
+        const lowData = !!(this.settings && this.settings.lowDataMode);
+        const ldText = lowData && typeof this.uiText === 'function' ? { image: this.uiText('Picture'), video: this.uiText('Video'), hint: this.uiText('Tap to load') } : null;
 
         const cached = this._formatCtxCache;
         if (cached && cached.rev === rev &&
             cached.ctx.proxyBase === proxyBase &&
+            cached.ctx.lowData === lowData &&
+            (!ldText || (cached.ctx.ldText && cached.ctx.ldText.hint === ldText.hint && cached.ctx.ldText.image === ldText.image && cached.ctx.ldText.video === ldText.video)) &&
             cached.ctx.currentChannel === currentChannel &&
             cached.ctx.currentGeohash === currentGeohash &&
             cached.ctx.locale === locale &&
@@ -6563,9 +6571,24 @@ Object.assign(NYM.prototype, {
             spoilerLabel,
             verifyLabel,
             lnText,
+            lowData,
+            ldText,
+            ldOpen: lowData && this._ldOpen && this._ldOpen.size ? Object.fromEntries(Array.from(this._ldOpen, (u) => [u, 1])) : null,
         };
         this._formatCtxCache = { rev, ctx };
         return ctx;
+    },
+
+    _refreshHeldLabels() {
+        const nodes = document.querySelectorAll('.ld-media, .ld-preview-label');
+        if (!nodes.length) return;
+        const text = this._buildFormatCtx().ldText;
+        nodes.forEach((el) => {
+            if (el.classList.contains('ld-preview-label')) { el.textContent = this.uiText('Show preview'); return; }
+            if (!text) return;
+            el.querySelector('.ld-media-label').textContent = el.dataset.ldKind === 'video' ? text.video : text.image;
+            el.querySelector('.ld-media-hint').textContent = text.hint;
+        });
     },
 
     _mainFormatCtx(content) {

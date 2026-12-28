@@ -2026,6 +2026,24 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   bool Function(String storageKey)? columnHoldsGate;
 
+  bool get columnsShown => columnHoldsGate != null;
+
+  void Function()? onChatsGone;
+  void Function(String storageKey)? onChatBack;
+
+  bool chatGone(String storageKey) {
+    if (storageKey.startsWith('pm-')) {
+      final pk = storageKey.substring(3);
+      return _closedPMs.contains(pk) &&
+          !state.pmConversations.any((c) => c.pubkey == pk);
+    }
+    if (storageKey.startsWith('group-')) {
+      final gid = storageKey.substring(6);
+      return _leftGroups.contains(gid) && !state.groups.any((g) => g.id == gid);
+    }
+    return false;
+  }
+
   /// True when a new message for [storageKey] is already seen (active view, or columns gate passes).
   bool _isConversationSeen(String storageKey) {
     final gate = columnsReadGate;
@@ -5278,6 +5296,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
         _leftGroupTimes[groupId] = ts;
         state.groups.removeWhere((x) => x.id == groupId);
         state.messages.remove(GroupLogic.groupStorageKey(groupId));
+        onChatsGone?.call();
       }
       // [GroupLogic.applyControlEvent] only role-checks; the message removal happens here.
       if (type == GroupControlType.deleteMessage) {
@@ -5805,8 +5824,24 @@ class AppStateNotifier extends StateNotifier<AppState> {
   }
 
   /// Closes a PM, stamping the close time so only a strictly newer message re-opens it.
-  void closePM(String peerPubkey, {int? nowSec}) {
+  ClosedPm? closePM(String peerPubkey, {int? nowSec}) {
     final ts = nowSec ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    final key = PmLogic.pmStorageKey(peerPubkey);
+    final chat = state.pmConversations
+        .where((c) => c.pubkey == peerPubkey)
+        .firstOrNull;
+    final was = chat == null
+        ? null
+        : ClosedPm(
+            chat: chat,
+            messages: List.of(state.messages[key] ?? const <Message>[]),
+            read: {
+              for (final k in [peerPubkey, key]) k: ?_channelLastRead[k]
+            },
+            unread: {
+              for (final k in [peerPubkey, key]) k: ?state.unreadCounts[k]
+            },
+          );
     _closedPMs.add(peerPubkey);
     _closedPMTimes[peerPubkey] = ts;
     _pmQuietReopens.remove(peerPubkey);
@@ -5818,7 +5853,40 @@ class AppStateNotifier extends StateNotifier<AppState> {
     state.unreadCounts.remove(peerPubkey);
     state.unreadCounts.remove(PmLogic.pmStorageKey(peerPubkey));
     onClosedPmsChanged?.call();
+    onChatsGone?.call();
     _scheduleEmit();
+    return was;
+  }
+
+  void undeletePM(ClosedPm was) {
+    final peer = was.chat.pubkey;
+    final key = PmLogic.pmStorageKey(peer);
+    _closedPMs.remove(peer);
+    _closedPMTimes.remove(peer);
+    final since = state.messages[key] ?? const <Message>[];
+    final have = {for (final m in was.messages) m.id};
+    final late = [for (final m in since) if (!have.contains(m.id)) m];
+    if (was.messages.isNotEmpty || late.isNotEmpty) {
+      state.messages[key] = [...was.messages, ...late]..sort(compareMessages);
+    }
+    final now = state.pmConversations
+        .where((c) => c.pubkey == peer)
+        .firstOrNull;
+    if (now == null) {
+      state.pmConversations.add(was.chat);
+    } else if (was.chat.lastMessageTime > now.lastMessageTime) {
+      now.lastMessageTime = was.chat.lastMessageTime;
+    }
+    for (final k in [peer, key]) {
+      final read = was.read[k];
+      read == null ? _channelLastRead.remove(k) : _channelLastRead[k] = read;
+      final unread = was.unread[k] ?? 0;
+      if (unread > (state.unreadCounts[k] ?? 0)) state.unreadCounts[k] = unread;
+    }
+    onClosedPmsChanged?.call();
+    onQuietChannelRead?.call();
+    _scheduleEmit();
+    onChatBack?.call(key);
   }
 
   void movePmThread(String fromPubkey, String toPubkey) {
@@ -5946,7 +6014,10 @@ class AppStateNotifier extends StateNotifier<AppState> {
         changed = true;
       }
     });
-    if (changed) onClosedPmsChanged?.call();
+    if (changed) {
+      onClosedPmsChanged?.call();
+      onChatsGone?.call();
+    }
   }
 
   /// Merges left groups (union, newest leave time) and drops newly-left groups from the live store; idempotent.
@@ -5964,6 +6035,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
       state.messages.remove(GroupLogic.groupStorageKey(gid));
       changed = true;
     }
+    onChatsGone?.call();
     if (changed) _scheduleEmit();
   }
 

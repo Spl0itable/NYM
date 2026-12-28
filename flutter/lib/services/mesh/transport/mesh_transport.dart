@@ -61,8 +61,11 @@ abstract class MeshLinkTransport {
 
 abstract class MeshLinkControl {
   static const int fullFrame = 512;
+  static const int unknownFrame = 182;
 
   int maxFrame(String linkId);
 
   Future<void> dropLink(String linkId);
+
+  Future<void> dropRepeats(String linkId, Iterable<String> others);
 }

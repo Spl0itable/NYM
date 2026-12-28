@@ -4541,60 +4541,85 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
 
     async deletePM(pubkey) {
         if (!(await window.showAppConfirm('Delete this PM conversation?', { danger: true, okLabel: 'Delete' }))) return;
-        this.pmConversations.delete(pubkey);
+        this.deletePMDirect(pubkey);
+    },
 
-        const conversationKey = this.getPMConversationKey(pubkey);
-        this.pmMessages.delete(conversationKey);
-        if (typeof this._cacheDelete === 'function') this._cacheDelete('pms', conversationKey);
-        if (this.channelLastRead) {
-            this.channelLastRead.set(conversationKey, Math.floor(Date.now() / 1000));
-        }
-        if (this.unreadCounts) this.unreadCounts.delete(conversationKey);
-        if (typeof this._persistUnreadCounts === 'function') this._persistUnreadCounts(true);
-
-        this.closedPMs.add(pubkey);
-        if (!this.closedPMTimes) this.closedPMTimes = new Map();
-        this.closedPMTimes.set(pubkey, Math.floor(Date.now() / 1000));
-        this._pmQuietReopenClear(pubkey);
+    _saveClosedPMs() {
         try { localStorage.setItem('nym_closed_pms', JSON.stringify([...this.closedPMs])); } catch { }
-        try { localStorage.setItem('nym_closed_pm_times', JSON.stringify(Object.fromEntries(this.closedPMTimes))); } catch { }
-        if (typeof nostrSettingsSave === 'function') nostrSettingsSave();
-
-        const item = document.getElementById('pmList')?.querySelector(`.pm-item[data-pubkey="${pubkey}"]`);
-        if (item) item.remove();
-
-        if (this.inPMMode && this.currentPM === pubkey) {
-            this.switchChannel('nymchat', 'nymchat');
-        }
-
-        if (typeof this._vcForget === 'function') this._vcForget('pm-' + pubkey);
-        this.displaySystemMessage('PM conversation deleted');
+        try { localStorage.setItem('nym_closed_pm_times', JSON.stringify(Object.fromEntries(this.closedPMTimes || new Map()))); } catch { }
     },
 
     deletePMDirect(pubkey) {
+        const key = this.getPMConversationKey(pubkey);
+        const was = {
+            me: this.pubkey,
+            chat: this.pmConversations.get(pubkey) || null,
+            messages: this.pmMessages.get(key) || null,
+            read: this.channelLastRead ? this.channelLastRead.get(key) : undefined,
+            unread: (this.unreadCounts && this.unreadCounts.get(key)) || 0,
+            open: !this._cvActive && !!this.inPMMode && this.currentPM === pubkey && !this.currentGroup,
+            folder: typeof this._sfFolderFor === 'function' ? this._sfFolderFor(pubkey) : '',
+            column: typeof this._cvTakeColumn === 'function' ? this._cvTakeColumn(key) : null
+        };
+
         this.pmConversations.delete(pubkey);
-        const conversationKey = this.getPMConversationKey(pubkey);
-        this.pmMessages.delete(conversationKey);
-        if (typeof this._cacheDelete === 'function') this._cacheDelete('pms', conversationKey);
-        if (this.channelLastRead) {
-            this.channelLastRead.set(conversationKey, Math.floor(Date.now() / 1000));
-        }
-        if (this.unreadCounts) this.unreadCounts.delete(conversationKey);
+        this.pmMessages.delete(key);
+        if (typeof this._cacheDelete === 'function') this._cacheDelete('pms', key);
+        if (this.channelLastRead) this.channelLastRead.set(key, Math.floor(Date.now() / 1000));
+        if (this.unreadCounts) this.unreadCounts.delete(key);
         if (typeof this._persistUnreadCounts === 'function') this._persistUnreadCounts(true);
+
         this.closedPMs.add(pubkey);
         if (!this.closedPMTimes) this.closedPMTimes = new Map();
         this.closedPMTimes.set(pubkey, Math.floor(Date.now() / 1000));
         this._pmQuietReopenClear(pubkey);
-        try { localStorage.setItem('nym_closed_pms', JSON.stringify([...this.closedPMs])); } catch { }
-        try { localStorage.setItem('nym_closed_pm_times', JSON.stringify(Object.fromEntries(this.closedPMTimes))); } catch { }
-        if (typeof nostrSettingsSave === 'function') nostrSettingsSave();
+        this._saveClosedPMs();
+        this._debouncedNostrSettingsSave(6000, { wanted: true });
+
         const item = document.getElementById('pmList')?.querySelector(`.pm-item[data-pubkey="${pubkey}"]`);
         if (item) item.remove();
-        if (this.inPMMode && this.currentPM === pubkey) {
-            this.switchChannel('nymchat', 'nymchat');
-        }
+        if (this.inPMMode && this.currentPM === pubkey) this.switchChannel('nymchat', 'nymchat');
         if (typeof this._vcForget === 'function') this._vcForget('pm-' + pubkey);
-        this.displaySystemMessage('PM conversation deleted');
+
+        if (was.chat && typeof this.showUndoToast === 'function') {
+            this.showUndoToast(this.uiText('PM conversation deleted'), () => this._undeletePM(pubkey, was));
+        } else {
+            this.displaySystemMessage('PM conversation deleted');
+        }
+    },
+
+    _undeletePM(pubkey, was) {
+        if (!was || !was.chat || was.me !== this.pubkey) return;
+        const key = this.getPMConversationKey(pubkey);
+        this.closedPMs.delete(pubkey);
+        if (this.closedPMTimes) this.closedPMTimes.delete(pubkey);
+        this._saveClosedPMs();
+
+        if (was.messages && was.messages.length) {
+            const have = new Set(was.messages.map(m => m && (m.nymMessageId || m.id)));
+            const since = (this.pmMessages.get(key) || []).filter(m => m && !have.has(m.nymMessageId || m.id));
+            const list = was.messages.concat(since);
+            if (since.length) list.sort((a, b) => this._compareMessages(a, b));
+            this.pmMessages.set(key, list);
+            if (typeof this.persistPMMessages === 'function') this.persistPMMessages(key);
+        }
+        if (this.channelLastRead) {
+            if (was.read === undefined) this.channelLastRead.delete(key);
+            else this.channelLastRead.set(key, was.read);
+        }
+        if (!this.pmConversations.has(pubkey)) this.addPMConversation(was.chat.nym, pubkey, was.chat.lastMessageTime || Date.now());
+        const chat = this.pmConversations.get(pubkey);
+        if (chat) Object.assign(chat, was.chat, { lastMessageTime: Math.max(chat.lastMessageTime || 0, was.chat.lastMessageTime || 0) });
+        if (was.unread && this.unreadCounts) {
+            this.unreadCounts.set(key, Math.max(was.unread, this.unreadCounts.get(key) || 0));
+            if (typeof this._renderUnreadBadge === 'function') this._renderUnreadBadge(key, this.unreadCounts.get(key));
+            if (typeof this._persistUnreadCounts === 'function') this._persistUnreadCounts(true);
+        }
+        if (was.folder && typeof this._sfPutBack === 'function') this._sfPutBack(pubkey, was.folder);
+        this._debouncedNostrSettingsSave(1500, { wanted: true });
+
+        if (was.column && typeof this._cvPutColumn === 'function' && this._cvActive) this._cvPutColumn(was.column);
+        else if (was.open && !this._cvActive) this.openPM(was.chat.nym, pubkey);
     },
 
     _renderPMHeader(nym, pubkey) {

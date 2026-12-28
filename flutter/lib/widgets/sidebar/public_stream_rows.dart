@@ -17,6 +17,7 @@ import '../../features/layout/layout_model.dart';
 import '../../features/messages/format/message_content.dart' show proxiedMedia;
 import '../../features/messages/format/nym_format.dart' show kBuiltinEmoji;
 import '../../features/messages/inline_network_image.dart';
+import '../../features/messages/low_data_media.dart';
 import '../../features/messages/media_fallbacks.dart';
 import '../../features/shop/cosmetics.dart';
 import '../../features/search/unified_search_panel.dart' show nymSuffixStyle;
@@ -318,6 +319,17 @@ class _PublicStreamRowState extends State<PublicStreamRow> {
                     color: c.text.withValues(alpha: 0.06)),
                 alignment: Alignment.center,
                 child: Icon(Icons.play_arrow_rounded, size: 18, color: c.textDim),
+              )
+            else if (watchLowDataHeld(ref, widget.parts.media[i].value))
+              Container(
+                key: ValueKey('ps-held-$i'),
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                    borderRadius: NymRadius.rxs,
+                    color: c.text.withValues(alpha: 0.06)),
+                alignment: Alignment.center,
+                child: Icon(Icons.image_outlined, size: 18, color: c.textDim),
               )
             else
               ClipRRect(

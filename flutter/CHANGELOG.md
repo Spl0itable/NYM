@@ -81,6 +81,9 @@ Each released version corresponds to a tag on
 - Low Data Mode no longer downloads live presence, which used a lot of data.
   Online counts then show people who have written in the channel and were active
   in the last 5 minutes.
+- Low Data Mode saves more: pictures, videos and link previews load only when you
+  tap them, and typing dots show only in the open chat. With direct relays, it
+  also follows only the channels you joined.
 - The supporter badge is now just the gold trophy.
 - The emoji and GIF pickers slide up like the app's other sheets.
 - In columns view, profiles and group details open over the columns.

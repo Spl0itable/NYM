@@ -1131,7 +1131,91 @@ class NostrService {
     ];
   }
 
+  Set<String> _scopeChannels = const {};
+  Set<String>? _appliedScope;
+  Timer? _channelScopeTimer;
+
+  bool get _channelScoped => lowDataMode && _channelMode && !isProxyMode;
+
+  void setScopedChannels(Iterable<String> keys) {
+    final next = <String>{
+      for (final k in keys)
+        if (k.trim().isNotEmpty && utf8.encode(k.trim()).length <= 255)
+          k.trim().toLowerCase(),
+    };
+    if (setEquals(next, _scopeChannels)) return;
+    _scopeChannels = next;
+    _scheduleChannelScope();
+  }
+
+  void _scheduleChannelScope() {
+    if (_handlers == null || _stopped) return;
+    if (!_channelScoped && _appliedScope == null) return;
+    if (_channelScopeTimer?.isActive ?? false) return;
+    _channelScopeTimer =
+        Timer(const Duration(milliseconds: 250), _syncChannelScope);
+  }
+
+  void _syncChannelScope() {
+    if (_handlers == null || _stopped || _mainSubs.isEmpty) return;
+    final next = _channelScoped ? _scopeChannels : null;
+    final was = _appliedScope;
+    if (next == null ? was == null : was != null && setEquals(next, was)) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final filters = [
+      for (final x
+          in _buildCriticalFilters(scopedSince: next == null ? null : now - 120))
+        if (_channelFilter(x)) x
+    ];
+    if (filters.isEmpty) return;
+    _appliedScope = next;
+    final old = _mainSubs.first;
+    final oldListener = _eventSubs.first;
+    final sub = _subscribe(filters);
+    markLiveSubscription(sub);
+    _mainSubs[0] = sub;
+    _eventSubs[0] = sub.events.listen(_routeMain);
+    _retireMainSub(old, oldListener, sub);
+    if (next == null || was == null) return;
+    final added = next.difference(was);
+    if (added.isEmpty) return;
+    final history = pool.subscribe(
+        _scopedChannelFilters(added, now - 86400, limit: 200));
+    final listen = history.events.listen(_routeInbound, onError: (_) {});
+    unawaited(history.eose
+        .timeout(const Duration(seconds: 6), onTimeout: () => null)
+        .then((_) async {
+      await history.close();
+      await listen.cancel();
+    }).catchError((_) {}));
+  }
+
+  List<NostrFilter> _scopedChannelFilters(Iterable<String> keys, int since,
+      {int? limit}) {
+    final sorted = keys.toList()..sort();
+    final out = <NostrFilter>[];
+    void add(List<String> list, int kind, String tag) {
+      for (var i = 0; i < list.length; i += 50) {
+        out.add(NostrFilter(
+          kinds: [kind],
+          since: since,
+          limit: limit,
+          tags: {tag: list.sublist(i, min(i + 50, list.length))},
+        ));
+      }
+    }
+
+    add([for (final k in sorted) if (ch.isValidGeohash(k)) k],
+        EventKind.geoChannel, 'g');
+    add([for (final k in sorted) if (!ch.isValidGeohash(k)) k],
+        EventKind.namedChannel, 'd');
+    return out;
+  }
+
   void _openMainSubs() {
+    _appliedScope = _channelScoped ? _scopeChannels : null;
     for (final filters in _mainFilterGroups()) {
       final sub = _subscribe(filters);
       markLiveSubscription(sub);
@@ -1141,7 +1225,7 @@ class NostrService {
   }
 
   /// Port of the PWA's `_buildCriticalFilters`: live-only windows under D1, full 24h windows in direct mode.
-  List<NostrFilter> _buildCriticalFilters() {
+  List<NostrFilter> _buildCriticalFilters({int? scopedSince}) {
     final filters = <NostrFilter>[];
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final since24h = nowSec - 86400;
@@ -1161,7 +1245,10 @@ class NostrService {
       },
     ));
     // Channels: real-time `since`, two filters as in the PWA.
-    if (channelMode) {
+    if (channelMode && _channelScoped) {
+      filters.addAll(
+          _scopedChannelFilters(_scopeChannels, scopedSince ?? chSince));
+    } else if (channelMode) {
       filters.add(d1Available
           ? NostrFilter(
               kinds: [EventKind.geoChannel], since: nowSec - 3600, limit: 200)
@@ -1456,17 +1543,27 @@ class NostrService {
         continue;
       }
       final next = _mainSubs[i < _mainSubs.length ? i : 0];
-      _mainOverlaps++;
-      _retireMain[old] = retireAfterAnswer(old, next, onRetired: () {
-        _retireMain.remove(old);
-        unawaited(oldListener.cancel());
-        _mainOverlaps--;
-        if (_mainOverlaps <= 0) {
-          _mainOverlaps = 0;
-          _mainOverlapIds.clear();
-        }
-      });
+      _retireMainSub(old, oldListener, next);
     }
+  }
+
+  void _retireMainSub(Subscription old,
+      StreamSubscription<NostrEvent> oldListener, Subscription next) {
+    if (old.isClosed) {
+      unawaited(old.close());
+      unawaited(oldListener.cancel());
+      return;
+    }
+    _mainOverlaps++;
+    _retireMain[old] = retireAfterAnswer(old, next, onRetired: () {
+      _retireMain.remove(old);
+      unawaited(oldListener.cancel());
+      _mainOverlaps--;
+      if (_mainOverlaps <= 0) {
+        _mainOverlaps = 0;
+        _mainOverlapIds.clear();
+      }
+    });
   }
 
   int _mainOverlaps = 0;
@@ -3734,6 +3831,7 @@ class NostrService {
     if (lowDataMode == enabled) return;
     lowDataMode = enabled;
     _syncPresenceSub();
+    _scheduleChannelScope();
     _scheduleGeoChannelSub();
     if (enabled) {
       // Keep only the current channels' geo relays sharded.
@@ -4278,6 +4376,9 @@ class NostrService {
       await sub.close();
     }
     _wrapCatchUpSubs.clear();
+    _channelScopeTimer?.cancel();
+    _channelScopeTimer = null;
+    _appliedScope = null;
     for (final sub in List<Subscription>.of(_mainSubs)) {
       await sub.close();
     }

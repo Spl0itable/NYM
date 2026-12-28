@@ -254,6 +254,8 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
     notifier.openThreadGate =
         () => mounted ? ref.read(activeThreadProvider) : null;
     notifier.columnHoldsGate = _holdsKey;
+    notifier.onChatsGone = _dropGone;
+    notifier.onChatBack = _putBack;
     _gateHost = notifier;
     EventToastCenter.instance.columnKeys = _eventToastColumnKeys;
   }
@@ -299,6 +301,10 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
     }
     if (host != null && host.columnHoldsGate == _holdsKey) {
       host.columnHoldsGate = null;
+    }
+    if (host != null && host.onChatsGone == _dropGone) {
+      host.onChatsGone = null;
+      host.onChatBack = null;
     }
     _gateHost = null;
     if (EventToastCenter.instance.columnKeys == _eventToastColumnKeys) {
@@ -428,7 +434,8 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
       for (final d in saved)
         if (!(pmOnly && d.kind == _ColumnKind.channel) &&
             !lock.blocks(d.storageKey) &&
-            !_descHidden(d))
+            !_descHidden(d) &&
+            !_descGone(d))
           d,
     ];
     if (next.isEmpty || listEquals(next, _columns)) return;
@@ -531,7 +538,8 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
           pmOnly ? saved.where((d) => d.kind != _ColumnKind.channel) : saved);
     }
     final lock = ref.read(chatLockProvider);
-    _columns.removeWhere((d) => lock.blocks(d.storageKey) || _descHidden(d));
+    _columns.removeWhere((d) =>
+        lock.blocks(d.storageKey) || _descHidden(d) || _descGone(d));
 
     if (_columns.isEmpty) {
       if (!pmOnly) {
@@ -608,6 +616,44 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
       case _ColumnKind.group:
         return false;
     }
+  }
+
+  bool _descGone(_ColumnDesc d) =>
+      d.kind != _ColumnKind.channel &&
+      ref.read(appStateProvider.notifier).chatGone(d.storageKey);
+
+  final Map<String, ({_ColumnDesc desc, int at, bool primary, bool focused})>
+      _taken = {};
+
+  void _dropGone() {
+    if (!mounted || !_seeded) return;
+    var dropped = false;
+    for (final d in List.of(_columns)) {
+      if (!_descGone(d)) continue;
+      final at = _columns.indexOf(d);
+      _taken[d.storageKey] = (
+        desc: d,
+        at: at,
+        primary: d.key == _primaryKey,
+        focused: at == _focused,
+      );
+      _doRemoveColumn(d);
+      dropped = true;
+    }
+    if (dropped && _columns.isEmpty) {
+      ref.read(nostrControllerProvider).switchChannel(kDefaultChannel);
+    }
+  }
+
+  void _putBack(String storageKey) {
+    final was = _taken.remove(storageKey);
+    if (was == null || !mounted) return;
+    final focused = (_focused >= 0 && _focused < _columns.length)
+        ? _columns[_focused]
+        : null;
+    _restoreColumn(was.desc, was.at, was.primary);
+    final back = focused == null ? -1 : _columns.indexOf(focused);
+    if (!was.focused && back >= 0) _focusColumn(back);
   }
 
   void _removeColumn(_ColumnDesc desc) {

@@ -1118,6 +1118,7 @@ class MeshService {
       peer.hops = hops < 1 ? 1 : hops;
       if (packet.ttl >= top) {
         _linkPeers[linkId] = (peerID: senderPeerID, at: _nowMs());
+        _dropRepeats(senderPeerID, linkId);
       }
       topology.update(senderPeerID, [
         for (final n in announcement.directNeighbors ?? const <Uint8List>[])
@@ -1171,6 +1172,16 @@ class MeshService {
     final row = _announceRows[key];
     if (row == null) return;
     row.ok ? _bindLink(peerID, linkId) : row.links.add(linkId);
+  }
+
+  void _dropRepeats(String peerID, String linkId) {
+    final others = [
+      for (final e in _linkPeers.entries)
+        if (e.key != linkId && e.value.peerID == peerID) e.key
+    ];
+    if (others.isNotEmpty) {
+      unawaited(_control?.dropRepeats(linkId, others));
+    }
   }
 
   void _bindLink(String peerID, String linkId) {

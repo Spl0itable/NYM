@@ -9,8 +9,6 @@ import '../../features/chat_tools/chat_tools_ui.dart';
 import '../../features/group_tools/group_tools_ui.dart';
 import '../../features/i18n/i18n.dart';
 import '../../features/pms/pm_logic.dart';
-import '../../features/toasts/toast_center.dart';
-import '../../models/channel.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
@@ -336,7 +334,6 @@ List<SidebarQuickMenuItem> pmRowMenuItems(
   if (pubkey.isEmpty) return const [];
   final menu = root ?? Navigator.of(context, rootNavigator: true).context;
   final controller = ref.read(nostrControllerProvider);
-  final notifier = ref.read(appStateProvider.notifier);
   final isBlocked = ref.read(appStateProvider).blockedUsers.contains(pubkey);
 
   return <SidebarQuickMenuItem>[
@@ -364,18 +361,7 @@ List<SidebarQuickMenuItem> pmRowMenuItems(
           okLabel: tr('Delete'),
         );
         if (!ok || !menu.mounted) return;
-        final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        notifier.markChannelRead(pubkey, nowSec);
-        notifier.markChannelRead(PmLogic.pmStorageKey(pubkey), nowSec);
-        notifier.currentState.unreadCounts
-          ..remove(pubkey)
-          ..remove(PmLogic.pmStorageKey(pubkey));
-        final view = notifier.currentState.view;
-        final wasViewing = view.kind == ViewKind.pm && view.id == pubkey;
-        notifier.closePM(pubkey);
-        controller.dropFolderRefForChat('dm', pubkey);
-        if (wasViewing) controller.switchChannel(kDefaultChannel);
-        showToast(tr('PM conversation deleted'));
+        controller.deletePm(pubkey);
       },
     ),
   ];

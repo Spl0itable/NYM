@@ -4407,6 +4407,123 @@ body.chat-bubbles .msg-skeleton .message-group-stack .message:last-child { margi
     color: var(--text-dim);
 }
 
+.message-content .ld-media {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 220px;
+    max-width: 100%;
+    min-height: 64px;
+    margin: 8px 0;
+    padding: 10px 14px;
+    border: 1px dashed var(--glass-border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.message-content .ld-media:hover,
+.message-content .ld-preview:hover {
+    border-color: var(--primary);
+}
+
+.message-content .ld-media:focus-visible,
+.message-content .ld-preview:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+}
+
+.ld-media-icon {
+    display: inline-flex;
+    flex: none;
+    color: var(--primary);
+}
+
+.ld-media-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.ld-media-label {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.ld-media-hint {
+    font-size: 12px;
+    color: var(--text-dim);
+}
+
+.message-content .message-gallery .ld-media {
+    width: 100%;
+    min-height: 100px;
+    margin: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 0;
+    text-align: center;
+}
+
+.message-content .ld-preview {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    min-height: 32px;
+    margin-top: 8px;
+    padding: 4px 12px;
+    border: 1px dashed var(--glass-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.ld-preview:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.ld-preview-label {
+    flex: none;
+    font-weight: 600;
+}
+
+.ld-preview-host {
+    overflow: hidden;
+    color: var(--text-dim);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nym-round.ld-held {
+    background: var(--bg-tertiary);
+}
+
+.nym-round.ld-held .nym-round-hit::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    border-style: solid;
+    border-width: 16px 0 16px 26px;
+    border-color: transparent transparent transparent var(--primary);
+    transform: translate(-40%, -50%);
+}
+
+@media (pointer: coarse) {
+    .message-content .ld-preview {
+        min-height: 44px;
+    }
+}
+
 .message-content .nym-local img.msg-img,
 .message-content .nym-local video {
     max-width: 300px;

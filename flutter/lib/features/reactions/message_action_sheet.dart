@@ -18,6 +18,7 @@ import '../layout/layout_model.dart' show mentionSuffixRanges;
 import '../media_notes/media_notes.dart' as notes;
 import '../messages/format/message_content.dart';
 import '../messages/inline_network_image.dart';
+import '../messages/low_data_media.dart';
 import '../messages/picture_blur.dart';
 import 'quick_react_popup.dart';
 import '../../core/theme/nym_a11y.dart';
@@ -215,7 +216,7 @@ class _Preview extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
-    final url = thumb;
+    final url = thumb != null && watchLowDataHeld(ref, thumb!) ? null : thumb;
     return Container(
       key: const ValueKey('messageSheetPreview'),
       padding: const EdgeInsets.all(10),

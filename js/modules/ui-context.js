@@ -1256,6 +1256,67 @@ Object.assign(NYM.prototype, {
         });
     },
 
+    _lowData() {
+        return !!(this.settings && this.settings.lowDataMode);
+    },
+
+    _ldIsOpen(url) {
+        return !this._lowData() || !!(this._ldOpen && this._ldOpen.has(url));
+    },
+
+    _ldMarkOpen(url) {
+        if (!url) return;
+        if (!this._ldOpen) this._ldOpen = new Set();
+        this._ldOpen.delete(url);
+        this._ldOpen.add(url);
+        while (this._ldOpen.size > 500) this._ldOpen.delete(this._ldOpen.values().next().value);
+        if (typeof this._invalidateFormatCtx === 'function') this._invalidateFormatCtx();
+    },
+
+    _ldLoadMedia(btn, keep) {
+        const url = btn && btn.dataset ? btn.dataset.ldUrl : '';
+        const F = window.NymFormat;
+        if (!url || !F) return null;
+        if (!keep) this._ldMarkOpen(url);
+        const tpl = document.createElement('template');
+        tpl.innerHTML = F.mediaHtml(btn.dataset.ldKind === 'video' ? 'video' : 'image', this.escapeHtml(url), this._buildFormatCtx());
+        const el = tpl.content.firstChild;
+        if (!el) return null;
+        const msg = btn.closest('.message');
+        const focused = document.activeElement === btn;
+        const wrap = document.createElement('div');
+        wrap.appendChild(el);
+        const card = btn.closest('.nostr-card-body');
+        const author = card ? card.dataset.imgAuthor || '' : msg ? msg.dataset.pubkey : '';
+        const own = card ? !!author && author === this.pubkey : !!msg && msg.classList.contains('self');
+        if (el.tagName === 'IMG' && (card || msg) && this._blursImagesFrom(author, own)) el.classList.add('blurred');
+        this._attachMediaFallbacks(wrap);
+        this._settleMessageImages(wrap);
+        btn.replaceWith(el);
+        if (el.tagName !== 'IMG') this._primeMessageVideos(el);
+        if (focused) {
+            const to = el.querySelector && el.querySelector('video') ? el.querySelector('video') : el;
+            if (!to.hasAttribute('tabindex')) to.setAttribute('tabindex', '-1');
+            to.focus({ preventScroll: true });
+        }
+        return el;
+    },
+
+    _ldModeChanged(enabled) {
+        if (typeof this._invalidateFormatCtx === 'function') this._invalidateFormatCtx();
+        if (enabled || typeof document === 'undefined') return;
+        document.querySelectorAll('.ld-media').forEach((b) => this._ldLoadMedia(b, true));
+        document.querySelectorAll('.ld-preview').forEach((b) => { if (b._ldRun) b._ldRun(); });
+        document.querySelectorAll('.nym-round.ld-held').forEach((el) => this._ldLoadRound(el));
+    },
+
+    _ldLoadRound(el) {
+        const v = el && el.querySelector('video');
+        el.classList.remove('ld-held');
+        if (!v || v.getAttribute('src') || !el.dataset.src) return;
+        v.src = el.dataset.src;
+    },
+
     // Idempotent; opts.scope/container/flag let Nostr reference cards unfurl their own body's links.
     _attachLinkPreviews(messageEl, opts = {}) {
         const flag = opts.flag || 'previewsAttached';
@@ -1284,7 +1345,7 @@ Object.assign(NYM.prototype, {
         }
         if (hrefs.length === 0) return;
 
-        const paint = (meta) => {
+        const paint = (meta, before) => {
             if (!meta || (!meta.title && !meta.description)) return;
             const html = this._renderLinkPreview(meta);
             if (!html || !container.isConnected || messageEl._finishGen !== gen) return;
@@ -1294,12 +1355,40 @@ Object.assign(NYM.prototype, {
             const blur = typeof opts.blur === 'function' ? opts.blur()
                 : this._blursImagesFrom(messageEl.dataset.pubkey, messageEl.classList.contains('self'));
             this._finishPreviewImages(el, blur);
-            container.appendChild(el);
+            if (before && before.parentNode === container) before.replaceWith(el);
+            else container.appendChild(el);
+        };
+
+        const hold = (href) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ld-preview';
+            let host = '';
+            try { host = new URL(href).hostname.replace(/^www\./, ''); } catch { }
+            btn.innerHTML = `<span class="ld-preview-label"></span><span class="ld-preview-host"></span>`;
+            btn.firstChild.textContent = this.uiText('Show preview');
+            btn.lastChild.textContent = host;
+            btn._ldRun = () => {
+                btn._ldRun = null;
+                btn.disabled = true;
+                this.unfurlUrl(href).then((meta) => { paint(meta, btn); }).catch(() => { }).finally(() => { if (btn.isConnected) btn.remove(); });
+            };
+            btn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                this._ldMarkOpen(href);
+                if (btn._ldRun) btn._ldRun();
+            });
+            container.appendChild(btn);
         };
 
         const run = () => {
             this._loadUnfurlCache();
             for (const href of hrefs) {
+                if (!this._ldIsOpen(href)) {
+                    if (container.isConnected && messageEl._finishGen === gen) hold(href);
+                    continue;
+                }
                 const hit = this._unfurlCache.get(href);
                 if (hit && Date.now() - hit.at <= (hit.data ? this.UNFURL_TTL_MS : this.UNFURL_MISS_TTL_MS)) {
                     paint(hit.data);

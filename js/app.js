@@ -4994,7 +4994,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1187;
+const NYMCHAT_BUILD = 1188;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -7919,6 +7919,7 @@ async function applyNostrSettings(s, opts) {
         }
         nym.updateViewMoreButton('pmList');
     }
+    if (typeof nym._cvDropGone === 'function') nym._cvDropGone();
 
     if (typeof nym._applyStampedPrefs === 'function') {
         try {

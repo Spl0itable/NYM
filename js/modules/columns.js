@@ -249,7 +249,7 @@ Object.assign(NYM.prototype, {
         const saved = this._cvLoadLayout();
         if (saved && saved.length) {
             this._cvColumns = [];
-            for (const d of saved) this.cvAddColumn(d, { render: false, save: false, focus: false });
+            for (const d of saved) if (!this._cvDescGone(d)) this.cvAddColumn(d, { render: false, save: false, focus: false });
             this._cvSeeded = true;
             // Deliberately not saving here: this runs during boot before synced settings may have loaded.
         }
@@ -287,6 +287,44 @@ Object.assign(NYM.prototype, {
         for (const col of this._cvColumns.slice()) {
             if (this._cvDescHidden(col, false)) this.cvRemoveColumn(col.id);
         }
+    },
+
+    _cvDescGone(desc) {
+        if (!desc) return false;
+        if (desc.type === 'pm') {
+            return !!(this.closedPMs && this.closedPMs.has(desc.pubkey)) && !(this.pmConversations && this.pmConversations.has(desc.pubkey));
+        }
+        if (desc.type === 'group') {
+            return !!(this.leftGroups && this.leftGroups.has(desc.groupId)) && !(this.groupConversations && this.groupConversations.has(desc.groupId));
+        }
+        return false;
+    },
+
+    _cvDropGone() {
+        if (!this._cvActive || !Array.isArray(this._cvColumns)) return;
+        for (const col of this._cvColumns.slice()) {
+            if (this._cvDescGone(col)) this.cvRemoveColumn(col.id);
+        }
+        if (!this._cvColumns.length && this._cvSeeded) this.switchChannel('nymchat', 'nymchat');
+    },
+
+    _cvTakeColumn(key) {
+        if (!this._cvActive || !Array.isArray(this._cvColumns)) return null;
+        const at = this._cvColumns.findIndex(c => c.key === key);
+        if (at < 0) return null;
+        const col = this._cvColumns[at];
+        const taken = {
+            desc: this._cvDescForSave(col), at,
+            primary: this._cvPrimaryId === col.id, focused: this._cvFocusedId === col.id
+        };
+        this.cvRemoveColumn(col.id);
+        return taken;
+    },
+
+    _cvPutColumn(taken) {
+        const keep = this._cvFocusedId;
+        this._cvRestoreColumn(taken.desc, taken.at, taken.primary);
+        if (!taken.focused && this._cvColumns.some(c => c.id === keep)) this._cvFocusColumn(keep);
     },
 
     _cvMostRecent(map) {
@@ -1301,7 +1339,7 @@ Object.assign(NYM.prototype, {
         const want = [];
         for (const d of (Array.isArray(this.columnsLayout) ? this.columnsLayout : [])) {
             const desc = this._cvNormaliseDesc(d);
-            const key = desc && this._cvColKey(desc);
+            const key = desc && !this._cvDescGone(desc) && this._cvColKey(desc);
             if (key && !want.some(w => w.key === key)) want.push({ key, desc });
         }
         if (!want.length) { this.cvResetColumns({ fromSync: true }); return; }

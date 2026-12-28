@@ -2901,9 +2901,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       _toggleSpec(
         key: 'lowDataMode',
         label: tr('Low Data Mode'),
-        hint: tr('Reduces bandwidth by connecting only to the default '
-            'relays, loading geo relays only for the channels you open, '
-            'and counting people online by their recent messages'),
+        hint: tr('Saves data by connecting only to the default relays, '
+            'loading pictures, videos and link previews only when you tap '
+            'them, showing typing only in the open chat, and counting '
+            'people online by their recent messages. Without the proxy, '
+            'it also follows only the channels you joined'),
         value: s.lowDataMode,
         onChanged: (v) {
           ctrl.setLowDataMode(v);

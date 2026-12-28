@@ -97,6 +97,38 @@
         return `${base}?url=${encodeURIComponent(url)}`;
     }
 
+    const VIDEO_TYPES = { mp4: 'video/mp4', webm: 'video/webm', ogg: 'video/ogg', mov: 'video/mp4' };
+
+    function fallbackAttr(url, ctx) {
+        const mirrors = ctx.mediaFallbacks ? ctx.mediaFallbacks[url] : null;
+        if (!mirrors || !mirrors.length) return '';
+        const list = mirrors.map(m => proxied(m, ctx.proxyBase));
+        return ` data-media-fallbacks="${escapeHtml(list.join('|'))}"`;
+    }
+
+    function mediaHeld(url, ctx) {
+        return !!ctx.lowData && !(ctx.ldOpen && Object.prototype.hasOwnProperty.call(ctx.ldOpen, unescapeHtml(url)));
+    }
+
+    function heldMediaHtml(kind, url, ctx) {
+        const t = ctx.ldText || {};
+        const label = escapeHtml(kind === 'video' ? t.video || 'Video' : t.image || 'Picture');
+        return `<button type="button" class="ld-media" data-action="ldLoadMedia" data-ld-kind="${kind}" data-ld-url="${url.replace(/"/g, '&quot;')}">`
+            + `<span class="ld-media-icon">${kind === 'video' ? ONCE_ICONS.video : ONCE_ICONS.photo}</span>`
+            + `<span class="ld-media-text"><span class="ld-media-label">${label}</span><span class="ld-media-hint">${escapeHtml(t.hint || 'Tap to load')}</span></span></button>`;
+    }
+
+    function mediaHtml(kind, url, ctx) {
+        const src = proxied(url, ctx.proxyBase);
+        const fb = fallbackAttr(url, ctx);
+        if (kind === 'video') {
+            const ext = (/\.(mp4|webm|ogg|mov)(?:\?|$)/i.exec(url) || [])[1];
+            const type = VIDEO_TYPES[String(ext || '').toLowerCase()] || 'video/mp4';
+            return `<span class="video-container" data-action="stopPropagation"${fb}><video controls playsinline webkit-playsinline preload="metadata" class="message-video"><source src="${src}" type="${type}"></video><button class="video-expand-btn" data-video-src="${src.replace(/"/g, '&quot;')}" data-action="expandVideoFromContainer">⛶</button></span>`;
+        }
+        return `<img src="${src}" alt="Image" class="msg-img" decoding="async" loading="lazy" data-action="expandImageFromData"${fb} />`;
+    }
+
     const RX_MEDIA_NOTE = /((?:View-once (?:photo|video|voice message): )?)(https?:\/\/[^\s#<>"﷐-﷕]+|nymlocal:[A-Za-z0-9]{1,40})#(nym:[A-Za-z0-9=;:.\/_+-]+)/g;
     const NOTE_PLAY_SVG = '<svg class="nym-ico-play" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>'
         + '<svg class="nym-ico-pause" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>';
@@ -148,8 +180,9 @@
         if (note.kind === 'round') {
             const src = noteSrc(note, ctx);
             const clock = note.duration == null ? '' : N.formatClock(note.duration);
-            return `<span class="nym-round" data-nym-note="round"${noteCommonAttrs(note, ctx)}>`
-                + `<video class="nym-round-video" muted loop playsinline autoplay preload="metadata"${src ? ` src="${escapeHtml(src)}"` : ''}></video>`
+            const held = !!src && !!ctx.lowData;
+            return `<span class="nym-round${held ? ' ld-held' : ''}" data-nym-note="round"${noteCommonAttrs(note, ctx)}>`
+                + `<video class="nym-round-video" muted loop playsinline autoplay preload="metadata"${src && !held ? ` src="${escapeHtml(src)}"` : ''}></video>`
                 + `<span class="nym-round-badge" aria-hidden="true">${clock}</span>`
                 + `<button type="button" class="nym-round-hit" data-action="nymRoundToggle" aria-label="Play video note with sound"></button></span>`;
         }
@@ -817,12 +850,6 @@
         formatted = formatted.replace(/^# (.+)$\n?/gm, '<h1>$1</h1>');
 
         const mediaPlaceholders = [];
-        const buildFallbackAttr = (url) => {
-            const mirrors = ctx.mediaFallbacks ? ctx.mediaFallbacks[url] : null;
-            if (!mirrors || !mirrors.length) return '';
-            const list = mirrors.map(m => proxied(m, ctx.proxyBase));
-            return ` data-media-fallbacks="${escapeHtml(list.join('|'))}"`;
-        };
         // Audio uses its own placeholder so it stays out of image/video gallery grouping; .ogg/.webm stay video.
         const audioPlaceholders = [];
         formatted = formatted.replace(
@@ -843,7 +870,7 @@
                 const idx = audioPlaceholders.length;
                 audioPlaceholders.push(
                     `<span class="audio-container" data-action="stopPropagation">` +
-                    `<audio controls preload="metadata" class="message-audio">` +
+                    `<audio controls preload="${ctx.lowData ? 'none' : 'metadata'}" class="message-audio">` +
                     `<source src="${proxiedUrl}" type="${type}"></audio>` +
                     `<a class="audio-download" href="${proxiedUrl}" download="${escapeHtml(name)}" ` +
                     `target="_blank" rel="noopener noreferrer">Download${name ? ' ' + escapeHtml(name) : ''}</a>` +
@@ -855,15 +882,11 @@
 
         formatted = formatted.replace(
             /(https?:\/\/[^\s<>"\uFDD0-\uFDD5\uFDD8\uFDD9]+\.(mp4|webm|ogg|mov)(\?[^\s<>"\uFDD0-\uFDD5\uFDD8\uFDD9]*)?)/gi,
-            (match, url, ext) => {
-                const mimeTypes = { mp4: 'video/mp4', webm: 'video/webm', ogg: 'video/ogg', mov: 'video/mp4' };
-                const type = mimeTypes[ext.toLowerCase()] || 'video/mp4';
-                const proxiedUrl = proxied(url, ctx.proxyBase);
-                const fbAttr = buildFallbackAttr(url);
+            (match, url) => {
                 const idx = mediaPlaceholders.length;
                 mediaPlaceholders.push({
                     kind: 'video',
-                    html: `<span class="video-container" data-action="stopPropagation"${fbAttr}><video controls playsinline webkit-playsinline preload="metadata" class="message-video"><source src="${proxiedUrl}" type="${type}"></video><button class="video-expand-btn" data-video-src="${proxiedUrl.replace(/"/g, '&quot;')}" data-action="expandVideoFromContainer">⛶</button></span>`
+                    html: mediaHeld(url, ctx) ? heldMediaHtml('video', url, ctx) : mediaHtml('video', url, ctx)
                 });
                 return `﷒${idx}﷓`;
             }
@@ -872,12 +895,10 @@
         formatted = formatted.replace(
             /(https?:\/\/[^\s<>"\uFDD0-\uFDD5\uFDD8\uFDD9]+\.(jpg|jpeg|png|gif|webp)(\?[^\s<>"\uFDD0-\uFDD5\uFDD8\uFDD9]*)?)/gi,
             (match, url) => {
-                const proxiedUrl = proxied(url, ctx.proxyBase);
-                const fbAttr = buildFallbackAttr(url);
                 const idx = mediaPlaceholders.length;
                 mediaPlaceholders.push({
                     kind: 'image',
-                    html: `<img src="${proxiedUrl}" alt="Image" class="msg-img" decoding="async" loading="lazy" data-action="expandImageFromData"${fbAttr} />`
+                    html: mediaHeld(url, ctx) ? heldMediaHtml('image', url, ctx) : mediaHtml('image', url, ctx)
                 });
                 return `﷒${idx}﷓`;
             }
@@ -1146,6 +1167,6 @@
     G.NymFormat = {
         format, formatWithQuotes, extractQuoteAuthors, extractMentions, mentionKey, safeUrl,
         maskSpoilers, stripForPreview, formatTimestamp, parseTimestampInput, revealSpoiler, refreshTimestamps, refreshInvoices, invoiceSummary, labelInvoices, LN_TEXT, refreshComposerTimestamps, refreshSpoilerLabels,
-        SPOILER_MASK, SPOILER_LABEL, renderMediaNote
+        SPOILER_MASK, SPOILER_LABEL, renderMediaNote, mediaHtml
     };
 })();
