@@ -7624,16 +7624,24 @@ body.chat-bubbles .message-content {
     align-items: stretch;
     gap: 0;
     margin: 10px 12px 4px;
+    background: var(--field-bg);
+    border: 1px solid var(--field-border);
+    border-radius: var(--radius-sm);
+    box-sizing: border-box;
+}
+
+.us-bar:has(> .us-open:hover, > .us-open:focus-visible) {
+    border-color: rgb(from var(--primary) r g b / 0.4);
 }
 
 .us-viewed {
+    position: relative;
     flex: none;
     display: flex;
     align-items: center;
     justify-content: center;
     width: 44px;
     min-height: 44px;
-    margin-right: -6px;
     padding: 0;
     background: none;
     border: none;
@@ -7642,9 +7650,35 @@ body.chat-bubbles .message-content {
     cursor: pointer;
 }
 
+.us-viewed::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: 0;
+    top: 50%;
+    width: 1px;
+    height: 22px;
+    background: var(--glass-border);
+    transform: translateY(-50%);
+}
+
 .us-viewed:hover,
 .us-viewed:focus-visible {
     color: var(--primary);
+}
+
+.us-field .us-viewed {
+    position: absolute;
+    inset-inline-end: 0;
+    top: 0;
+    bottom: 0;
+}
+
+.us-field .us-viewed[hidden] {
+    display: none;
+}
+
+.us-field:has(> .us-viewed:not([hidden])) .us-input {
+    padding-inline-end: 54px;
 }
 
 .us-open {
@@ -7655,8 +7689,8 @@ body.chat-bubbles .message-content {
     gap: 10px;
     min-height: 44px;
     padding: 0 12px;
-    background: var(--field-bg);
-    border: 1px solid var(--field-border);
+    background: none;
+    border: none;
     border-radius: var(--radius-sm);
     color: var(--field-icon);
     font: inherit;
@@ -7668,7 +7702,6 @@ body.chat-bubbles .message-content {
 
 .us-open:hover,
 .us-open:focus-visible {
-    border-color: rgb(from var(--primary) r g b / 0.4);
     color: var(--text);
 }
 

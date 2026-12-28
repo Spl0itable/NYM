@@ -1024,7 +1024,12 @@ class _SidebarState extends ConsumerState<Sidebar> {
                       child: UnifiedSearchButton(
                         onTap: () {
                           widget.onItemSelected?.call();
-                          UnifiedSearchPanel.open(context);
+                          UnifiedSearchPanel.open(context,
+                              onViewed: () {
+                            if (!mounted) return;
+                            unawaited(ViewedChatsSheet.open(context,
+                                onPicked: widget.onItemSelected));
+                          });
                         },
                         onViewed: () => unawaited(ViewedChatsSheet.open(context,
                             onPicked: widget.onItemSelected)),

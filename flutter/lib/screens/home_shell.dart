@@ -12,6 +12,7 @@ import '../core/theme/nym_colors.dart';
 import '../core/theme/nym_metrics.dart';
 import '../features/chat_lock/chat_lock_providers.dart';
 import '../features/search/viewed_chats_provider.dart';
+import '../features/search/viewed_chats_sheet.dart';
 import '../features/calls/call_overlay.dart';
 import '../features/calls/call_providers.dart';
 import '../features/calls/incoming_call.dart';
@@ -270,7 +271,10 @@ class HomeShellState extends ConsumerState<HomeShell>
     }
     if (action == null || action == 'editLast') return false;
     if (action == 'search') {
-      UnifiedSearchPanel.open(context);
+      UnifiedSearchPanel.open(context,
+          onViewed: () {
+        if (mounted) unawaited(ViewedChatsSheet.open(context));
+      });
       return true;
     }
     if (_routeAbove()) {

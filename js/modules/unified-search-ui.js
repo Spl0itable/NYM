@@ -249,6 +249,7 @@
                 <div class="us-field">
                     <span class="us-field-icon">${SEARCH_SVG}</span>
                     <input type="search" id="usInput" class="us-input" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="usResults" aria-autocomplete="list">
+                    <button type="button" class="us-viewed" id="usViewed" aria-haspopup="dialog">${HISTORY_SVG}</button>
                 </div>
                 <div class="us-scope nm-hidden" id="usScope" role="radiogroup"></div>
                 <div class="us-count" id="usCount" aria-live="polite"></div>
@@ -259,6 +260,10 @@
             const input = modal.querySelector('#usInput');
             input.addEventListener('input', () => this._usOnInput(input.value));
             input.addEventListener('keydown', (e) => this._usKey(e));
+            modal.querySelector('#usViewed').addEventListener('click', () => {
+                this.closeUnifiedSearch();
+                this.openViewedChats();
+            });
             modal.querySelector('#usResults').addEventListener('mousedown', (e) => {
                 if (e.target.closest && e.target.closest('[data-us-remove], .us-row.us-recent, .us-row.us-clearHistory')) e.preventDefault();
             });
@@ -292,6 +297,9 @@
             input.placeholder = this._us('placeholder');
             input.setAttribute('aria-label', this._us('placeholder'));
             input.value = o.query || '';
+            const clock = modal.querySelector('#usViewed');
+            clock.hidden = !!scope || typeof this.openViewedChats !== 'function';
+            if (!clock.hidden) clock.setAttribute('aria-label', this._vc('title'));
             modal.classList.add('active');
             if (!this._usEscBound) {
                 this._usEscBound = true;

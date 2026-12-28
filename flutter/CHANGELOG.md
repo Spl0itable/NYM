@@ -63,7 +63,7 @@ Each released version corresponds to a tag on
 - Strict Forward Secrecy, off by default: deletes each key after two days instead
   of two weeks and keeps no message history on our server. It applies to every
   device you use.
-- Recently viewed: the clock next to the search in the sidebar lists the channels,
+- Recently viewed: the clock in the search bar in the sidebar lists the channels,
   private messages and groups you opened last. The list never leaves your device.
 - A people button at the top of every public channel lists who is there now, with
   your friends first. Tap someone to open their profile.

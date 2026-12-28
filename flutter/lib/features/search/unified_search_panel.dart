@@ -143,10 +143,12 @@ bool isUnifiedSearchShortcut(KeyEvent e) {
 }
 
 class UnifiedSearchPanel extends ConsumerStatefulWidget {
-  const UnifiedSearchPanel({super.key, this.scope, this.initialQuery = ''});
+  const UnifiedSearchPanel(
+      {super.key, this.scope, this.initialQuery = '', this.showViewed = false});
 
   final String? scope;
   final String initialQuery;
+  final bool showViewed;
 
   static _UnifiedSearchPanelState? _live;
 
@@ -162,18 +164,24 @@ class UnifiedSearchPanel extends ConsumerStatefulWidget {
   }
 
   static Future<void> open(BuildContext context,
-      {String? scope, String initialQuery = ''}) async {
+      {String? scope,
+      String initialQuery = '',
+      VoidCallback? onViewed}) async {
     final live = _live;
     if (live != null && live.mounted) {
       live._focus.requestFocus();
       return;
     }
-    await showNymSheet<void>(
+    final viewed = await showNymSheet<bool>(
       context,
-      (_) => UnifiedSearchPanel(scope: scope, initialQuery: initialQuery),
+      (_) => UnifiedSearchPanel(
+          scope: scope,
+          initialQuery: initialQuery,
+          showViewed: onViewed != null),
       fullHeight: true,
       dragAnywhere: false,
     );
+    if (viewed == true) onViewed?.call();
   }
 
   @override
@@ -976,14 +984,24 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                       child: NymSvgIcon(NymIcons.search,
                           size: 16, color: NymField.icon(c)),
                     ),
-                    suffixIcon: _input.text.isEmpty
+                    suffixIcon: _input.text.isEmpty && !widget.showViewed
                         ? null
-                        : IconButton(
-                            tooltip: tr('Clear'),
-                            onPressed: _clear,
-                            icon: Icon(Icons.close,
-                                size: 16, color: NymField.icon(c)),
-                          )),
+                        : Row(mainAxisSize: MainAxisSize.min, children: [
+                            if (_input.text.isNotEmpty)
+                              IconButton(
+                                tooltip: tr('Clear'),
+                                onPressed: _clear,
+                                icon: Icon(Icons.close,
+                                    size: 16, color: NymField.icon(c)),
+                              ),
+                            if (widget.showViewed) ...[
+                              const _FieldDivider(),
+                              _ViewedChatsButton(
+                                  key: const ValueKey('searchPanelViewed'),
+                                  onTap: () =>
+                                      Navigator.of(context).pop(true)),
+                            ],
+                          ])),
                 ),
               ),
             ),
@@ -1183,8 +1201,16 @@ class _UnifiedSearchButtonState extends State<UnifiedSearchButton> {
       builder: (context, open, child) =>
           open ? const SizedBox(height: 58) : child!,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 6, 4),
-        child: Row(children: [
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+        child: Container(
+          key: const ValueKey('unifiedSearchBar'),
+          decoration: BoxDecoration(
+            color: NymField.fill(c),
+            borderRadius: NymRadius.rsm,
+            border: Border.all(
+                color: _hover ? c.primaryA(0.4) : NymField.border(c)),
+          ),
+          child: Row(children: [
           Expanded(
             child: NymTooltip(
               richMessage:
@@ -1205,13 +1231,6 @@ class _UnifiedSearchButtonState extends State<UnifiedSearchButton> {
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 44),
                       padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: NymField.fill(c),
-                        borderRadius: NymRadius.rsm,
-                        border: Border.all(
-                            color:
-                                _hover ? c.primaryA(0.4) : NymField.border(c)),
-                      ),
                       child: Row(children: [
                         NymSvgIcon(NymIcons.search,
                             size: 15, color: NymField.icon(c)),
@@ -1231,15 +1250,24 @@ class _UnifiedSearchButtonState extends State<UnifiedSearchButton> {
               ),
             ),
           ),
+          const _FieldDivider(),
           _ViewedChatsButton(onTap: widget.onViewed),
-        ]),
+        ])),
       ),
     );
   }
 }
 
+class _FieldDivider extends StatelessWidget {
+  const _FieldDivider();
+
+  @override
+  Widget build(BuildContext context) => Container(
+      width: 1, height: 22, color: context.nym.glassBorder);
+}
+
 class _ViewedChatsButton extends StatefulWidget {
-  const _ViewedChatsButton({required this.onTap});
+  const _ViewedChatsButton({super.key, required this.onTap});
 
   final VoidCallback onTap;
 
