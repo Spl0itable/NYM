@@ -5,6 +5,7 @@ import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/utils/nym_utils.dart';
+import '../../features/i18n/i18n.dart';
 import '../../features/shop/cosmetics.dart';
 import '../../models/user.dart';
 import '../../state/app_state.dart';
@@ -26,12 +27,14 @@ class UserListItem extends ConsumerStatefulWidget {
     required this.textSize,
     required this.onTap,
     this.onMenu,
+    this.showYou = false,
   });
 
   final User user;
   final double textSize;
   final VoidCallback onTap;
   final VoidCallback? onMenu;
+  final bool showYou;
 
   @override
   ConsumerState<UserListItem> createState() => _UserListItemState();
@@ -123,6 +126,14 @@ class _UserListItemState extends ConsumerState<UserListItem> {
                         ),
                       ),
                     ),
+                    if (widget.showYou && user.pubkey == selfPubkey) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        tr('you'),
+                        key: const ValueKey('userListYou'),
+                        style: TextStyle(color: c.textDim, fontSize: 11),
+                      ),
+                    ],
                     Consumer(
                       builder: (context, ref, _) => CosmeticNymBadges(
                         cosmetics: ref.watch(userCosmeticsProvider(user.pubkey)),

@@ -66,7 +66,8 @@ Each released version corresponds to a tag on
 - Recently viewed: the clock in the search bar in the sidebar lists the channels,
   private messages and groups you opened last. The list never leaves your device.
 - A people button at the top of every public channel lists who is there now, with
-  your friends first. Tap someone to open their profile.
+  your friends first and "you" next to your own nickname. Tap someone to open
+  their profile.
 - Keep Message History On Server, on by default: turn it off to delete your old
   private messages and saved group history from our server and keep them only on
   the devices that already have them.

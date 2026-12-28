@@ -2460,7 +2460,7 @@ Object.assign(NYM.prototype, {
 
         const rows = [];
         for (let i = 0; i < displayUsers.length; i++) {
-            const { user, pubkey, effectiveStatus, statusHidden } = displayUsers[i];
+            const { user, pubkey, effectiveStatus, statusHidden, you } = displayUsers[i];
             const safePk = this._safePubkey(pubkey);
             if (!safePk) continue;
 
@@ -2473,17 +2473,17 @@ Object.assign(NYM.prototype, {
             const ring = this._ringClass ? this._ringClass(pubkey, shopItems) : '';
             const flairKey = this._userFlairKey ? this._userFlairKey(pubkey, shopItems, ring) : '';
             const isFriend = this.isFriend(pubkey) ? 1 : 0;
-            const fp = `${effectiveStatus}|${baseNym}|${userColorClass}|${avatarSrc}|${isDev?1:0}${isBot?1:0}|${flairKey}|${statusHidden?'h':'v'}|f${isFriend}`;
+            const fp = `${effectiveStatus}|${baseNym}|${userColorClass}|${avatarSrc}|${isDev?1:0}${isBot?1:0}|${flairKey}|${statusHidden?'h':'v'}|f${isFriend}${you ? '|y' : ''}`;
 
             let el = existing.get(safePk);
             if (el) {
                 existing.delete(safePk);
                 if (el._fp !== fp) {
-                    this._updateUserItem(el, { baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey: safePk, isDev, isBot, statusHidden, ring });
+                    this._updateUserItem(el, { baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey: safePk, isDev, isBot, statusHidden, ring, you });
                     el._fp = fp;
                 }
             } else {
-                el = this._createUserItem({ baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey: safePk, isDev, isBot, statusHidden, ring });
+                el = this._createUserItem({ baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey: safePk, isDev, isBot, statusHidden, ring, you });
                 el._fp = fp;
             }
             rows.push(el);
@@ -2521,7 +2521,7 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _createUserItem({ baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey, isDev, isBot, statusHidden, ring }) {
+    _createUserItem({ baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey, isDev, isBot, statusHidden, ring, you }) {
         const item = document.createElement('div');
         item.className = userColorClass ? `user-item list-item ${userColorClass}` : 'user-item list-item';
         item.dataset.pubkey = pubkey;
@@ -2548,12 +2548,12 @@ Object.assign(NYM.prototype, {
 
         const label = document.createElement('span');
         if (userColorClass) label.className = userColorClass;
-        this._fillUserLabel(label, baseNym, pubkey, isDev, isBot);
+        this._fillUserLabel(label, baseNym, pubkey, isDev, isBot, you);
         item.appendChild(label);
         return item;
     },
 
-    _updateUserItem(el, { baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey, isDev, isBot, statusHidden, ring }) {
+    _updateUserItem(el, { baseNym, effectiveStatus, userColorClass, avatarSrc, pubkey, isDev, isBot, statusHidden, ring, you }) {
         el.className = userColorClass ? `user-item list-item ${userColorClass}` : 'user-item list-item';
         el.dataset.nym = baseNym;
 
@@ -2603,12 +2603,19 @@ Object.assign(NYM.prototype, {
         if (label) {
             label.className = userColorClass || '';
             label.textContent = '';
-            this._fillUserLabel(label, baseNym, pubkey, isDev, isBot);
+            this._fillUserLabel(label, baseNym, pubkey, isDev, isBot, you);
         }
     },
 
-    _fillUserLabel(label, baseNym, pubkey, isDev, isBot) {
+    _fillUserLabel(label, baseNym, pubkey, isDev, isBot, you) {
         label.insertAdjacentHTML('beforeend', window.NymSuffix.sqHtml(baseNym, this.getPubkeySuffix(pubkey)));
+
+        if (you) {
+            const tag = document.createElement('span');
+            tag.className = 'group-ctx-you';
+            tag.textContent = this.uiText('you');
+            label.appendChild(tag);
+        }
 
         const flairHtml = this.getFlairForUser(pubkey);
         if (flairHtml) {
