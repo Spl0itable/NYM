@@ -10,6 +10,7 @@ import '../../widgets/common/nym_sheet.dart';
 import '../../widgets/chat/list_anchor.dart';
 import '../../widgets/nym_icons.dart';
 import '../dm_polls/dm_polls.dart';
+import '../ecash/ecash_service.dart';
 import '../zaps/ln_invoice.dart';
 import '../group_tools/group_tools.dart';
 import '../i18n/i18n.dart';
@@ -46,7 +47,7 @@ final RegExp _videoUrl = RegExp(
       .join('\n')
       .trim();
   if (unquoted.isNotEmpty) text = unquoted;
-  text = labelLnInvoices(notes.previewText(text, translate));
+  text = labelEcash(labelLnInvoices(notes.previewText(text, translate)));
   final thumb = _imageUrl.firstMatch(text)?.group(1);
   text = text
       .replaceAll(_imageUrl, t('Photo'))

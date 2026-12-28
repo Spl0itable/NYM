@@ -187,12 +187,12 @@ Object.assign(NYM.prototype, {
     },
 
     // One bad wallet (host down, bad LNURL, amount out of range) should not fail the zap.
-    async fetchLightningInvoiceWithFallback(addresses, amountSats, comment) {
+    async fetchLightningInvoiceWithFallback(addresses, amountSats, comment, opts) {
         const list = (addresses || []).filter((a, i, arr) => a && arr.indexOf(a) === i);
         let lastError = new Error('No lightning address available');
         for (const address of list) {
             try {
-                const invoice = await this.fetchLightningInvoice(address, amountSats, comment);
+                const invoice = await this.fetchLightningInvoice(address, amountSats, comment, opts);
                 if (invoice && invoice.pr) return invoice;
             } catch (err) {
                 lastError = err;
@@ -201,7 +201,7 @@ Object.assign(NYM.prototype, {
         throw lastError;
     },
 
-    async fetchLightningInvoice(lnAddress, amountSats, comment) {
+    async fetchLightningInvoice(lnAddress, amountSats, comment, opts) {
         try {
             if (!lnAddress || typeof lnAddress !== 'string') {
                 throw new Error('No lightning address available');
@@ -231,19 +231,37 @@ Object.assign(NYM.prototype, {
                 callbackUrl.searchParams.set('comment', comment.substring(0, lnurlData.commentAllowed));
             }
 
-            if (lnurlData.allowsNostr && lnurlData.nostrPubkey) {
+            const nostrOk = !!(lnurlData.allowsNostr && lnurlData.nostrPubkey);
+            const isPrivate = !!(opts && opts.private);
+            if (nostrOk && !isPrivate && !(opts && opts.plain)) {
                 const zapRequest = await this.createZapRequest(amountSats, comment);
                 if (zapRequest) {
                     callbackUrl.searchParams.set('nostr', JSON.stringify(zapRequest));
                 }
             }
 
-            const invoiceResponse = await this.proxiedJsonFetch(callbackUrl.toString());
-            if (!invoiceResponse.ok) {
-                throw new Error('Failed to fetch invoice');
-            }
+            const askInvoice = async () => {
+                const invoiceResponse = await this.proxiedJsonFetch(callbackUrl.toString());
+                if (!invoiceResponse.ok) {
+                    throw new Error('Failed to fetch invoice');
+                }
+                return invoiceResponse.json();
+            };
 
-            const invoiceData = await invoiceResponse.json();
+            let invoiceData = await askInvoice();
+            let receiptFor = null;
+            if (isPrivate && nostrOk && invoiceData.pr && !invoiceData.verify) {
+                const blind = this._blindZapRequest(amountSats);
+                if (blind) {
+                    callbackUrl.searchParams.set('nostr', JSON.stringify(blind.request));
+                    let again = null;
+                    try { again = await askInvoice(); } catch (_) { }
+                    if (again && again.pr) {
+                        invoiceData = again;
+                        receiptFor = blind.receiptFor;
+                    }
+                }
+            }
 
             if (invoiceData.pr) {
                 if (this.parseAmountFromBolt11(invoiceData.pr) !== parseInt(amountSats)) {
@@ -255,7 +273,8 @@ Object.assign(NYM.prototype, {
                     verify: invoiceData.verify,
                     // Provider's Nostr pubkey lets the worker validate the NIP-57 receipt.
                     providerPubkey: lnurlData.nostrPubkey || null,
-                    amount: amountSats
+                    amount: amountSats,
+                    ...(receiptFor ? { receiptFor } : {})
                 };
             } else {
                 throw new Error('No payment request in response');
@@ -386,11 +405,21 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _zapWithoutLightning(messageId, pubkey, nym) {
+        return typeof this.openEcashZap === 'function' && this.openEcashZap(messageId, pubkey, nym);
+    },
+
+    _zapEcashChoice(pubkey) {
+        const btn = document.getElementById('zapEcashBtn');
+        if (btn) btn.classList.toggle('nm-hidden', !(pubkey && typeof this.ecashCanZap === 'function' && this.ecashCanZap(pubkey) && this._ecashView().ready));
+    },
+
     showZapModal(messageId, recipientPubkey, recipientNym) {
         if (this._zapAnonLaneBlocked(messageId)) return;
         const lnAddress = this.userLightningAddresses.get(recipientPubkey);
 
         if (!lnAddress) {
+            if (this._zapWithoutLightning(messageId, recipientPubkey, recipientNym)) return;
             const recipHtml = recipientPubkey ? this.getNymHtmlFromPubkey(recipientPubkey) : this.dimNymSuffix(recipientNym);
             this.displaySystemMessage(`<span data-no-i18n>${recipHtml}</span> doesn't have a lightning address set`, 'system', { html: true });
             return;
@@ -410,6 +439,7 @@ Object.assign(NYM.prototype, {
         document.getElementById('zapCustomAmount').value = '';
         document.getElementById('zapComment').value = '';
         this._wireZapAutoGenerate(() => this.generateZapInvoice());
+        this._zapEcashChoice(recipientPubkey);
 
         document.getElementById('zapModal').classList.add('active');
     },
@@ -435,6 +465,7 @@ Object.assign(NYM.prototype, {
         document.getElementById('zapCustomAmount').value = '';
         document.getElementById('zapComment').value = '';
         this._wireZapAutoGenerate(() => this.generateZapInvoice());
+        this._zapEcashChoice(recipientPubkey);
 
         document.getElementById('zapModal').classList.add('active');
     },
@@ -498,7 +529,13 @@ Object.assign(NYM.prototype, {
         if (c && !c.querySelector('.bot-credit-btn')) this._defaultZapAmountsHtml = c.innerHTML;
     },
 
+    _showPurchaseFinalNote(on) {
+        const note = document.getElementById('zapFinalNote');
+        if (note) note.hidden = !on;
+    },
+
     _resetZapModalToDefault() {
+        this._showPurchaseFinalNote(false);
         const header = document.querySelector('#zapModal .modal-header');
         if (header) header.textContent = 'Send Lightning Zap';
         const c = document.querySelector('.zap-amounts');
@@ -688,6 +725,8 @@ Object.assign(NYM.prototype, {
         this.renderNymText(document.getElementById('zapRecipientInfo'), isGift
             ? `Gift Nymbot credits to @${giftRecipient.nym}`
             : 'Buy Nymbot private message credits');
+        this._showPurchaseFinalNote(true);
+        this._zapEcashChoice(null);
         document.getElementById('zapCustomAmount').value = '';
         document.getElementById('zapComment').value = '';
         const refreshTier = () => {
@@ -959,6 +998,39 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _blindZapRequest(amountSats) {
+        try {
+            const NT = window.NostrTools;
+            const receiptFor = NT.getPublicKey(NT.generateSecretKey());
+            const request = NT.finalizeEvent({
+                kind: 9734,
+                created_at: Math.floor(Date.now() / 1000),
+                tags: [
+                    ['p', receiptFor],
+                    ['amount', (parseInt(amountSats, 10) * 1000).toString()],
+                    ['relays', ...this._zapReceiptRelays()]
+                ],
+                content: ''
+            }, NT.generateSecretKey());
+            return { request, receiptFor };
+        } catch (_) {
+            return null;
+        }
+    },
+
+    _zapMarkPrivate(target) {
+        if (!target || !this.inPMMode || target.isBotCreditPurchase) return false;
+        const groupId = this.currentGroup || null;
+        const pmPeer = groupId ? null : (this.currentPM || null);
+        if (!groupId && !pmPeer) return false;
+        target._messageKind = '1059';
+        target._geohash = null;
+        target._channelId = null;
+        target._groupId = groupId;
+        target._pmPeer = pmPeer;
+        return true;
+    },
+
     async createZapRequest(amountSats, comment) {
         try {
             if (!this.currentZapTarget) {
@@ -982,17 +1054,15 @@ Object.assign(NYM.prototype, {
                 zapRequest.tags.unshift(['e', this.currentZapTarget.messageId]); // Event being zapped
 
                 let originalKind = '20000'; // Default geohash
-                if (this.inPMMode) {
-                    originalKind = '1059'; // PMs via NIP-17
-                } else if (this.currentGeohash) {
+                if (this.currentGeohash) {
                     originalKind = String(this.channelWire(this.currentGeohash).kind);
                 }
                 zapRequest.tags.push(['k', originalKind]);
                 this.currentZapTarget._messageKind = originalKind;
                 this.currentZapTarget._geohash = this.currentGeohash || null;
                 this.currentZapTarget._channelId = this.currentChannel || null;
-                this.currentZapTarget._groupId = (this.inPMMode && this.currentGroup) ? this.currentGroup : null;
-                this.currentZapTarget._pmPeer = (this.inPMMode && !this.currentGroup) ? this.currentPM : null;
+                this.currentZapTarget._groupId = null;
+                this.currentZapTarget._pmPeer = null;
             } else {
                 // k=0 so the receipt matches the recipient's broad #k subscription alongside message zaps.
                 zapRequest.tags.push(['k', '0']);
@@ -1043,6 +1113,8 @@ Object.assign(NYM.prototype, {
         document.getElementById('zapStatus').className = 'zap-status checking';
         document.getElementById('zapStatus').innerHTML = '<span class="loader"></span> Generating invoice...';
 
+        const isPrivate = this._zapMarkPrivate(this.currentZapTarget);
+
         try {
             // Resolved address first, then the project chain for our own targets, so a failing wallet falls through.
             const invoice = await this.fetchLightningInvoiceWithFallback(
@@ -1051,7 +1123,8 @@ Object.assign(NYM.prototype, {
                     ...this.lightningAddressesForPubkey(this.currentZapTarget.recipientPubkey)
                 ],
                 amount,
-                comment
+                comment,
+                { private: isPrivate }
             );
 
             if (invoice) {
@@ -1143,6 +1216,8 @@ Object.assign(NYM.prototype, {
 `;
             }
         })();
+
+        if (typeof this._payPanel === 'function') this._payPanel(invoice);
 
         // Cancel already dismisses the modal, so the generic close button stays hidden.
         const paidBtn = document.getElementById('zapPaidBtn');
@@ -1242,7 +1317,7 @@ Object.assign(NYM.prototype, {
         // Filter by recipient (always p-tagged) so profile zaps resolve too; bolt11 disambiguates.
         this._keepPoolSub(subId, {
             kinds: [9735],
-            "#p": [target.recipientPubkey],
+            "#p": [invoice.receiptFor || target.recipientPubkey],
             since: Math.floor(Date.now() / 1000) - 60,
             limit: 25
         });
@@ -1284,6 +1359,10 @@ Object.assign(NYM.prototype, {
             } else {
                 this._publishOwnMessageZapEvent(t.messageId, t.recipientPubkey, bolt11, t._messageKind, t._geohash, t._channelId);
             }
+        }
+
+        if (!isBotCreditPurchase && !this.currentZapTarget.messageId && (this.currentZapTarget._groupId || this.currentZapTarget._pmPeer)) {
+            this._publishOwnPrivateProfileZap(this.currentZapTarget.recipientPubkey, this.currentZapInvoice && this.currentZapInvoice.pr);
         }
 
         window.nymHaptic && window.nymHaptic('medium');
@@ -1375,7 +1454,7 @@ Object.assign(NYM.prototype, {
             const amount = wait.amount || this.parseAmountFromBolt11(boltTag[1]);
             // Kept so the worker can validate it; handleZapPaymentSuccess dedupes by bolt11.
             if (this.currentZapInvoice) this.currentZapInvoice.receipt = event;
-            this._rebroadcastZapReceipt(event);
+            if (!(this.currentZapInvoice && this.currentZapInvoice.receiptFor)) this._rebroadcastZapReceipt(event);
             this.handleZapPaymentSuccess(amount);
             return;
         }
@@ -1496,23 +1575,26 @@ Object.assign(NYM.prototype, {
             if (!verified && zapperPubkey !== event.pubkey) zapperPubkey = event.pubkey;
             if (zapperPubkey === this.pubkey) return;
 
-            const zapperNym = this.getNymFromPubkey(zapperPubkey);
-            const ts = (event && event.created_at ? event.created_at * 1000 : Date.now());
-            const sats = this.abbreviateNumber ? this.abbreviateNumber(amount) : String(amount);
-            const body = `⚡ zapped ${sats} sats to your profile${verified ? '' : ' (unverified)'}`;
-            const channelInfo = {
-                type: 'reaction',
-                id: event.id,
-                eventId: event.id,
-                stableId: true,
-                pubkey: zapperPubkey,
-                sourceType: 'pm',
-                sourcePubkey: zapperPubkey
-            };
-            const isHistorical = (Date.now() - ts) > 10000;
-            if (isHistorical) this._addNotificationToHistory(zapperNym, body, channelInfo, ts);
-            else this.showNotification(zapperNym, body, channelInfo, ts);
+            this._announceProfileZap(zapperPubkey, amount, event.id, event.created_at ? event.created_at * 1000 : Date.now(), verified);
         }).catch(() => { });
+    },
+
+    _announceProfileZap(zapperPubkey, amount, id, ts, verified) {
+        const zapperNym = this.getNymFromPubkey(zapperPubkey);
+        const sats = this.abbreviateNumber ? this.abbreviateNumber(amount) : String(amount);
+        const body = `⚡ zapped ${sats} sats to your profile${verified ? '' : ' (unverified)'}`;
+        const channelInfo = {
+            type: 'reaction',
+            id,
+            eventId: id,
+            stableId: true,
+            pubkey: zapperPubkey,
+            sourceType: 'pm',
+            sourcePubkey: zapperPubkey
+        };
+        const isHistorical = (Date.now() - ts) > 10000;
+        if (isHistorical) this._addNotificationToHistory(zapperNym, body, channelInfo, ts);
+        else this.showNotification(zapperNym, body, channelInfo, ts);
     },
 
     _notifyZapToOurMessage(messageId, amount, zapperPubkey, event) {
@@ -1761,8 +1843,43 @@ Object.assign(NYM.prototype, {
                 content: '',
                 pubkey: this.pubkey
             };
-            await this._sendGiftWrapsAsync([this.pubkey, pmPeer], rumor, null);
+            await this._sendGiftWrapsAsync([this.pubkey, pmPeer], rumor, null, null, { deposit: true });
         }
+    },
+
+    async _publishOwnPrivateProfileZap(recipientPubkey, bolt11) {
+        if (!recipientPubkey || !bolt11 || !this._canSendGiftWraps()) return;
+        if (this.botAnonSuppressSendTo && this.botAnonSuppressSendTo(recipientPubkey)) return;
+        const rumor = {
+            kind: 9735,
+            created_at: Math.floor(Date.now() / 1000),
+            tags: [['p', recipientPubkey], ['k', '0'], ['bolt11', bolt11]],
+            content: '',
+            pubkey: this.pubkey
+        };
+        await this._sendGiftWrapsAsync([recipientPubkey], rumor, null, null, { deposit: true });
+    },
+
+    _sharesPrivateChat(pubkey) {
+        if (this.pmConversations && this.pmConversations.has(pubkey)) return true;
+        for (const group of (this.groupConversations || new Map()).values()) {
+            if (group && Array.isArray(group.members) && group.members.includes(pubkey)) return true;
+        }
+        return false;
+    },
+
+    _handlePrivateProfileZap(rumor, senderPubkey, wrapId) {
+        const tag = (n) => ((rumor.tags || []).find(t => Array.isArray(t) && t[0] === n && t[1]) || [])[1];
+        const bolt11 = tag('bolt11');
+        if (!bolt11 || tag('k') !== '0' || tag('p') !== this.pubkey || senderPubkey === this.pubkey) return;
+        if (!this._sharesPrivateChat(senderPubkey)) return;
+        const amount = this.parseAmountFromBolt11(bolt11);
+        if (!amount) return;
+        if (!this._profileZapReceipts) this._profileZapReceipts = new Set();
+        const key = 'b:' + bolt11.toLowerCase();
+        if (this._profileZapReceipts.has(key)) return;
+        this._profileZapReceipts.add(key);
+        this._announceProfileZap(senderPubkey, amount, wrapId, (rumor.created_at || 0) * 1000 || Date.now(), true);
     },
 
     _pendingZapId(pr) {
@@ -1771,7 +1888,7 @@ Object.assign(NYM.prototype, {
 
     _addPendingZap(invoice, target) {
         if (!invoice || !invoice.pr || !target) return;
-        if (!target.messageId) return;
+        if (!target.messageId && !target._groupId && !target._pmPeer) return;
         this._addPendingPurchase({
             kind: 'zap',
             invoiceId: this._pendingZapId(invoice.pr),
@@ -1799,7 +1916,10 @@ Object.assign(NYM.prototype, {
         });
         if (!paid) return;
         this._removePendingPurchase(entry.invoiceId);
-        if (!entry.messageId) return;
+        if (!entry.messageId) {
+            if (entry.groupId || entry.pmPeer) this._publishOwnPrivateProfileZap(entry.recipientPubkey, entry.pr);
+            return;
+        }
         const amount = Number(entry.amount) || this.parseAmountFromBolt11(entry.pr);
         this._recordOwnMessageZap(entry.messageId, amount, entry.pr, false);
         if (entry.groupId || entry.pmPeer) {
@@ -2013,7 +2133,7 @@ Object.assign(NYM.prototype, {
 
             if (lnAddress) {
                 this.showZapModal(messageId, pubkey, author);
-            } else {
+            } else if (!this._zapWithoutLightning(messageId, pubkey, author)) {
                 this.displaySystemMessage(this.uiText(`@{author} cannot receive zaps (no lightning address set)`, { author }));
             }
         } catch (error) {
@@ -2160,7 +2280,7 @@ Object.assign(NYM.prototype, {
 
             if (lnAddress) {
                 this.showProfileZapModal(targetPubkey, targetNym, lnAddress);
-            } else {
+            } else if (!this._zapWithoutLightning(null, targetPubkey, targetNym)) {
                 this.displaySystemMessage(`@<span data-no-i18n>${displayNym}</span> cannot receive zaps (no lightning address set)`, 'system', { html: true });
             }
             return;
@@ -2188,7 +2308,7 @@ Object.assign(NYM.prototype, {
 
         if (lnAddress) {
             this.showProfileZapModal(targetPubkey, targetNym, lnAddress);
-        } else {
+        } else if (!this._zapWithoutLightning(null, targetPubkey, targetNym)) {
             this.displaySystemMessage(`@<span data-no-i18n>${displayNym}</span> cannot receive zaps (no lightning address set)`, 'system', { html: true });
         }
     },

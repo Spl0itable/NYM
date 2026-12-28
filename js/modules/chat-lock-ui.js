@@ -705,10 +705,11 @@
             this._clSearchBound = true;
             document.addEventListener('input', (e) => {
                 const t = e.target;
-                if (!t || !t.classList || !t.classList.contains('search-input')) return;
+                if (!t || t.id !== 'usInput') return;
                 if (!L().secretMatches(this._clState(), t.value)) return;
+                e.stopImmediatePropagation();
                 t.value = '';
-                try { t.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true })); } catch (_) { }
+                this.closeUnifiedSearch();
                 this.openLockedChats();
             }, true);
         },

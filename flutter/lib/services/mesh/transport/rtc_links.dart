@@ -36,6 +36,14 @@ class LinkSignal {
   static const String prefix = 'NYMLINK1:';
   static const int maxCandidates = 6;
 
+  static bool isLocalIp(List<int> b) => b.length == 16
+      ? (b[0] & 0xFE) == 0xFC || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80)
+      : b[0] == 10 ||
+          (b[0] == 172 && (b[1] & 0xF0) == 16) ||
+          (b[0] == 192 && b[1] == 168) ||
+          (b[0] == 169 && b[1] == 254) ||
+          (b[0] == 100 && (b[1] & 0xC0) == 64);
+
   final bool isOffer;
   final String ufrag;
   final String pwd;
@@ -85,6 +93,7 @@ class LinkSignal {
       final ip = InternetAddress.tryParse(host);
       if (ip == null || ip.isLoopback) continue;
       final raw = ip.rawAddress;
+      if (!isLocalIp(raw)) continue;
       if (raw.length == 16 && raw[0] == 0xFE && (raw[1] & 0xC0) == 0x80) {
         continue;
       }
@@ -141,9 +150,10 @@ class LinkSignal {
         if (k != 4 && k != 6 && k != 7) return null;
         final bytes = take(k == 4 ? 4 : 16);
         final port = take(2);
+        if (k != 7 && !isLocalIp(bytes)) continue;
         cands.add(LinkCandidate(k, bytes, (port[0] << 8) | port[1]));
       }
-      if (o != d.length) return null;
+      if (o != d.length || cands.isEmpty) return null;
       return LinkSignal(d[1] == 0, ufrag, pwd, fp, cands);
     } catch (_) {
       return null;

@@ -438,7 +438,18 @@ class RelayPool implements PoolTransport, CoverSender {
 
   static bool _geoShaped(NostrFilter f) => (f.tags['g'] ?? const []).isNotEmpty;
 
+  bool Function(NostrEvent event)? quietEvent;
+
+  List<NostrFilter> Function(List<NostrFilter> filters)? quietFilters;
+
+  void Function(Subscription sub)? onSubClosed;
+
   List<NostrFilter>? _filtersFor(String url, List<NostrFilter> filters) {
+    final quiet = quietFilters;
+    if (url == RelayConfig.appRelay && quiet != null) {
+      final own = quiet(filters);
+      return own.isEmpty ? null : own;
+    }
     if (_geoOnly(url)) {
       final geo = [
         for (final f in filters)
@@ -978,6 +989,7 @@ class RelayPool implements PoolTransport, CoverSender {
   void closeSubscription(Subscription sub) {
     _subscriptions.remove(sub.subId);
     _activeFilters.remove(sub.subId);
+    onSubClosed?.call(sub);
     for (final entry in _connections.entries) {
       if (_isReadable(entry.key)) {
         _unsubscribeOn(entry.key, entry.value, sub.subId);
@@ -1059,6 +1071,10 @@ class RelayPool implements PoolTransport, CoverSender {
     final futures = <Future<OkMessage>>[];
     for (final entry in _connections.entries) {
       if (_anonEventFor(entry.key, event)) continue;
+      if (entry.key == RelayConfig.appRelay &&
+          (quietEvent?.call(event) ?? false)) {
+        continue;
+      }
       if (_refusesWrite(entry.key, event.kind)) continue;
       if (_geoOnly(entry.key) &&
           !(geoTargets?.contains(entry.key) ?? geoTagged)) {
@@ -1084,7 +1100,7 @@ class RelayPool implements PoolTransport, CoverSender {
   @override
   Future<int> publishDm(NostrEvent event) {
     if (CoverTraffic.onSent != null) {
-      CoverTraffic.onSent!(jsonEncode(event.toJson()).length + 10);
+      CoverTraffic.onSent!(event, jsonEncode(event.toJson()).length + 13);
     }
     return publish(event);
   }
@@ -1096,7 +1112,7 @@ class RelayPool implements PoolTransport, CoverSender {
   bool get coverReady => connectedCount > 0;
 
   @override
-  int sendCover(String frame) {
+  int sendCover(String frame, {bool self = false}) {
     var n = 0;
     for (final c in _connections.values.toList()) {
       if (c.sendRaw(frame)) n++;

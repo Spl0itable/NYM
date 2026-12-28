@@ -248,7 +248,7 @@
     const NOSTR_TRIGGER = /(?:nevent|naddr|nprofile|note|npub)1[023456789acdefghjklmnpqrstuvwxyz]{20,}|[0-9a-f]{64}/i;
 
     const LN_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>';
-    const LN_TEXT = { title: 'Lightning invoice', amount: '{n} sats', any: 'Any amount', expires: 'Expires {time}', expired: 'Expired', pay: 'Pay', test: 'Test network' };
+    const LN_TEXT = { title: 'Lightning invoice', amount: '{n} sats', any: 'Any amount', expires: 'Expires {time}', expired: 'Expired', pay: 'Pay', test: 'Test network', ecash: 'Ecash', open: 'Open' };
 
     function lnText(ctx, key, params) {
         const table = ctx && ctx.lnText;
@@ -263,6 +263,29 @@
     function lnAmount(invoice, ctx) {
         return invoice.sats == null ? lnText(ctx, 'any')
             : lnText(ctx, 'amount', { n: G.NymLnInvoice.formatSats(invoice.sats, tsLocale(ctx && ctx.locale)) });
+    }
+
+    const EC_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="M15.6 8.2a6 6 0 1 1-7.4 7.4"/><path d="M9 6.5v5"/></svg>';
+
+    function ecAmount(token, ctx) {
+        const n = G.NymLnInvoice ? G.NymLnInvoice.formatSats(token.amount, tsLocale(ctx && ctx.locale)) : String(token.amount);
+        return token.unit === 'sat' ? lnText(ctx, 'amount', { n }) : `${n} ${token.unit}`;
+    }
+
+    function renderEcash(token, ctx, inQuote) {
+        const raw = escapeHtml(token.token);
+        const amount = escapeHtml(ecAmount(token, ctx));
+        const title = escapeHtml(lnText(ctx, 'ecash'));
+        if (inQuote) {
+            return `<span class="channel-link ln-chip ec-chip" data-no-i18n data-action="ecashOpen" data-ecash="${raw}">${EC_ICON}${title} · ${amount}</span>`;
+        }
+        return `<span class="ln-card ec-card" data-no-i18n data-ecash="${raw}">`
+            + `<span class="ln-card-icon">${EC_ICON}</span>`
+            + `<span class="ln-card-text"><span class="ln-card-title">${title}</span>`
+            + `<span class="ln-card-amount">${amount}</span>`
+            + (token.note ? `<span class="ln-card-note"><bdi>${escapeHtml(token.note)}</bdi></span>` : '')
+            + `<span class="ln-card-expiry"><bdi>${escapeHtml(G.NymCashuToken.mintLabel(token.mint).split('/')[0])}</bdi></span></span>`
+            + `<button type="button" class="ln-card-pay" data-action="ecashOpen">${escapeHtml(lnText(ctx, 'open'))}</button></span>`;
     }
 
     function lnExpiry(expiresAt, ctx) {
@@ -317,7 +340,8 @@
     }
 
     function labelInvoices(text, opts) {
-        return G.NymLnInvoice ? G.NymLnInvoice.replace(text, (inv) => `${lnText(opts, 'title')} · ${lnAmount(inv, opts)}`) : text;
+        const out = G.NymLnInvoice ? G.NymLnInvoice.replace(text, (inv) => `${lnText(opts, 'title')} · ${lnAmount(inv, opts)}`) : text;
+        return G.NymCashuToken ? G.NymCashuToken.replace(out, (t) => `${lnText(opts, 'ecash')} · ${ecAmount(t, opts)}`) : out;
     }
 
     function shortenNostrRef(token) {
@@ -659,7 +683,8 @@
     function format(content, ctx, inQuote) {
         ctx = ctx || {};
         if (!RX_FORMAT_TRIGGERS.test(content) && !NOSTR_TRIGGER.test(content) && !RX_BLOCK_TRIGGER.test(content)
-            && !(G.NymLnInvoice && G.NymLnInvoice.TRIGGER.test(content))) {
+            && !(G.NymLnInvoice && G.NymLnInvoice.TRIGGER.test(content))
+            && !(G.NymCashuToken && G.NymCashuToken.TRIGGER.test(content))) {
             return content.indexOf('\n') === -1 ? content : content.replace(/\n/g, '<br>');
         }
 
@@ -741,6 +766,15 @@
                 const idx = codePlaceholders.length;
                 if (inQuote) inlineSlots.add(idx);
                 codePlaceholders.push(renderInvoice(invoice, ctx, inQuote));
+                return `\uFDD0${idx}\uFDD1`;
+            });
+        }
+
+        if (G.NymCashuToken) {
+            formatted = G.NymCashuToken.replace(formatted, (token) => {
+                const idx = codePlaceholders.length;
+                if (inQuote) inlineSlots.add(idx);
+                codePlaceholders.push(renderEcash(token, ctx, inQuote));
                 return `\uFDD0${idx}\uFDD1`;
             });
         }

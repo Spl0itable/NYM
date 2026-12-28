@@ -962,9 +962,12 @@ Object.assign(NYM.prototype, {
         const currentChannelKey = this.currentGeohash || this.currentChannel;
         const channelUserSet = this.channelUsers.get(currentChannelKey) || new Set();
 
-        const users = Array.from(channelUserSet)
-            .map(pubkey => this.users.get(pubkey))
-            .filter(u => u && this._onlineIn(u, currentChannelKey, Date.now()))
+        const now = Date.now();
+        const users = (this._selfCountedIn(currentChannelKey, now) ? [this._selfUserRow()] : [])
+            .concat(Array.from(channelUserSet)
+                .filter(pubkey => pubkey !== this.pubkey)
+                .map(pubkey => this.users.get(pubkey))
+                .filter(u => u && this._onlineIn(u, currentChannelKey, now)))
             .filter(u => (typeof this.isPersonHidden === 'function'
                 ? !this.isPersonHidden(u.pubkey, u.nym)
                 : !this.blockedUsers.has(u.pubkey)))

@@ -1,15 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 
 import '../../core/crypto/schnorr.dart' show signId;
 import '../../core/utils/nym_utils.dart' show stripPubkeySuffix;
-import '../../services/mesh/mesh_avatar_registry.dart';
-import '../../services/mesh/mesh_events.dart';
 import '../../services/mesh/mesh_peer.dart';
 import '../../services/mesh/mesh_service.dart';
 import '../../services/mesh/noise/noise_identity.dart';
@@ -23,8 +18,6 @@ import '../../services/mesh/transport/mesh_transport.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
-import '../../widgets/common/nym_avatar.dart' show proxiedAvatarUrl;
-import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import '../../core/constants/storage_keys.dart';
 import '../../services/mesh/offline/mesh_notice.dart';
 import '../../services/mesh/offline/mesh_topology.dart';
@@ -33,8 +26,11 @@ import '../../services/mesh/transport/multi_transport.dart';
 import '../../services/mesh/transport/rtc_links.dart';
 import 'mesh_bridge.dart';
 import 'mesh_carry.dart';
+import 'mesh_faces.dart';
 import 'mesh_diagnostics.dart';
 import '../share/nearby/nearby_share_entry.dart';
+
+export 'mesh_faces.dart' show meshProfileImageGet, meshProfileImageUri;
 
 /// One peer's echo probe state, showing whether a listed peer is actually reachable.
 @immutable
@@ -176,14 +172,6 @@ class MeshUiState {
   }
 }
 
-Uri meshProfileImageUri(String url) => Uri.parse(proxiedAvatarUrl(url) ?? url);
-
-Future<http.Response> meshProfileImageGet(String url) {
-  final uri = meshProfileImageUri(url);
-  return http.get(uri,
-      headers: InlineNetworkImage.imageHeadersFor(uri.toString()));
-}
-
 /// Owns the [MeshService] lifecycle and the [MeshBridge], powering the radio from the `meshEnabled` setting.
 class MeshController extends StateNotifier<MeshUiState> {
   MeshController({
@@ -299,7 +287,7 @@ class MeshController extends StateNotifier<MeshUiState> {
   }
 
   Future<void> withdrawNotice(MeshNotice notice) async {
-    await _service?.withdrawNotice(notice.idHex);
+    await _service?.withdrawNotice(notice.key);
     _refreshOffline();
   }
 
@@ -388,14 +376,26 @@ class MeshController extends StateNotifier<MeshUiState> {
       );
       _bridge = bridge;
 
+      final faces = MeshFaces(
+        service: service,
+        urlOf: (kind, pubkey) => (kind == MeshFace.avatar
+                ? _avatarUrlOf
+                : _bannerUrlOf)
+            ?.call(pubkey),
+        pubkeyFor: bridge.pubkeyForPeer,
+        ghost: () => _ref.read(ghostModeProvider).enabled,
+      );
+      _faces = faces;
+      await faces.restore();
+
       _subs.add(service.peersStream.listen((peers) {
+        faces.peersChanged(peers);
         for (final p in peers) {
           final pubkey = p.nostrPubkey;
           if (pubkey != null) {
             p.avatarUrl ??= _avatarUrlOf?.call(pubkey);
             p.bannerUrl ??= _bannerUrlOf?.call(pubkey);
           }
-          unawaited(_hydratePeerAvatar(service, p));
         }
         state = state.copyWith(
           peers: List.of(peers),
@@ -405,7 +405,7 @@ class MeshController extends StateNotifier<MeshUiState> {
         );
         _refreshOffline();
       }));
-      _subs.add(service.onProfile.listen(_onProfile));
+      _subs.add(service.onProfile.listen((e) => unawaited(faces.received(e))));
       _subs.add(service.onPingResult.listen(_onPingResult));
       // BLE reports `unknown` at start and `ready` once powered, so listen rather than read once.
       _subs.add(transport.availabilityChanged.listen((availability) {
@@ -419,6 +419,11 @@ class MeshController extends StateNotifier<MeshUiState> {
       await carry.start();
 
       await service.start();
+      if (!ghost.enabled) {
+        for (final kind in MeshFace.values) {
+          faces.own(kind, _nostrPubkey?.call()).ignore();
+        }
+      }
       state = state.copyWith(
         running: true,
         // Read live availability; start()'s captured value may be stale and would clobber `ready`.
@@ -492,108 +497,13 @@ class MeshController extends StateNotifier<MeshUiState> {
     return NostrLink.build(pubkey, sigHex);
   }
 
-  static const int _maxAvatarBytes = 96 * 1024;
-  static const int _maxBannerBytes = 384 * 1024;
+  MeshFaces? _faces;
 
-  final Set<String> _profileAsked = {};
+  Future<MeshProfile?> _buildMyProfile(MeshProfileRequest request) async =>
+      _faces?.profileFor(request, _nickname(), _nostrPubkey?.call());
 
-  Future<MeshProfile?> _buildMyProfile(MeshProfileRequest request) async {
-    // An avatar relinks Ghost Mode epochs instantly, so refuse outright.
-    if (_ref.read(ghostModeProvider).enabled) return null;
-    final pubkey = _nostrPubkey?.call();
-    (Uint8List, String?)? avatar;
-    (Uint8List, String?)? banner;
-    if (request.wantAvatar && pubkey != null) {
-      avatar = await _fetchCapped(_avatarUrlOf?.call(pubkey), _maxAvatarBytes);
-    }
-    if (request.wantBanner && pubkey != null) {
-      banner = await _fetchCapped(_bannerUrlOf?.call(pubkey), _maxBannerBytes);
-    }
-    return MeshProfile(
-      nickname: _nickname(),
-      nostrPubkey: pubkey,
-      avatar: avatar?.$1,
-      avatarMime: avatar?.$2,
-      banner: banner?.$1,
-      bannerMime: banner?.$2,
-    );
-  }
-
-  Future<(Uint8List, String?)?> _fetchCapped(String? url, int maxBytes) async {
-    if (url == null || url.isEmpty) return null;
-    try {
-      final resp =
-          await meshProfileImageGet(url).timeout(const Duration(seconds: 10));
-      if (resp.statusCode != 200 || resp.bodyBytes.length > maxBytes) {
-        return null;
-      }
-      return (resp.bodyBytes, resp.headers['content-type']);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _onProfile(MeshProfileReceived event) async {
-    final profile = event.profile;
-    final avatar = profile.avatar;
-    if (avatar == null || avatar.isEmpty) return;
-    _publishAvatar(event.peerID, avatar);
-    try {
-      final dir = Directory('${(await getApplicationDocumentsDirectory()).path}'
-          '/mesh_avatars');
-      if (!dir.existsSync()) dir.createSync(recursive: true);
-      final file = File('${dir.path}/${event.peerID}.img');
-      await file.writeAsBytes(avatar, flush: true);
-      final peers = List.of(state.peers);
-      for (final p in peers) {
-        if (p.peerID == event.peerID) p.avatarFilePath = file.path;
-      }
-      state = state.copyWith(peers: peers);
-    } catch (_) {
-      // Non-fatal: the registry still holds the in-memory bytes.
-    }
-  }
-
-  void _publishAvatar(String peerID, Uint8List bytes) {
-    // Register under every seed a row for this peer might key on, so the avatar renders in all cases.
-    final seeds = <String>{peerID, meshStablePubkeyForPeerId(peerID)};
-    final peer = state.peerById(peerID);
-    if (peer != null) {
-      seeds.add(
-          _bridge?.pubkeyForPeer(peer) ?? meshStablePubkeyForPeerId(peerID));
-      if (peer.nostrLinkVerified && peer.nostrPubkey != null) {
-        seeds.add(peer.nostrPubkey!);
-      }
-    }
-    MeshAvatarRegistry.instance.register(seeds.toList(), bytes);
-  }
-
-  Future<void> _hydratePeerAvatar(MeshService service, MeshPeer peer) async {
-    if (peer.avatarUrl != null ||
-        peer.avatarFilePath != null ||
-        _profileAsked.contains(peer.peerID)) {
-      return;
-    }
-    _profileAsked.add(peer.peerID);
-    try {
-      final path = '${(await getApplicationDocumentsDirectory()).path}'
-          '/mesh_avatars/${peer.peerID}.img';
-      final file = File(path);
-      if (file.existsSync()) {
-        final bytes = await file.readAsBytes();
-        _publishAvatar(peer.peerID, bytes);
-        final peers = List.of(state.peers);
-        for (final p in peers) {
-          if (p.peerID == peer.peerID) p.avatarFilePath = path;
-        }
-        state = state.copyWith(peers: peers);
-        return;
-      }
-    } catch (_) {
-      // Fall through to a fresh request.
-    }
-    unawaited(service.requestProfile(peer.peerID));
-  }
+  void profileOpened(String pubkey) =>
+      _faces?.profileOpened(state.peers, pubkey);
 
   /// How long a probe waits before reporting silence.
   static const Duration pingTimeout = Duration(seconds: 10);
@@ -670,7 +580,8 @@ class MeshController extends StateNotifier<MeshUiState> {
     final service = _service;
     _service = null;
     if (service != null) onServiceChanged?.call(null);
-    _profileAsked.clear();
+    await _faces?.close();
+    _faces = null;
     if (service != null) {
       await service.stop();
       service.dispose();

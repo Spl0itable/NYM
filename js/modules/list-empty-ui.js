@@ -1,7 +1,7 @@
 (function () {
     const SPECS = Object.freeze({
         pmList: Object.freeze({ rows: '.pm-item', empty: 'No private messages yet', action: 'Start one', run: 'openNewPMModal' }),
-        userListContent: Object.freeze({ rows: '.user-item', empty: 'No one else is here right now', term: 'userSearchTerm' }),
+        userListContent: Object.freeze({ rows: '.user-item', empty: 'No one else is here right now' }),
     });
 
     Object.assign(NYM.prototype, {
@@ -42,10 +42,8 @@
             const spec = SPECS[id];
             if (!list || !spec) return null;
             if (list.querySelector(':scope > .sidebar-skeleton')) return null;
-            const rows = Array.from(list.querySelectorAll(spec.rows));
-            if (!rows.length) return spec.term && String(this[spec.term] || '').trim() ? 'nomatch' : 'empty';
-            const shown = rows.filter((r) => !r.classList.contains('search-hidden') && r.style.display !== 'none');
-            return shown.length ? null : 'nomatch';
+            const shown = Array.from(list.querySelectorAll(spec.rows)).some((r) => r.style.display !== 'none');
+            return shown ? null : 'empty';
         },
 
         _leSync(id) {
@@ -65,9 +63,9 @@
             note.dataset.state = want;
             const text = document.createElement('span');
             text.className = 'list-empty-text';
-            text.textContent = this._leText(want === 'empty' ? spec.empty : 'No matches');
+            text.textContent = this._leText(spec.empty);
             note.appendChild(text);
-            if (want === 'empty' && spec.action && typeof this[spec.run] === 'function') {
+            if (spec.action && typeof this[spec.run] === 'function') {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'list-empty-action';

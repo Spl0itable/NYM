@@ -1882,6 +1882,7 @@ class _InputRowState extends ConsumerState<_InputRow> {
                   onKeyEvent: _onMentionKey,
                   child: TextField(
                     controller: widget.controller,
+                    textCapitalization: TextCapitalization.sentences,
                     enableIMEPersonalizedLearning: incog.imeLearning,
                     autocorrect: incog.autocorrect,
                     enableSuggestions: incog.suggestions,

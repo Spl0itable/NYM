@@ -658,6 +658,10 @@ body.light-mode {
     white-space: nowrap;
 }
 
+:is(.modal-actions, .gt-form-actions) > .nm-hidden:is(.icon-btn, .send-btn) {
+    display: none;
+}
+
 :is(.modal-actions, .gt-form-actions) > .send-btn {
     order: 1;
 }
@@ -1020,25 +1024,6 @@ body.light-mode {
 #clearCacheBtn:hover {
     background: rgba(255, 68, 68, 0.2);
     color: var(--danger);
-}
-
-.search-create-prompt {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-radius: var(--radius-xs);
-    padding: 10px;
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border);
-    margin-top: 5px;
-    font-size: 12px;
-    color: var(--text-bright);
-    cursor: pointer;
-}
-
-.search-create-prompt:hover {
-    background: rgb(from var(--primary) r g b / 0.1);
-    border-color: var(--primary);
 }
 
 .image-modal {
@@ -2595,10 +2580,6 @@ body.chat-bubbles .crypto-lock-irc {
     width: 16px;
     height: 16px;
     fill: currentColor;
-}
-
-.list-item.search-hidden {
-    display: none !important;
 }
 
 .message-content img.blurred:not(.custom-emoji):not(.avatar-message) {
@@ -4651,7 +4632,8 @@ html.info-docked .context-menu.docked {
 }
 
 html.info-docked #contextMenuOverlay,
-html.info-docked #groupContextMenuOverlay {
+html.info-docked #groupContextMenuOverlay,
+html.info-docked #channelContextMenuOverlay {
     display: none;
 }
 

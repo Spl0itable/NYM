@@ -81,6 +81,7 @@ class TokenBucket {
 }
 
 const COVER_WAITING_MAX = 40;
+const MAX_COVER_FRAME = 64 * 1024;
 
 function coverFrame(length) {
   const bytes = crypto.getRandomValues(new Uint8Array(Math.max(1, Math.ceil((length - 12) / 2))));
@@ -2771,7 +2772,7 @@ export async function onRequest(context) {
             };
             if (!reportWaits(dmEvt, sendDm)) sendDm();
           } else if (msgType === 'COVER') {
-            if (coverBucket.take()) answerCover(event.data.length);
+            if (event.data.length <= MAX_COVER_FRAME && coverBucket.take()) answerCover(event.data.length);
           } else if (msgType === 'REQ') {
             const subId = msg[1];
             if (typeof subId !== 'string' || !subId || subId.length > MAX_SUB_ID) return;

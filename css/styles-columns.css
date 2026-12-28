@@ -392,6 +392,7 @@ body.columns-mode .cv-list > .thread-view-bar {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--secondary);
 }
 
 .cv-picker-empty {
@@ -646,17 +647,6 @@ body.solid-ui .cv-column-header {
     display: flex;
 }
 
-@media (min-width: 769px) {
-    .cv-tabs-overlay {
-        align-items: center;
-    }
-
-    .cv-tabs-sheet {
-        max-height: 70vh;
-        border-radius: var(--radius-lg);
-    }
-}
-
 .cv-tabs-sheet {
     width: 100%;
     max-width: 520px;
@@ -668,6 +658,17 @@ body.solid-ui .cv-column-header {
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     box-shadow: var(--shadow-lg);
     overflow: hidden;
+}
+
+@media (min-width: 769px) {
+    .cv-tabs-overlay {
+        align-items: center;
+    }
+
+    .cv-tabs-sheet {
+        max-height: 70vh;
+        border-radius: var(--radius-lg);
+    }
 }
 
 .cv-tabs-head {
@@ -750,6 +751,11 @@ body.solid-ui .cv-column-header {
     white-space: nowrap;
     color: var(--secondary);
     font-weight: 600;
+}
+
+.cv-tab-title.cv-name-channel,
+.cv-picker-row-label.cv-name-channel {
+    color: var(--primary);
 }
 
 .cv-tab-close {

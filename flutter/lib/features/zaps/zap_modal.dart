@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../wallet/pay_panel.dart';
 import '../../widgets/common/keyboard_inset_dialog.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +15,8 @@ import '../../features/identity/modal_chrome.dart';
 import '../../services/api/api_client.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
+import '../ecash/ecash_service.dart';
+import '../ecash/ecash_sheet.dart';
 import '../i18n/i18n.dart';
 import '../shop/shop_controller.dart';
 import 'lnurl.dart';
@@ -90,6 +93,12 @@ class _ZapModalState extends ConsumerState<ZapModal> {
   String _statusText = '';
   LnInvoice? _invoice;
   Timer? _verifyTimer;
+  void Function()? _stopReceiptWait;
+
+  late final ZapChat? _chat =
+      ref.read(nostrControllerProvider).currentZapChat();
+
+  bool get _isPrivate => _chat != null || widget.originalKind == '1059';
 
   /// True while the manual "I've paid" re-check is in flight.
   bool _checkingManual = false;
@@ -107,6 +116,7 @@ class _ZapModalState extends ConsumerState<ZapModal> {
     _customFocus.dispose();
     _commentController.dispose();
     _verifyTimer?.cancel();
+    _stopReceiptWait?.call();
     _api.dispose();
     super.dispose();
   }
@@ -152,6 +162,17 @@ class _ZapModalState extends ConsumerState<ZapModal> {
         comment =
             widget.messageId != null ? 'Zap for your message' : 'Profile zap';
       }
+      if (_isPrivate) {
+        final invoice = await Lnurl.fetchPrivateInvoice(
+          params: params,
+          amountSats: amount,
+          comment: comment,
+          relays: NostrController.zapReceiptRelays,
+        );
+        if (!mounted) return;
+        _showInvoice(invoice);
+        return;
+      }
       // Sign a NIP-57 zap request only when the provider supports it; null without a live signer.
       final zapReq = (params.allowsNostr && params.nostrPubkey != null)
           ? await controller.buildZapRequest(
@@ -169,19 +190,36 @@ class _ZapModalState extends ConsumerState<ZapModal> {
         zapRequest: zapReq,
       );
       if (!mounted) return;
-      setState(() {
-        _invoice = invoice;
-        _phase = _Phase.invoice;
-      });
-      _persistPendingZap(invoice);
-      // Poll the `zap-verify` proxy for up to 3 minutes; it checks LUD-21 or the NIP-57 receipt server-side.
-      _startVerifyPolling(invoice);
+      _showInvoice(invoice);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _phase = _Phase.error;
         _statusText = tr('Failed: {error}', {'error': e});
       });
+    }
+  }
+
+  void _showInvoice(LnInvoice invoice) {
+    setState(() {
+      _invoice = invoice;
+      _phase = _Phase.invoice;
+    });
+    _persistPendingZap(invoice);
+    // Poll the `zap-verify` proxy for up to 3 minutes; it checks LUD-21 or the NIP-57 receipt server-side.
+    _startVerifyPolling(invoice);
+    final receiptFor = invoice.receiptFor;
+    if (receiptFor != null && invoice.verify == null) {
+      _stopReceiptWait = ref.read(nostrControllerProvider).watchZapReceipt(
+            bolt11: invoice.pr,
+            receiptFor: receiptFor,
+            providerPubkey: invoice.providerPubkey,
+            onPaid: () {
+              if (!mounted) return;
+              _verifyTimer?.cancel();
+              _markPaid(invoice);
+            },
+          );
     }
   }
 
@@ -216,8 +254,8 @@ class _ZapModalState extends ConsumerState<ZapModal> {
   static String pendingZapId(String pr) => 'zap:${pr.toLowerCase()}';
 
   void _persistPendingZap(LnInvoice invoice) {
-    final messageId = widget.messageId;
-    if (messageId == null || messageId.isEmpty) return;
+    final messageId = widget.messageId ?? '';
+    if (messageId.isEmpty && _chat == null) return;
     try {
       ref.read(shopControllerProvider.notifier).addPendingPurchase({
         'kind': 'zap',
@@ -229,6 +267,8 @@ class _ZapModalState extends ConsumerState<ZapModal> {
         'messageId': messageId,
         'recipientPubkey': widget.recipientPubkey,
         'originalKind': widget.originalKind,
+        'groupId': _chat?.groupId,
+        'pmPeer': _chat?.peer,
       });
     } catch (_) {
       // No store (tests/headless): the live poll still settles this zap.
@@ -246,6 +286,7 @@ class _ZapModalState extends ConsumerState<ZapModal> {
   /// Marks paid and plays the success affordance, deduped by lowercased bolt11.
   void _markPaid(LnInvoice invoice) {
     if (!_settledInvoices.add(invoice.dedupKey)) return; // already counted
+    _stopReceiptWait?.call();
     _clearPendingZap(invoice);
     Haptics.medium();
     // Record our zap on the message badge now, deduped by bolt11 so a later receipt echo can't double-count.
@@ -264,6 +305,12 @@ class _ZapModalState extends ConsumerState<ZapModal> {
             recipientPubkey: widget.recipientPubkey,
             bolt11: invoice.pr,
             originalKind: widget.originalKind,
+            chat: _chat,
+          ));
+    } else if (_chat != null) {
+      unawaited(ref.read(nostrControllerProvider).announcePrivateProfileZap(
+            recipientPubkey: widget.recipientPubkey,
+            bolt11: invoice.pr,
           ));
     }
     setState(() => _phase = _Phase.paid);
@@ -312,6 +359,20 @@ class _ZapModalState extends ConsumerState<ZapModal> {
     await Clipboard.setData(ClipboardData(text: pr));
   }
 
+  void _zapWithEcash() {
+    final overlay = Navigator.of(context, rootNavigator: true).context;
+    final note = _commentController.text.trim();
+    final amount = _amount ?? 0;
+    Navigator.of(context).pop();
+    EcashSheet.openZap(
+      overlay,
+      widget.recipientPubkey,
+      messageId: widget.messageId,
+      note: note,
+      amount: amount,
+    );
+  }
+
   Future<void> _openWallet() async {
     final pr = _invoice?.pr;
     if (pr == null) return;
@@ -352,14 +413,41 @@ class _ZapModalState extends ConsumerState<ZapModal> {
                 if (_phase == _Phase.amount) ..._amountSection(c),
                 if (_phase == _Phase.generating) _status(c, checking: true),
                 if (_phase == _Phase.error) _status(c),
-                if (_phase == _Phase.invoice) ..._invoiceSection(c),
-                if (_phase == _Phase.invoice && _statusText.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _status(c, checking: _checkingManual),
+                if (_phase == _Phase.invoice)
+                  PayPanel(
+                    pr: _invoice!.pr,
+                    byHand: [
+                      ..._invoiceSection(c),
+                      if (_statusText.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        _status(c, checking: _checkingManual),
+                      ],
+                    ],
+                    actions: (byHand) => _actions(c, byHand: byHand),
+                    onPaid: () {
+                      _verifyTimer?.cancel();
+                      _markPaid(_invoice!);
+                    },
+                  )
+                else ...[
+                  if (_phase == _Phase.paid) _paidSection(c),
+                  if (_phase == _Phase.amount &&
+                      ref.read(ecashProvider).ready &&
+                      EcashSheet.canZap(context, widget.recipientPubkey)) ...[
+                    const SizedBox(height: 12),
+                    Center(
+                      child: TextButton(
+                        key: const ValueKey('zapEcash'),
+                        onPressed: _zapWithEcash,
+                        style: TextButton.styleFrom(
+                            foregroundColor: c.primary),
+                        child: Text(tr('Zap with ecash instead')),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  _actions(c),
                 ],
-                if (_phase == _Phase.paid) _paidSection(c),
-                const SizedBox(height: 20),
-                _actions(c),
               ],
             ),
           ),
@@ -670,10 +758,10 @@ class _ZapModalState extends ConsumerState<ZapModal> {
     );
   }
 
-  Widget _actions(NymColors c) {
+  Widget _actions(NymColors c, {bool byHand = false}) {
     final cancel = DialogButton.secondary(
         label: tr('Cancel'), onTap: () => Navigator.of(context).pop());
-    if (_phase == _Phase.invoice) {
+    if (byHand) {
       return DialogActions(
         children: [
           cancel,

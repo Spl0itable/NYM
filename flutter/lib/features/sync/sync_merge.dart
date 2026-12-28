@@ -95,6 +95,8 @@ const Map<String, List<String>> kStampedPrefs = {
   'streetDetail': ['streetDetail'],
   'recentEmojis': ['recentEmojis'],
   'coverTraffic': ['coverTraffic'],
+  'keepServerHistory': ['keepServerHistory'],
+  'strictForwardSecrecy': ['strictForwardSecrecy'],
   'meshPrefer': ['meshPrefer'],
   'meshGateway': ['meshGateway'],
   'meshCover': ['meshCover'],

@@ -6,12 +6,14 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/relay/cover_traffic.dart';
 import '../../core/constants/event_kinds.dart';
 import '../../core/constants/relays.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/crypto/bech32_codec.dart';
 import '../../core/crypto/gift_wrap.dart' as giftwrap;
 import '../../core/crypto/pq.dart' as pq;
+import '../../core/crypto/pq_day.dart';
 import '../../models/message.dart' show Message;
 import '../../models/nostr_event.dart';
 import '../../services/api/api_config.dart';
@@ -27,6 +29,7 @@ import '../group_tools/group_tools_service.dart' show GroupToolsKeys;
 import '../groups/group_invites.dart';
 import '../groups/group_logic.dart';
 import '../messages/spam_filter.dart';
+import '../identity/forward_secrecy.dart';
 import '../identity/pq_registry.dart';
 import '../identity/pq_root.dart';
 import '../relays/relay_block.dart';
@@ -54,6 +57,7 @@ class InactiveProbe {
     ProbeHttpFactory? http,
     this.secretOf,
     this.rootOf,
+    this.chainsOf,
     this.unseal,
     this.secure,
     this.seal,
@@ -77,6 +81,7 @@ class InactiveProbe {
   final SharedPreferences prefs;
   final Future<String?> Function(String id)? secretOf;
   final Future<String?> Function(String id)? rootOf;
+  final Future<String?> Function(String id)? chainsOf;
   final Future<String?> Function(String raw)? unseal;
   final Future<String?> Function(String plain)? seal;
   final SecureStore? secure;
@@ -494,10 +499,19 @@ class InactiveProbe {
       unopened: userFilters,
       filtering: filtering,
       kemKeys: key == null ? null : () => _kemKeys(a, key),
+      chains: key == null ? null : () => _chainsOf(a),
       groups: () => _groupsOf(a),
       groupProbe: (rumor, sender, judge) =>
           _groupProbe(a, rumor, sender, ctx, accept, judge),
     );
+  }
+
+  Future<List<FsChain>> _chainsOf(AccountEntry a) async {
+    try {
+      return fsReadStore(await chainsOf?.call(a.id))[a.pubkey] ?? const [];
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<List<({Uint8List kemSk, Uint8List kemPk})>> _kemKeys(
@@ -685,6 +699,7 @@ class _WrapJudge {
     required this.unopened,
     required this.kemKeys,
     required this.groups,
+    this.chains,
     this.filtering = true,
     this.groupProbe,
   });
@@ -703,6 +718,7 @@ class _WrapJudge {
   final bool unopened;
   final Future<List<({Uint8List kemSk, Uint8List kemPk})>> Function()? kemKeys;
   final Future<Set<String>> Function() groups;
+  final Future<List<FsChain>> Function()? chains;
   List<({Uint8List kemSk, Uint8List kemPk})>? _kem;
   Set<String>? _groups;
 
@@ -715,15 +731,24 @@ class _WrapJudge {
       final cands = <giftwrap.UnwrapCandidate>[];
       final kemOf = kemKeys;
       if (kemOf != null &&
-          (pq.isPq2Payload(wrap.content) || pq.isPqPayload(wrap.content))) {
+          (isPq3Payload(wrap.content) ||
+              pq.isPq2Payload(wrap.content) ||
+              pq.isPqPayload(wrap.content))) {
         final kem = _kem ??= await kemOf();
         for (final k in kem) {
           cands.add((sk: key, bitchat: false, kemSk: k.kemSk, kemPk: k.kemPk));
         }
       }
       cands.add(giftwrap.classicalCandidate(key, bitchat: true));
-      final u = await giftwrap.unwrapGiftWrap(wrap, cands);
+      final u = await giftwrap.unwrapGiftWrap(wrap, cands,
+          days: isPq3Payload(wrap.content)
+              ? [
+                  for (final c in await chains?.call() ?? const <FsChain>[])
+                    ?c.keysFor(pq3Day(wrap.content)),
+                ]
+              : const []);
       if (u == null) return unopened;
+      if (u.rumor['kind'] == CoverTraffic.decoyKind) return true;
       if (isStandaloneNymbotRunWrap(
         sealPubkey: u.seal.pubkey,
         sealKind: u.seal.kind,

@@ -25,7 +25,10 @@ import '../../widgets/context_menu/context_menu_actions.dart' show CtxTarget;
 import '../../widgets/context_menu/context_menu_panel.dart';
 import '../../widgets/nym_icons.dart';
 import '../../widgets/sidebar/conversation_avatar.dart';
+import '../autocomplete/autocomplete_queries.dart' show geohashLocationLabel;
+import '../channels/geohash_place_cache.dart' show geohashPlaceCacheProvider;
 import '../chat_lock/chat_lock_providers.dart';
+import '../chat_lock/chat_lock_ui.dart' show openLockedChats;
 import '../chat_nav/chat_nav_providers.dart' show chatNavProvider;
 import '../chat_tools/chat_tools_ui.dart'
     show ChatToolsReader, chatDisplayNym, chatInfoFor;
@@ -39,6 +42,7 @@ import 'search_history.dart';
 import 'search_history_providers.dart';
 import 'search_source.dart';
 import 'unified_search.dart';
+import 'viewed_chats.dart' show kViewedChatsStrings;
 import '../../widgets/common/nym_field.dart';
 import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/nym_label.dart';
@@ -202,6 +206,7 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
   UnifiedSearchResult? _memo;
   List<Object?> _memoKey = const [];
   String? _notice;
+  late final ValueNotifier<int> _places;
 
   @override
   void initState() {
@@ -209,6 +214,8 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
     UnifiedSearchPanel._live = this;
     UnifiedSearchPanel._syncOpen();
     _input.addListener(_onText);
+    _places = ref.read(geohashPlaceCacheProvider).changes
+      ..addListener(_onText);
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(ref.read(searchHistoryProvider.notifier).load());
     });
@@ -254,6 +261,7 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
     UnifiedSearchPanel._syncOpen();
     _debounce?.cancel();
     _input.removeListener(_onText);
+    _places.removeListener(_onText);
     _input.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -261,6 +269,12 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
   }
 
   void _onChanged(String v) {
+    if (ref.read(chatLockProvider).matchesSecret(v)) {
+      _debounce?.cancel();
+      _input.clear();
+      _close((c, root) => unawaited(openLockedChats(root, c.read)));
+      return;
+    }
     if (_notice != null) setState(() => _notice = null);
     _debounce?.cancel();
     _debounce = Timer(
@@ -726,8 +740,13 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
           final label = j.geohash
               ? _s('joinGeohash', {'name': j.key})
               : _s('joinChannel', {'name': j.key});
+          final place = j.geohash
+              ? ref.read(geohashPlaceCacheProvider).nameFor(j.key) ??
+                  geohashLocationLabel(j.key)
+              : '';
           children.add(row(
-            _Row('join-${j.key}', label, () => _join(j)),
+            _Row('join-${j.key}', place.isEmpty ? label : '$label, $place',
+                () => _join(j)),
             Row(children: [
               SizedBox(
                 width: 28,
@@ -738,6 +757,15 @@ class _UnifiedSearchPanelState extends ConsumerState<UnifiedSearchPanel> {
                 child: Text(label,
                     style: TextStyle(color: c.primary, fontSize: nameSize)),
               ),
+              if (place.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(place,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.textDim, fontSize: 11)),
+                ),
+              ],
             ]),
           ));
         }
@@ -1133,9 +1161,11 @@ class _Highlighted extends StatelessWidget {
 }
 
 class UnifiedSearchButton extends StatefulWidget {
-  const UnifiedSearchButton({super.key, required this.onTap});
+  const UnifiedSearchButton(
+      {super.key, required this.onTap, required this.onViewed});
 
   final VoidCallback onTap;
+  final VoidCallback onViewed;
 
   @override
   State<UnifiedSearchButton> createState() => _UnifiedSearchButtonState();
@@ -1153,11 +1183,81 @@ class _UnifiedSearchButtonState extends State<UnifiedSearchButton> {
       builder: (context, open, child) =>
           open ? const SizedBox(height: 58) : child!,
       child: Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-      child: NymTooltip(
-       richMessage: keycapTooltip(context, label, shortcutKeyLabel('search')),
-       excludeFromSemantics: true,
-       child: Semantics(
+        padding: const EdgeInsets.fromLTRB(12, 10, 6, 4),
+        child: Row(children: [
+          Expanded(
+            child: NymTooltip(
+              richMessage:
+                  keycapTooltip(context, label, shortcutKeyLabel('search')),
+              excludeFromSemantics: true,
+              child: Semantics(
+                button: true,
+                label: label,
+                excludeSemantics: true,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  onEnter: (_) => setState(() => _hover = true),
+                  onExit: (_) => setState(() => _hover = false),
+                  child: GestureDetector(
+                    key: const ValueKey('unifiedSearchOpen'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onTap,
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: NymField.fill(c),
+                        borderRadius: NymRadius.rsm,
+                        border: Border.all(
+                            color:
+                                _hover ? c.primaryA(0.4) : NymField.border(c)),
+                      ),
+                      child: Row(children: [
+                        NymSvgIcon(NymIcons.search,
+                            size: 15, color: NymField.icon(c)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: NymField.placeholder(c),
+                                  fontSize: 13)),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          _ViewedChatsButton(onTap: widget.onViewed),
+        ]),
+      ),
+    );
+  }
+}
+
+class _ViewedChatsButton extends StatefulWidget {
+  const _ViewedChatsButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_ViewedChatsButton> createState() => _ViewedChatsButtonState();
+}
+
+class _ViewedChatsButtonState extends State<_ViewedChatsButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.nym;
+    final label = tr(kViewedChatsStrings['title']!);
+    return NymTooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: Semantics(
         button: true,
         label: label,
         excludeSemantics: true,
@@ -1166,34 +1266,20 @@ class _UnifiedSearchButtonState extends State<UnifiedSearchButton> {
           onEnter: (_) => setState(() => _hover = true),
           onExit: (_) => setState(() => _hover = false),
           child: GestureDetector(
-            key: const ValueKey('unifiedSearchOpen'),
+            key: const ValueKey('viewedChatsOpen'),
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 44),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: NymField.fill(c),
-                borderRadius: NymRadius.rsm,
-                border: Border.all(
-                    color: _hover ? c.primaryA(0.4) : NymField.border(c)),
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Center(
+                child: NymSvgIcon(NymIcons.clock,
+                    size: 18, color: _hover ? c.primary : c.textDim),
               ),
-              child: Row(children: [
-                NymSvgIcon(NymIcons.search, size: 15, color: NymField.icon(c)),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: NymField.placeholder(c), fontSize: 13)),
-                ),
-              ]),
             ),
           ),
         ),
       ),
-      ),
-    ),
     );
   }
 }

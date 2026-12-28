@@ -1094,6 +1094,7 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
     this.onShardLost,
     this.onShardReconnected,
     this.confirmTimeout = const Duration(seconds: 12),
+    this.layout,
     DateTime Function()? now,
     this.eoseQuorum = 0.6,
     this.eoseTimeout = const Duration(seconds: 4),
@@ -1399,6 +1400,37 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
 
   final Duration confirmTimeout;
 
+  final List<RelayShard> Function()? layout;
+
+  List<RelayShard> _layout() =>
+      layout?.call() ??
+      shardRelaysByRole(
+        _allRelays,
+        _geoRelayUrls,
+        _dmRelays,
+        permanentBlacklist: _permanentBlacklist,
+        blocked: _blocked,
+        added: _added,
+      );
+
+  void relayout() {
+    if (!_disposed) _reconcileShards();
+  }
+
+  bool notesDms = true;
+
+  void Function(Subscription sub)? onSubClosed;
+
+  void mirror(Subscription sub, List<NostrFilter> filters) {
+    if (sub.isClosed || _disposed) return;
+    _track(sub, filters);
+  }
+
+  void unmirror(Subscription sub) {
+    if (!_subscriptions.containsKey(sub.subId)) return;
+    _forget(sub);
+  }
+
   final DateTime Function() _now;
 
   /// Latches once any shard confirms; pre-connect failure counting then stops.
@@ -1616,14 +1648,7 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
       }
       return;
     }
-    final layout = shardRelaysByRole(
-      _allRelays,
-      _geoRelayUrls,
-      _dmRelays,
-      permanentBlacklist: _permanentBlacklist,
-      blocked: _blocked,
-      added: _added,
-    );
+    final layout = _layout();
     for (final shard in layout) {
       final sock = _ShardSocket(
         shard: shard,
@@ -1691,6 +1716,11 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
 
   @override
   void closeSubscription(Subscription sub) {
+    _forget(sub);
+    onSubClosed?.call(sub);
+  }
+
+  void _forget(Subscription sub) {
     _subscriptions.remove(sub.subId);
     _activeFilters.remove(sub.subId);
     _reqSentAt.remove(sub.subId);
@@ -1721,7 +1751,7 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
     }
     _trackSentEventKind(event);
     final frame = PoolFrame.dmEvent(event);
-    CoverTraffic.onSent?.call(frame.length);
+    if (notesDms) CoverTraffic.onSent?.call(event, frame.length);
     return _broadcast(frame, eventId: event.id);
   }
 
@@ -1732,7 +1762,7 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
   bool get coverReady => !_disposed && _sockets.any((s) => s.isOpen);
 
   @override
-  int sendCover(String frame) => _broadcast(frame);
+  int sendCover(String frame, {bool self = false}) => _broadcast(frame);
 
   /// `["GEO_EVENT",e,[urls]]` prioritizing the closest geo relays; plain EVENT when none are known.
   @override
@@ -1816,6 +1846,10 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
   void replaySubscription(Subscription sub, List<NostrFilter> filters) {
     if (sub.isClosed) return;
     sub.adoptTransport(this);
+    _track(sub, filters);
+  }
+
+  void _track(Subscription sub, List<NostrFilter> filters) {
     final id = sub.subId;
     _subscriptions[id] = sub;
     _activeFilters[id] = filters;
@@ -1845,14 +1879,7 @@ class RelayPoolProxy implements PoolTransport, CoverSender {
   void _reconcileShards() {
     if (_sockets.isEmpty) return; // connectAll() will shard with these urls.
 
-    final layout = shardRelaysByRole(
-      _allRelays,
-      _geoRelayUrls,
-      _dmRelays,
-      permanentBlacklist: _permanentBlacklist,
-      blocked: _blocked,
-      added: _added,
-    );
+    final layout = _layout();
     final byId = {for (final s in layout) s.id: s};
 
     bool sameRelays(List<String> a, List<String> b) {

@@ -1197,7 +1197,9 @@ class _ColumnsDeckState extends ConsumerState<ColumnsDeck> {
             ctx,
             d,
             TextStyle(
-              color: ctx.nym.secondary,
+              color: d.kind == _ColumnKind.channel
+                  ? ctx.nym.primary
+                  : ctx.nym.secondary,
               fontSize: 14,
               fontWeight: FontWeight.w600,
             ),
@@ -3091,6 +3093,7 @@ class _PickerBodyState extends State<_PickerBody> {
                 _PickerRow(
                   icon: r.icon,
                   label: r.label,
+                  desc: r.desc,
                   onTap: () => widget.onPick(r.desc),
                 ),
             ],
@@ -3104,11 +3107,13 @@ class _PickerRow extends StatefulWidget {
   const _PickerRow({
     required this.icon,
     required this.label,
+    required this.desc,
     required this.onTap,
   });
 
   final Widget icon;
   final String label;
+  final _ColumnDesc desc;
   final VoidCallback onTap;
 
   @override
@@ -3149,9 +3154,20 @@ class _PickerRowState extends State<_PickerRow> {
               Expanded(
                 child: Align(
                   alignment: AlignmentDirectional.centerStart,
-                  child: NymLabel(
-                    widget.label,
-                    style: TextStyle(color: c.text, fontSize: 13),
+                  child: Consumer(
+                    builder: (context, ref, _) => NymLabel(
+                      widget.label,
+                      style: TextStyle(
+                        color: switch (widget.desc.kind) {
+                          _ColumnKind.channel => c.primary,
+                          _ColumnKind.pm =>
+                            nickTint(context, ref, widget.desc.pubkey) ??
+                                c.secondary,
+                          _ColumnKind.group => c.secondary,
+                        },
+                        fontSize: 13,
+                      ),
+                    ),
                   ),
                 ),
               ),

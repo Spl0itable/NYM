@@ -42,6 +42,7 @@ class StorageKeys {
   static const remotePanic = 'nym_remote_panic';
   static const panicLoginAt = 'nym_panic_login_at';
   static const panicClearPending = 'nym_panic_clear_pending';
+  static const deadSwitch = 'nym_deadman';
 
   // Settings (one per Settings field)
   static const theme = 'nym_theme';
@@ -78,6 +79,8 @@ class StorageKeys {
   static const meshPrefer = 'nym_mesh_prefer';
   static const meshGatewayOff = 'nym_mesh_gateway_off';
   static const coverTraffic = 'nym_cover_traffic';
+  static const keepServerHistory = 'nym_keep_server_history';
+  static const strictForwardSecrecy = 'nym_fs_strict';
   static const tor = 'nym_tor';
   static const meshCover = 'nym_mesh_cover';
   static const meshBox = 'nym_mesh_box';
@@ -191,6 +194,8 @@ class StorageKeys {
   static String searchHistoryFor(String pubkey) => '$searchHistoryPrefix$pubkey';
   static const forwardRecentsPrefix = 'nym_forward_recents:';
   static String forwardRecentsFor(String pubkey) => '$forwardRecentsPrefix$pubkey';
+  static const viewedChatsPrefix = 'nym_viewed_chats:';
+  static String viewedChatsFor(String pubkey) => '$viewedChatsPrefix$pubkey';
   static const botAnonEnabled = 'nym_botanon_enabled';
 
   // PMs / groups
@@ -284,6 +289,7 @@ class SecretKeys {
 
   /// In the protected set so the root is encrypted at rest and cleared with the identity.
   static const pqRoot = StorageKeys.pqRoot;
+  static const fsChain = 'nym_fs_chain';
 
   static const List<String> all = [
     sessionNsec,
@@ -291,5 +297,6 @@ class SecretKeys {
     nostrLoginNsec,
     nip46ClientSecret,
     pqRoot,
+    fsChain,
   ];
 }

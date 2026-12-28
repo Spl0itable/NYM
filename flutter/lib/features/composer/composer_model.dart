@@ -3,6 +3,8 @@ class ComposerStrings {
 
   static const String meshOff = 'Not available over mesh';
   static const String meshPhoto = 'Up to 100 KB over mesh';
+  static const String ecashMesh =
+      "This person's app can't receive ecash over the mesh.";
   static const String pollMesh =
       "Polls need the internet. They can't be created over the Bluetooth mesh.";
   static const String sendLater = 'Send later';
@@ -11,6 +13,7 @@ class ComposerStrings {
   static Map<String, String> toJson() => {
         'meshOff': meshOff,
         'meshPhoto': meshPhoto,
+        'ecashMesh': ecashMesh,
         'pollMesh': pollMesh,
         'sendLater': sendLater,
         'notSent': notSent,
@@ -21,6 +24,7 @@ class ComposerStrings {
     'Photo or video',
     'P2P file',
     'Location',
+    'Ecash',
     'Video note',
     'Poll',
     'Event',
@@ -43,6 +47,7 @@ const List<String> kAttachOrder = [
   'photo',
   'file',
   'location',
+  'ecash',
   'videoNote',
   'poll',
   'event',
@@ -56,7 +61,12 @@ class MainMenuItems {
   const MainMenuItems._();
 
   static const List<String> primary = ['notifications', 'saved', 'calls'];
-  static const List<String> secondary = ['shop', 'settings', 'about'];
+  static const List<String> secondary = [
+    'wallet',
+    'shop',
+    'settings',
+    'about',
+  ];
 
   static Map<String, List<String>> toJson() => {
         'primary': primary,
@@ -109,6 +119,8 @@ List<AttachItem> attachItems({
   RoundState round = RoundState.ok,
   bool bot = false,
   bool privatePolls = kPrivatePollsEnabled,
+  bool ecash = true,
+  bool ecashOff = false,
 }) {
   final mesh = route == 'mesh';
   AttachItem off(String id, String reason, [String? detail]) => AttachItem(id,
@@ -121,6 +133,10 @@ List<AttachItem> attachItems({
         ? const AttachItem('file', warn: ComposerStrings.meshPhoto)
         : const AttachItem('file'),
     if (surface != 'channel') const AttachItem('location'),
+    if (ecash && surface != 'channel' && !(surface == 'dm' && bot))
+      ecashOff
+          ? off('ecash', ComposerStrings.meshOff, ComposerStrings.ecashMesh)
+          : const AttachItem('ecash'),
     if (round.state == 'off')
       off('videoNote', mesh ? ComposerStrings.meshOff : round.reason,
           round.reason)

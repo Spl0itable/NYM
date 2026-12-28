@@ -59,7 +59,9 @@ import { isNymchatClient } from "./_client.js";
 import { isPrivateUrl, ssrfSafeFetch, readBounded } from "./proxy.js";
 import { filterSet, rowHit, pubkeyHit, listPayload, packJsonHit, packUrls, forgetReports, noteReport } from "./_filters.js";
 import { hiddenAmong, hiddenSenders, spamEngine, badgeGateRefuses, badgeTierFor, readSpamSettings, reviewSpamReport } from "./_spam.js";
-import { handleScheduleAction } from "./_schedule.js";
+import { handleScheduleAction, relayPublisher } from "./_schedule.js";
+import { handleSwitchAction } from "./_switch.js";
+import { countsAsSeen, noteSeen } from "./_inactive.js";
 import { archiveChannelKey, legacyArchiveChannelKey } from "./_channel-key.js";
 import { isEncryptedBlobContent } from "./_encrypted-blob.js";
 import { isBridgeBlockedFrame } from "./_bridge-block.js";
@@ -319,7 +321,11 @@ async function handleShopAction(context, body, botPrivkey, botPubkey) {
       else misses.push(pair[0]);
     });
     if (misses.length) {
-      var actives = await shopGetActiveMany(replica(env.DB_SHOP), misses);
+      var askedFresh = misses.filter(function (pk) { return forceFresh.has(pk); });
+      var actives = Object.assign.apply(null, [{}].concat(await Promise.all([
+        shopGetActiveMany(replica(env.DB_SHOP), misses.filter(function (pk) { return !forceFresh.has(pk); })),
+        shopGetActiveMany(env.DB_SHOP, askedFresh)
+      ])));
       misses.forEach(function (pk) {
         var st = { active: actives[pk].active, updatedAt: actives[pk].updatedAt };
         statuses[pk] = st;
@@ -596,7 +602,9 @@ var SETTINGS_CATEGORY_RE = /^nym(?:chat|bot)-[a-z0-9-]{1,120}$/i;
 var SETTINGS_MAX_CATEGORIES = 50000;
 var SETTINGS_MAX_BYTES = 256 * 1024 * 1024;
 var SETTINGS_MAX_BLOB = 512 * 1024;
-function isValidSettingsCategory(cat) { return SETTINGS_CATEGORY_RE.test(cat); }
+var FS_MAX_BLOB = 16 * 1024;
+var FS_CATEGORY = "nymchat-fs";
+function isValidSettingsCategory(cat) { return SETTINGS_CATEGORY_RE.test(cat) && String(cat).toLowerCase() !== FS_CATEGORY; }
 
 var SETTINGS_HAVE_MAX = 5000;
 var SETTINGS_CATEGORIES_MAX = 64;
@@ -707,6 +715,24 @@ async function handleSettingsAction(context, body) {
     return json({ categories: categories });
   }
 
+  if (body.action === "settings-fs-get" || body.action === "settings-fs-set") {
+    var fsRow = async function () {
+      var row = await env.DB_SETTINGS.prepare("SELECT blob, updated_at FROM settings WHERE pubkey = ? AND category = ?").bind(userPubkey, FS_CATEGORY).first();
+      return { blob: (row && row.blob) || null, updatedAt: (row && Number(row.updated_at)) || 0, now: Date.now() };
+    };
+    if (body.action === "settings-fs-get") return json(await fsRow());
+    if (typeof body.blob !== "string" || !body.blob || body.blob.length > FS_MAX_BLOB) return json({ error: "Invalid payload" }, 400);
+    var fsGone = await deletionRefusal(env, userPubkey, body.loginAt);
+    if (fsGone) return fsGone;
+    var fsPrev = Math.max(0, Math.floor(Number(body.prev)) || 0);
+    var fsAt = Math.max(Date.now(), fsPrev + 1);
+    var fsDone = fsPrev
+      ? await env.DB_SETTINGS.prepare("UPDATE settings SET blob = ?, updated_at = ? WHERE pubkey = ? AND category = ? AND updated_at = ?").bind(body.blob, fsAt, userPubkey, FS_CATEGORY, fsPrev).run()
+      : await env.DB_SETTINGS.prepare("INSERT OR IGNORE INTO settings (pubkey, category, blob, content_hash, updated_at) VALUES (?, ?, ?, NULL, ?)").bind(userPubkey, FS_CATEGORY, body.blob, fsAt).run();
+    if (fsDone && fsDone.meta && fsDone.meta.changes) return json({ ok: true, updatedAt: fsAt, now: Date.now() });
+    return json(Object.assign({ conflict: true }, await fsRow()));
+  }
+
   if (body.action === "settings-set") {
     var cat = String(body.category || "");
     if (!isValidSettingsCategory(cat)) return json({ error: "Unknown settings category." }, 400);
@@ -714,6 +740,10 @@ async function handleSettingsAction(context, body) {
     if (body.blob.length > SETTINGS_MAX_BLOB) return json({ error: "Settings payload too large." }, 413);
     var contentHash = (typeof body.contentHash === "string" && /^[0-9a-f]{64}$/i.test(body.contentHash))
       ? body.contentHash.toLowerCase() : null;
+    if (cat.toLowerCase().indexOf("nymbot-") !== 0) {
+      var setGone = await deletionRefusal(env, userPubkey, body.loginAt);
+      if (setGone) return setGone;
+    }
     var prevDoc = null;
     try {
       prevDoc = await env.DB_SETTINGS.prepare("SELECT content_hash, updated_at, LENGTH(blob) AS len FROM settings WHERE pubkey = ? AND category = ?").bind(userPubkey, cat).first();
@@ -800,6 +830,8 @@ async function handleAccountAction(context, body) {
       try {
         removed.pm = changes(await env.DB_PM.prepare(
           "DELETE FROM pm WHERE pubkey = ?").bind(userPubkey).run());
+        removed.pm += changes(await env.DB_PM.prepare(
+          "DELETE FROM pm WHERE pubkey = ?").bind(pmKeptKey(userPubkey)).run());
       } catch (e) { }
     }
     var purgeRows = async function (db, table) {
@@ -810,6 +842,7 @@ async function handleAccountAction(context, body) {
     var botTables = ["botpm_thread", "botpm_wraps", "botpm_turns", "botpm_runs", "botpm_results", "botpm_steer", "botpm_locks", "botpm_summary"];
     for (var bi = 0; bi < botTables.length; bi++) removed.bot += await purgeRows(env.DB_BOT, botTables[bi]);
     removed.scheduled = await purgeRows(hasD1(env.DB_SCHEDULE) ? env.DB_SCHEDULE : env.DB_PM, "scheduled");
+    removed.deadman = await purgeRows(hasD1(env.DB_SCHEDULE) ? env.DB_SCHEDULE : env.DB_PM, "deadman");
     removed.archive = await purgeRows(env.DB_CHANNELS, "events");
     removed.emoji = await purgeRows(env.DB_CHANNELS, "emoji_packs");
     removed.attestation = await purgeRows(env.DB_CHANNELS, "app_attestations");
@@ -874,6 +907,22 @@ function panicMarkerTag(pubkey, at, id) {
     if (getEventHash(ev) === id) return PANIC_MARK_TAGS[i];
   }
   return null;
+}
+
+async function deletionRefusal(env, pubkey, loginAt) {
+  if (!Number.isInteger(loginAt) || loginAt <= 0 || !hasD1(env.DB_SETTINGS)) return null;
+  var row = null;
+  try {
+    row = await env.DB_SETTINGS.prepare("SELECT created_at, event_id FROM panic_marks WHERE pubkey = ?").bind(pubkey).first();
+  } catch (e) { return null; }
+  if (!row) return null;
+  var at = Number(row.created_at);
+  if (at < Math.floor(Date.now() / 1000) - PANIC_TTL_S) return null;
+  if (loginAt >= at) return null;
+  if (panicMarkerTag(pubkey, at, row.event_id) !== "nym-account-deleted") return null;
+  return new Response(JSON.stringify({ error: "This identity was deleted.", code: "deleted" }), {
+    status: 410, headers: { "Content-Type": "application/json", ...CLIENT_CORS_HEADERS }
+  });
 }
 
 function panicMarkerValid(pubkey, at, id, sig) {
@@ -1042,6 +1091,8 @@ async function handleProfileAction(context, body) {
     if (JSON.stringify(ev).length > PROFILE_MAX_EVENT) return json({ error: "Profile too large." }, 413);
     var profileNowS = Math.floor(Date.now() / 1000);
     if ((ev.created_at || 0) > profileNowS + PROFILE_FUTURE_SKEW_S) return json({ error: "Profile event is dated in the future." }, 400);
+    var profileGone = await deletionRefusal(env, userPubkey, body.loginAt);
+    if (profileGone) return profileGone;
     try {
       var prev = await env.DB_PROFILES.prepare("SELECT created_at, updated_at FROM profiles WHERE pubkey = ?").bind(userPubkey).first();
       if (prev && (prev.created_at || 0) >= (ev.created_at || 0) && (prev.created_at || 0) <= profileNowS + PROFILE_FUTURE_SKEW_S) {
@@ -1345,13 +1396,13 @@ async function activitySnapshot(context, env, key, compute) {
 }
 
 // Storable only if it is a valid kind 1059/1060 event addressed to that user via a `p` tag.
-function pmIsValidWrapForUser(ev, pubkey) {
+function pmIsValidWrapForUser(ev, pubkey, kept) {
   try {
     if (!ev || typeof ev !== "object") return false;
     if (ev.kind !== 1059 && ev.kind !== 1060) return false;
     if (typeof ev.id !== "string" || typeof ev.sig !== "string" || typeof ev.pubkey !== "string") return false;
     if (typeof ev.content !== "string" || !Array.isArray(ev.tags)) return false;
-    if (ev.tags.some(function (t) { return Array.isArray(t) && t[0] === "d"; })) return false;
+    if (ev.tags.some(function (t) { return Array.isArray(t) && (t[0] === "d" || (!kept && t[0] === "o")); })) return false;
     var addressed = ev.tags.some(function (t) {
       return Array.isArray(t) && t[0] === "p" && typeof t[1] === "string" && t[1].toLowerCase() === pubkey;
     });
@@ -1361,6 +1412,8 @@ function pmIsValidWrapForUser(ev, pubkey) {
   } catch (e) { return false; }
 }
 
+function pmKeptKey(pubkey) { return "a:" + pubkey; }
+
 function pmWrapRecipient(ev) {
   if (!ev || !Array.isArray(ev.tags)) return null;
   var p = ev.tags.find(function (t) {
@@ -1368,6 +1421,8 @@ function pmWrapRecipient(ev) {
   });
   return p ? p[1].toLowerCase() : null;
 }
+
+var PM_PUT_SQL = "INSERT OR IGNORE INTO pm (pubkey, id, created_at, event, stored_at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM pm WHERE pubkey = ?6 AND id = ?2)";
 
 var PM_CURSOR_RE = /^\d{1,16}(:[0-9a-f]{64})?$/;
 var PM_CURSOR_EXPOSE = "X-Has-More, X-Cursor, X-Cursor-Head";
@@ -1417,7 +1472,7 @@ async function pmCursorHead(db, pks) {
   return String(best > now ? best : now);
 }
 
-async function pmCursorResponse(db, pks, cursor, rawLimit) {
+async function pmCursorResponse(db, pks, cursor, rawLimit, exact) {
   var limit = Number(rawLimit);
   if (!Number.isFinite(limit) || limit <= 0) limit = 200;
   if (limit > 1000) limit = 1000;
@@ -1429,10 +1484,12 @@ async function pmCursorResponse(db, pks, cursor, rawLimit) {
     try {
       for (var g = 0; g < groups.length; g++) {
         var part;
-        if (groups[g].length === 1) {
+        if (groups[g].length === 1 || exact) {
+          var arms = groups[g].map(function () { return "SELECT id, event, stored_at FROM pm WHERE pubkey = ? AND stored_at = ? AND id > ? UNION ALL SELECT id, event, stored_at FROM pm WHERE pubkey = ? AND stored_at > ?"; });
+          var armBinds = groups[g].reduce(function (a, k) { return a.concat([k, cursor.s, cursor.id, k, cursor.s]); }, []);
           part = (await replica(db).prepare(
-            "SELECT id, event, stored_at FROM pm WHERE pubkey = ? AND stored_at = ? AND id > ? UNION ALL SELECT id, event, stored_at FROM pm WHERE pubkey = ? AND stored_at > ? ORDER BY stored_at ASC, id ASC LIMIT ?"
-          ).bind(groups[g][0], cursor.s, cursor.id, groups[g][0], cursor.s, limit).all()).results || [];
+            arms.join(" UNION ALL ") + " ORDER BY stored_at ASC, id ASC LIMIT ?"
+          ).bind(...armBinds, limit).all()).results || [];
         } else {
           var ph = groups[g].map(function () { return "?"; }).join(",");
           part = (await replica(db).prepare(
@@ -1456,6 +1513,43 @@ async function pmCursorResponse(db, pks, cursor, rawLimit) {
     "X-Cursor": next,
     "X-Has-More": more ? "1" : "0"
   });
+}
+
+// Store-and-forward: keyed by the wrap's `p`-tag recipient, not the sender.
+async function pmDeposit(context, body, json, userPubkey) {
+  var env = context.env;
+  var depEvents = Array.isArray(body.events) ? body.events.slice(0, 100)
+    : (body.event ? [body.event] : []);
+  if (userPubkey && pubkeyHit(await filterSet(env), userPubkey)) return json({ ok: true, added: depEvents.length });
+  var depUnits = Math.max(1, depEvents.length);
+  var depBuckets = [{ bucket: "pm-deposit-ip", who: requestIp(context), units: depUnits, limit: PM_DEPOSIT_IP_RATE, windowMs: STORAGE_RATE_WINDOW_MS }];
+  if (userPubkey) depBuckets.unshift({ bucket: "pm-deposit", who: userPubkey, units: depUnits, limit: PM_DEPOSIT_RATE, windowMs: STORAGE_RATE_WINDOW_MS });
+  var depGate = await cacheRateTakeAll(depBuckets);
+  if (!depGate.ok) {
+    var depRetry = Math.max(1, Math.ceil(depGate.retryAfterMs / 1000));
+    return new Response(JSON.stringify({ error: "Too many messages deposited. Try again in a minute.", retryAfter: depRetry }), {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Retry-After": String(depRetry), ...CLIENT_CORS_HEADERS }
+    });
+  }
+  var depNow = Date.now();
+  var depCeil = Math.floor(depNow / 1000);
+  var depStmt = env.DB_PM.prepare(PM_PUT_SQL);
+  var depBatch = [];
+  for (var di = 0; di < depEvents.length; di++) {
+    var dev = depEvents[di];
+    var recipient = pmWrapRecipient(dev);
+    if (!recipient || recipient === userPubkey) continue;
+    if (JSON.stringify(dev).length > PM_EVENT_MAX) continue;
+    if (!pmIsValidWrapForUser(dev, recipient)) continue;
+    depBatch.push(depStmt.bind(recipient, dev.id, Math.min(Number(dev.created_at) || 0, depCeil), JSON.stringify(dev), depNow, pmKeptKey(recipient)));
+  }
+  var depAdded = 0;
+  if (depBatch.length) {
+    var depRes = await env.DB_PM.batch(depBatch);
+    depRes.forEach(function (r) { depAdded += (r.meta && r.meta.changes) || 0; });
+  }
+  return json({ ok: true, added: depAdded });
 }
 
 async function handlePmAction(context, body) {
@@ -1511,23 +1605,28 @@ async function handlePmAction(context, body) {
     return pmNdjson(inboxRows, inboxHeaders);
   }
 
+  if (body.action === "pm-deposit" && !body.pubkey) return pmDeposit(context, body, json, "");
+
   var userPubkey = body.pubkey;
   if (!userPubkey || !/^[0-9a-f]{64}$/i.test(userPubkey)) return json({ error: "Invalid pubkey" }, 400);
   userPubkey = userPubkey.toLowerCase();
   if (!clientAuthOk(context, body, userPubkey)) return json({ error: "Authentication failed" }, 401);
+  if (body.action === "pm-deposit") return pmDeposit(context, body, json, userPubkey);
 
   // The (pubkey, id) primary key makes re-uploads no-ops via INSERT OR IGNORE.
   if (body.action === "pm-put") {
+    var putGone = await deletionRefusal(env, userPubkey, body.loginAt);
+    if (putGone) return putGone;
     var events = Array.isArray(body.events) ? body.events.slice(0, 100)
       : (body.event ? [body.event] : []);
     var now = Date.now();
-    var stmt = env.DB_PM.prepare("INSERT OR IGNORE INTO pm (pubkey, id, created_at, event, stored_at) VALUES (?, ?, ?, ?, ?)");
+    var stmt = env.DB_PM.prepare(PM_PUT_SQL);
     var batch = [];
     for (var i = 0; i < events.length; i++) {
       var ev = events[i];
       if (!pmIsValidWrapForUser(ev, userPubkey)) continue;
       if (JSON.stringify(ev).length > PM_EVENT_MAX) continue;
-      batch.push(stmt.bind(userPubkey, ev.id, ev.created_at || 0, JSON.stringify(ev), now));
+      batch.push(stmt.bind(userPubkey, ev.id, ev.created_at || 0, JSON.stringify(ev), now, pmKeptKey(userPubkey)));
     }
     var added = 0;
     if (batch.length) {
@@ -1537,60 +1636,70 @@ async function handlePmAction(context, body) {
     return json({ ok: true, added: added });
   }
 
-  // Store-and-forward: keyed by the wrap's `p`-tag recipient, not the sender; the sender's auth gates spam.
-  if (body.action === "pm-deposit") {
-    var depEvents = Array.isArray(body.events) ? body.events.slice(0, 100)
-      : (body.event ? [body.event] : []);
-    if (pubkeyHit(await filterSet(env), userPubkey)) return json({ ok: true, added: depEvents.length });
-    var depUnits = Math.max(1, depEvents.length);
-    var depGate = await cacheRateTakeAll([
-      { bucket: "pm-deposit", who: userPubkey, units: depUnits, limit: PM_DEPOSIT_RATE, windowMs: STORAGE_RATE_WINDOW_MS },
-      { bucket: "pm-deposit-ip", who: requestIp(context), units: depUnits, limit: PM_DEPOSIT_IP_RATE, windowMs: STORAGE_RATE_WINDOW_MS }
-    ]);
-    if (!depGate.ok) {
-      var depRetry = Math.max(1, Math.ceil(depGate.retryAfterMs / 1000));
-      return new Response(JSON.stringify({ error: "Too many messages deposited. Try again in a minute.", retryAfter: depRetry }), {
-        status: 429,
-        headers: { "Content-Type": "application/json", "Retry-After": String(depRetry), ...CLIENT_CORS_HEADERS }
-      });
+  if (body.action === "pm-keep") {
+    var keepGone = await deletionRefusal(env, userPubkey, body.loginAt);
+    if (keepGone) return keepGone;
+    var keepItems = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+    var keepAs = pmKeptKey(userPubkey);
+    var keepNow = Date.now();
+    var keepIns = env.DB_PM.prepare("INSERT OR IGNORE INTO pm (pubkey, id, created_at, event, stored_at) VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT stored_at FROM pm WHERE pubkey = ?5 AND id = ?2), ?6))");
+    var keepDel = env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id = ?");
+    var keepBatch = [];
+    var kept = 0;
+    for (var ki = 0; ki < keepItems.length; ki++) {
+      var keepId = keepItems[ki] && keepItems[ki].id;
+      var keepEv = keepItems[ki] && keepItems[ki].event;
+      if (typeof keepId !== "string" || !/^[0-9a-f]{64}$/.test(keepId)) continue;
+      if (pmWrapRecipient(keepEv) !== userPubkey || !pmIsValidWrapForUser(keepEv, userPubkey, true)) continue;
+      var keepJson = JSON.stringify(keepEv);
+      if (keepJson.length > PM_EVENT_MAX) continue;
+      keepBatch.push(keepIns.bind(keepAs, keepId, Number(keepEv.created_at) || 0, keepJson, userPubkey, keepNow));
+      keepBatch.push(keepDel.bind(userPubkey, keepId));
+      kept++;
     }
-    var depNow = Date.now();
-    var depCeil = Math.floor(depNow / 1000);
-    var depStmt = env.DB_PM.prepare("INSERT OR IGNORE INTO pm (pubkey, id, created_at, event, stored_at) VALUES (?, ?, ?, ?, ?)");
-    var depBatch = [];
-    for (var di = 0; di < depEvents.length; di++) {
-      var dev = depEvents[di];
-      var recipient = pmWrapRecipient(dev);
-      if (!recipient || recipient === userPubkey) continue;
-      if (JSON.stringify(dev).length > PM_EVENT_MAX) continue;
-      if (!pmIsValidWrapForUser(dev, recipient)) continue;
-      depBatch.push(depStmt.bind(recipient, dev.id, Math.min(Number(dev.created_at) || 0, depCeil), JSON.stringify(dev), depNow));
+    if (keepBatch.length) await env.DB_PM.batch(keepBatch);
+    return json({ ok: true, kept: kept });
+  }
+
+  if (body.action === "pm-forget") {
+    var forgetBefore = Math.min(Math.floor(Number(body.before)) || 0, Math.floor(Date.now() / 1000));
+    var forgetN = 0;
+    var forgetKept = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (SELECT id FROM pm WHERE pubkey = ? LIMIT 2000)").bind(pmKeptKey(userPubkey), pmKeptKey(userPubkey)).run();
+    forgetN += (forgetKept && forgetKept.meta && forgetKept.meta.changes) || 0;
+    var forgetMore = forgetN >= 2000;
+    if (forgetBefore > 0) {
+      var forgetOld = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (SELECT id FROM pm WHERE pubkey = ? AND created_at < ? LIMIT 2000)").bind(userPubkey, userPubkey, forgetBefore).run();
+      var forgetOldN = (forgetOld && forgetOld.meta && forgetOld.meta.changes) || 0;
+      forgetN += forgetOldN;
+      if (forgetOldN >= 2000) forgetMore = true;
     }
-    var depAdded = 0;
-    if (depBatch.length) {
-      var depRes = await env.DB_PM.batch(depBatch);
-      depRes.forEach(function (r) { depAdded += (r.meta && r.meta.changes) || 0; });
-    }
-    return json({ ok: true, added: depAdded });
+    return json({ ok: true, removed: forgetN, more: forgetMore });
   }
 
   if (body.action === "pm-get") {
     var ownCursor = pmCursorParse(body.after);
-    if (ownCursor) return pmCursorResponse(env.DB_PM, [userPubkey], ownCursor, body.limit);
+    if (ownCursor) return pmCursorResponse(env.DB_PM, [userPubkey, pmKeptKey(userPubkey)], ownCursor, body.limit, true);
     var since = Number(body.since) || 0;
     var before = Number(body.before) || 0;
     var limit = Number(body.limit);
     if (!Number.isFinite(limit) || limit <= 0) limit = 1000;
     if (limit > 1000) limit = 1000;
-    var sql = "SELECT event FROM pm WHERE pubkey = ? AND created_at >= ?";
-    var binds = [userPubkey, since];
-    if (before) { sql += " AND created_at < ?"; binds.push(before); }
-    sql += " ORDER BY created_at " + (body.asc === true ? "ASC" : "DESC") + " LIMIT ?";
-    binds.push(limit);
+    var ownAsc = body.asc === true;
+    var sql = "SELECT event, created_at FROM pm WHERE pubkey = ? AND created_at >= ?" + (before ? " AND created_at < ?" : "") + " ORDER BY created_at " + (ownAsc ? "ASC" : "DESC") + " LIMIT ?";
     var ownDb = replica(env.DB_PM);
-    var ownHead = before ? null : await pmCursorHead(ownDb, [userPubkey]);
+    var ownHead = before ? null : await pmCursorHead(ownDb, [userPubkey, pmKeptKey(userPubkey)]);
     var rows = [];
-    try { rows = (await ownDb.prepare(sql).bind(...binds).all()).results || []; } catch (e) { rows = []; ownHead = null; }
+    try {
+      var ownParts = await Promise.all([userPubkey, pmKeptKey(userPubkey)].map(function (who) {
+        return ownDb.prepare(sql).bind(...(before ? [who, since, before, limit] : [who, since, limit])).all();
+      }));
+      rows = ownParts[0].results || [];
+      if ((ownParts[1].results || []).length) {
+        rows = rows.concat(ownParts[1].results);
+        rows.sort(function (x, y) { return ownAsc ? (x.created_at - y.created_at) : (y.created_at - x.created_at); });
+        rows = rows.slice(0, limit);
+      }
+    } catch (e) { rows = []; ownHead = null; }
     var ownHeaders = { "X-Has-More": rows.length >= limit ? "1" : "0" };
     if (ownHead !== null) ownHeaders["X-Cursor-Head"] = ownHead;
     return pmNdjson(rows, ownHeaders);
@@ -1610,6 +1719,8 @@ async function handlePmAction(context, body) {
       try {
         var dr = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (" + ph2 + ")").bind(userPubkey, ...clean).run();
         removed = (dr.meta && dr.meta.changes) || 0;
+        var dk = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (" + ph2 + ")").bind(pmKeptKey(userPubkey), ...clean).run();
+        removed += (dk.meta && dk.meta.changes) || 0;
       } catch (e) { }
     }
     return json({ ok: true, removed: removed });
@@ -2686,7 +2797,32 @@ async function handleReportDetails(context, body) {
 }
 
 // Shared by the HTTP endpoint and the /api WebSocket (which sets context._wsAuthedPubkey).
+async function sendSwitchReminder(env, recipient, text, proxyHost) {
+  var privkey = env && env.BOT_PRIVKEY;
+  if (!privkey) return false;
+  var ev = await buildStoragePqDM(env, privkey, getPublicKey(privkey), recipient, text, null);
+  if (!ev) return false;
+  if (hasD1(env.DB_PM)) {
+    try {
+      await env.DB_PM.prepare("INSERT OR IGNORE INTO pm (pubkey, id, created_at, event, stored_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(recipient, ev.id, ev.created_at || 0, JSON.stringify(ev), Date.now()).run();
+    } catch (e) { }
+  }
+  await relayPublisher(env, { proxyHost: proxyHost })(STORAGE_PQ_RELAYS, [ev]);
+  return true;
+}
+
 async function routeStorageAction(context, body) {
+  var res = await dispatchStorageAction(context, body);
+  if (hasD1(context.env && context.env.DB_SETTINGS) && countsAsSeen(body, res && res.status)) {
+    var seen = noteSeen(context.env, body.pubkey);
+    if (typeof context.waitUntil === "function") context.waitUntil(seen);
+    else await seen;
+  }
+  return res;
+}
+
+async function dispatchStorageAction(context, body) {
   if (body && body.action === "report-details") {
     try {
       return await handleReportDetails(context, body);
@@ -2788,7 +2924,18 @@ async function routeStorageAction(context, body) {
 
   if (body && typeof body.action === "string" && body.action.indexOf("schedule-") === 0) {
     try {
-      return await handleScheduleAction(context, body, clientAuthOk);
+      return await handleScheduleAction(context, body, clientAuthOk, deletionRefusal);
+    } catch (e) {
+      console.error("storage action error:", e);
+      return new Response(JSON.stringify({ error: "Internal server error" }), {
+        status: 500, headers: { "Content-Type": "application/json", ...CLIENT_CORS_HEADERS }
+      });
+    }
+  }
+
+  if (body && typeof body.action === "string" && body.action.indexOf("switch-") === 0) {
+    try {
+      return await handleSwitchAction(context, body, clientAuthOk, deletionRefusal);
     } catch (e) {
       console.error("storage action error:", e);
       return new Response(JSON.stringify({ error: "Internal server error" }), {
@@ -2878,5 +3025,6 @@ async function onRequest(context) {
 export {
   onRequest,
   routeStorageAction,
+  sendSwitchReminder,
   SHOP_CATALOG
 };

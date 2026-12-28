@@ -372,7 +372,7 @@ class _PublicStreamRowState extends State<PublicStreamRow> {
       final line = TextStyle(
           fontSize: size, height: 1.4, color: c.text, fontWeight: FontWeight.w400);
       final who = line.copyWith(
-          color: widget.own ? channelNymColor(c, cos.isRedacted ? redactedNymColor(c) : c.primary, contrast: contrast) : (bitchat ?? channelNymColor(c, c.secondary, contrast: contrast)),
+          color: widget.own ? channelNymColor(c, cos.isRedacted ? redactedNymColor(c) : c.secondary, contrast: contrast) : (bitchat ?? channelNymColor(c, c.secondary, contrast: contrast)),
           fontWeight: FontWeight.w600);
       final body = TextStyle(
         fontSize: size,

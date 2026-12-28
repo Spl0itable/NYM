@@ -93,6 +93,7 @@
             if (!on) {
                 this._shClear();
                 if (typeof this._fwdRecentsClear === 'function') this._fwdRecentsClear();
+                if (typeof this._vcClear === 'function') this._vcClear();
             }
             const sel = document.getElementById('rememberSearchesToggle');
             if (sel) sel.checked = !!on;

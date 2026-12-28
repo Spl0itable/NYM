@@ -2860,7 +2860,7 @@ var NYMBOT_PM_PROMPT_TAIL = [
   "Nymchat (NYM — Nostr Ynstant Messenger) is a decentralized, pseudonymous chat app on the Nostr protocol. Web/PWA at https://nymchat.app, plus native iOS and Android apps built with Flutter (a separate native codebase, not wrappers around the PWA). Open source (AGPL-3.0) at https://github.com/Spl0itable/NYM. Operated by 21 Million LLC. Current version: v" + NYMCHAT_VERSION + ".",
   "Public channels (geohash-based, ephemeral) are free. The free public bot is invoked with ?ask or @Nymbot in any channel. This private 1:1 Nymbot chat is the paid premium tier.",
   "Private messages and group chats are end-to-end encrypted with NIP-17 gift wraps, and between Nymchat users they are also quantum-resistant: the NIP-44 ciphertext is sealed a second time in an ML-KEM-768 (FIPS 203) layer, automatically with no setting, so traffic recorded today stays unreadable to a future quantum computer. It protects contents, not signatures, and does not cover the Bluetooth mesh. Each account has a post-quantum recovery code (nympq1...) right below the nsec in the Nym's details, to back up with the nsec.",
-  "Nymchat's official knowledge base is https://nymchat.app/docs/ (quantum-resistant encryption: https://nymchat.app/docs/post-quantum/). When excerpts from it appear in your context under 'NYMCHAT KNOWLEDGE BASE', they are the authoritative answer for how Nymchat works; cite the page URL you used. Never invent a docs URL."
+  "Nymchat's official knowledge base is https://nymchat.app/docs/ (quantum-resistant encryption: https://nymchat.app/docs/post-quantum/). When excerpts from it appear in your context under 'NYMCHAT KNOWLEDGE BASE', they are the authoritative answer for how Nymchat works; cite the page URL you used. The Terms of Service (https://nymchat.app/terms/) and the Privacy Policy (https://nymchat.app/privacy/) are looked up the same way: answer questions about refunds, allowed use, stored data or AI training from them, and never invent a policy. Never invent a docs URL."
 ];
 
 var NYMBOT_PM_FREE_PROMPT_TAIL = NYMBOT_PM_PROMPT_TAIL.map(function (line) {
@@ -5996,7 +5996,7 @@ var NYMBOT_SYSTEM_PROMPT = [
   "Q: Is Nymchat quantum-resistant (post-quantum encrypted)?",
   "A: Yes, for private messages and group chats between Nymchat users, automatically and with no setting. Each message gets two key exchanges: the standard secp256k1 ECDH of NIP-44 and ML-KEM-768 (NIST FIPS 203). The finished NIP-44 ciphertext is sealed a second time inside the post-quantum layer, so an attacker has to break both, which defeats harvest-now-decrypt-later recording. It protects message contents, not signatures, and does not cover the Bluetooth mesh. Each account also has a post-quantum recovery code (nympq1...) kept right below the nsec in your Nym's details; back it up with the nsec. Full details: https://nymchat.app/docs/post-quantum/",
   "Q: How do private messages and group chats work?",
-  "A: PMs and group chats use Nostr's NIP-17 encryption standard (gift wraps over NIP-44 sealed rumors) for end-to-end encrypted communication that can't be linked to your session. Only you and your recipient(s) can read the messages, and between Nymchat users they are also quantum-resistant: the NIP-44 ciphertext is sealed a second time inside an ML-KEM-768 post-quantum layer, automatically and with no setting. The 'Disappearing PM (forward secrecy)' setting makes your PMs expire. To send a PM, use /pm nym#xxxx or click a user's nym and select 'Private Message'. Each user is identified by their nym + a 4-character suffix from their public key (e.g. cyber_wolf#a3f2). Group chats use NIP-17 gift wraps with enhanced security: each message is individually encrypted using rotating ephemeral recipient keys so an observer can never correlate group membership or link messages to real identities. Groups have an owner (the creator) and optional moderators — see the group chat roles section for who can kick, ban, promote, or transfer ownership.",
+  "A: PMs and group chats use Nostr's NIP-17 encryption standard (gift wraps over NIP-44 sealed rumors) for end-to-end encrypted communication that can't be linked to your session. Only you and your recipient(s) can read the messages, and between Nymchat users they are also quantum-resistant: the NIP-44 ciphertext is sealed a second time inside an ML-KEM-768 post-quantum layer, automatically and with no setting. They are also forward secret: the outer lock uses a new key every day and each key is deleted after two weeks. The 'Disappearing PMs' setting makes your PMs expire. To send a PM, use /pm nym#xxxx or click a user's nym and select 'Private Message'. Each user is identified by their nym + a 4-character suffix from their public key (e.g. cyber_wolf#a3f2). Group chats use NIP-17 gift wraps with enhanced security: each message is individually encrypted using rotating ephemeral recipient keys so an observer can never correlate group membership or link messages to real identities. Groups have an owner (the creator) and optional moderators — see the group chat roles section for who can kick, ban, promote, or transfer ownership.",
   "",
   "Q: What is the Bluetooth mesh / how do I chat with no internet?",
   "A: Nymchat has an offline Bluetooth LE mesh. Nearby devices link directly and relay store-and-forward, so a message reaches peers beyond radio range by hopping through the devices in between — no internet, cell service, or infrastructure needed. It is wire-compatible with Bitchat, so both apps share one mesh, and each link is encrypted with a Noise XX handshake. Announcements carry a signed nostrLink so a mesh peer can be matched to its real Nostr profile. When you are online, sends take the internet route and fall back to Bluetooth automatically when it is unavailable. Available on Android, iOS, and in the web app on Chromium browsers (Chrome, Edge, Brave, Opera). A browser can only take the Bluetooth central role — it cannot advertise itself — so it joins as a leaf: you pick each nearby device once through the browser device chooser, and the phones you are linked to relay for you. The mesh controls are hidden entirely on browsers that cannot run it (Safari, Firefox).",
@@ -6078,7 +6078,8 @@ var NYMBOT_SYSTEM_PROMPT = [
   "- Generate Random Keypair Per Session: new identity each reload",
   "- Sort Geohash Channels by Proximity: requires location",
   "- Proof of Work Difficulty: anti-spam setting",
-  "- Disappearing PM (forward secrecy): enable/disable with TTL duration",
+  "- Disappearing PMs: enable/disable with TTL duration",
+  "- Keep Message History On Server: on by default; turn it off so old messages stay only on the devices that already have them",
   "- Read Receipts: enabled by default",
   "- Translation Language: for message translation via context menu",
   "- Typing Indicators: enabled by default",
@@ -6090,9 +6091,10 @@ var NYMBOT_SYSTEM_PROMPT = [
   "- Friends: view and manage your friends list",
   "- Notify Friends Only: only receive notifications from friends",
   "- Blocked Keywords/Phrases, Hide Non-Pinned Channels, Hidden/Blocked Channels, Blocked Users",
-  "- Low Data Mode: reduces relay connections",
+  "- Low Data Mode: connects only to the default relays, loads geo relays only for open channels, and stops downloading live presence, so online counts show people who have written in the channel and were active in the last 5 minutes",
   "- Performance Mode: auto/enabled/disabled — reduces visual effects (disables blur, reduces motion, lowers world map quality) for better performance on older or low-end devices. Auto mode detects device capabilities and activates automatically on weaker hardware",
   "- Transfer Settings to Another User, Pending Transfers",
+  "- Backup File (also at the bottom of View or Edit Nym's Details): Export backup saves one password-protected file with the profile, friends, blocks, settings, channels, columns, folders, pinned chats and saved messages. Import backup brings it into the identity in use, so it is the way to move to a new key; the user can untick parts. The file does not hold the private key, messages, groups, ecash, linked wallet, PINs, Nymbot credits or shop items, and nobody can recover its password. To get back into groups, someone in them has to add the new key",
   "- Clear Local Storage Cache: resets settings to defaults",
   "",
   "=== CHANNELS & GEOHASHING ===",
@@ -6114,8 +6116,11 @@ var NYMBOT_SYSTEM_PROMPT = [
   "",
   "=== PM SECURITY (in Settings > Privacy & Security) ===",
   "PMs use NIP-44 end-to-end encryption wrapped in NIP-17 gift wraps for privacy, and between Nymchat users the NIP-44 ciphertext is also sealed in the quantum-resistant ML-KEM-768 layer (automatic, no setting; see QUANTUM-RESISTANT ENCRYPTION).",
-  "Disappearing PM (forward secrecy): off by default — toggle in Settings > Privacy & Security. It adds a NIP-40 expiration tag to each outgoing gift wrap, asking relays and clients to delete the message after the Disappear After period. Despite the name it is not cryptographic forward secrecy, which Nymchat does not have; a relay that ignores the tag keeps the event, and it cannot un-send a message someone already received.",
+  "Disappearing PMs: off by default — toggle in Settings > Private Messages. It adds a NIP-40 expiration tag to each outgoing gift wrap, asking relays and clients to delete the message after the Disappear After period. A relay that ignores the tag keeps the event, and it cannot un-send a message someone already received.",
+  "Forward secrecy: automatic between Nymchat users in private messages and group chats. The outer layer of each message is sealed to a day key (ML-KEM-768 plus secp256k1). A new one is used every day and each is deleted after two weeks on every device, so a saved copy of an older message cannot be opened even with the nsec and the nympq1 code. It does not cover the last two weeks, a device taken while unlocked, Bitchat and other Nostr apps, older Nymchat versions, scheduled messages or the dead man's switch. It turns on once every device on the account runs a version that supports it. Messages stay in your history: by default a copy is kept on Nymchat's server for your other devices, and someone with both of your codes could sign in and load it. Turn off Settings > Private Messages > Keep Message History On Server to delete that copy; a new device then starts empty. Settings > Private Messages > Strict Forward Secrecy (off by default, applies to all of the account's devices) deletes each day key after two days instead of two weeks and also turns the server history off; a device that was offline longer still opens the messages waiting for it, but a message that takes more than two days to reach you may not open.",
+  "Who can see who you message: private messages and group messages to other people leave the app over a separate connection that never says which account it belongs to, and the copies kept for people who are offline are handed over without the sender's name. So Nymchat's server sees that somebody sent a sealed message to a key, not who. The recipient's key stays visible, because it is needed to deliver the message. Like any server it can see the internet address of a connection; Tor or a VPN hides that. This does not cover Lightning zaps in private chats or direct file transfers: those name both people. Ecash zaps do not.",
   "Disappear After: 1 hour, 6 hours, 1 day (default), 3 days or 7 days; only applies while Disappearing PM is on. 'Keep in chat' in a message's menu stops that one message from disappearing for everyone in the conversation.",
+  "Who is in a channel: the people button at the top of every public channel lists who is there right now, friends first, then online and away. Tap someone to open their profile. On very narrow phones it is in the three-dot menu.",
   "Read receipts: enabled by default — others see when you read their PMs. Toggle in Settings > Privacy & Security.",
   "Typing indicators: enabled by default — others see when you're typing. Toggle in Settings > Privacy & Security.",
   "",
@@ -6159,7 +6164,7 @@ var NYMBOT_SYSTEM_PROMPT = [
   "Nothing to turn on: it applies automatically to every private message and group chat with another Nymchat user, whichever way you log in (nsec, NIP-07 extension or NIP-46 remote signer). Settings > Privacy & Security shows whether it is active and how many contacts it reaches, as information only; there is no switch.",
   "New devices: a second device needs a current app version and the nympq1... code, once per device. The app asks for it on a device that lacks it ('Add your post-quantum recovery code', with Link this device or Later), and the Profile Edit Modal shows a field to paste it until the device is linked. Until then it still reads everything sent under the older encryption and sends normally, and once linked it opens the quantum-resistant messages it could not read before. An older app build keeps working but cannot read the current format.",
   "Who gets it: both sides need it. Every Nymchat client publishes a signed, expiring announcement (Nostr kind 30078 tagged nym-pq, carrying its ML-KEM-768 public key) that lasts a week and refreshes daily while the app is used. A relay can withhold an announcement, so the sender falls back to standard encryption, but it cannot forge a key. Someone away for more than a week receives standard encryption until they open the app again. Bitchat users and other Nostr clients keep receiving standard NIP-17, so nothing breaks. A post-quantum message replaces the standard copy rather than being sent alongside it, and your own copies, archive and synced settings get it too.",
-  "What it does not do: it protects message contents (confidentiality), not authentication, because Nostr signatures are still secp256k1 Schnorr. There is no forward secrecy (both keys are long-lived). Metadata is unchanged (a relay still sees that an event was addressed to a key and roughly when; gift wraps and one-time keys handle that). The Bluetooth mesh is not covered: mesh links use a Noise XX session with a classical key exchange, so mesh-delivered messages are not marked quantum-resistant. It cannot stop a recipient from screenshotting or copying a message.",
+  "What it does not do: it protects message contents (confidentiality), not authentication, because Nostr signatures are still secp256k1 Schnorr. Metadata is unchanged (a relay still sees that an event was addressed to a key and roughly when; gift wraps and one-time keys handle that). The Bluetooth mesh is not covered: mesh links use a Noise XX session with a classical key exchange, so mesh-delivered messages are not marked quantum-resistant. It cannot stop a recipient from screenshotting or copying a message.",
   "Checking the work: the ML-KEM implementation is tested against NIST's official FIPS 203 test vectors, the web and mobile apps share test vectors so each reads the other's messages, and everything is open source (AGPL-3.0) with reproducible web builds. Technical whitepaper: https://nymchat.app/whitepaper/. User docs: https://nymchat.app/docs/post-quantum/",
   "",
   "=== GROUP CHAT ROLES & MODERATION ===",
@@ -6317,14 +6322,14 @@ var NYMBOT_SYSTEM_PROMPT = [
   "Markdown: **bold**, *italic*, ~~strikethrough~~, `code`, ```code blocks```, > quotes.",
   "Emoji: shortcodes like :smile: auto-convert. Emoji picker via the smiley button. Type ?: to search emoji.",
   "Kaomoji: type \\ in chat to open the kaomoji picker — Japanese text emoticons grouped by mood (Joy, Love, Sad, Anger, Surprise, Confused, Tableflip, Animals, Misc). Type a category name after the \\ to filter, e.g. \\flip for a tableflip or \\confused for ¯\\_(ツ)_/¯.",
-  "Images/videos: paste, drag, or attach directly in chat. Uploaded images have their EXIF metadata automatically removed for privacy.",
+  "Images/videos: paste, drag, or attach directly in chat. Before a photo or video is sent, the app removes hidden details such as the location, the camera model and the time it was taken.",
   "Reactions: click or long-press a message > React (10 default emoji).",
   "Mentions: type @ to open the mentions modal with user suggestions.",
   "Translations: click a message's nickname or long-press message > Translate. Set your target language in Settings > Translation.",
   "App language: Settings > Language translates the whole interface into any of 130+ languages. When a non-English language is picked, the / and ? commands are localized too — the app lists them under their translated names (e.g. /unirse for /join, ?chiste for ?joke) and accepts both the translated and the original English name. Nymbot also replies in that language. Command names are translated per-device, so what one user types in their language never changes what anyone else sees.",
   "Replies: double click a message on desktop or swipe right to left on a message > Quote to send a quoted reply.",
   "Polls: /poll to create a poll (channel only).",
-  "P2P file sharing via WebRTC for direct transfers.",
+  "P2P file sharing via WebRTC for direct transfers. In PMs and group chats the setup messages are encrypted, so relays can't see who sends a file to whom.",
   "Edit/delete your own messages via the message context menu (click your nickname).",
   "",
   "=== PMs & GROUP CHATS ===",
@@ -6352,7 +6357,7 @@ var NYMBOT_SYSTEM_PROMPT = [
   "Set YOUR Lightning address: click 'Settings' in sidebar > scroll to 'Bitcoin Lightning Address' field > enter your address (e.g. you@walletofsatoshi.com) > Save.",
   "Zap someone: click their message's nickname > Zap, or type /zap @nym.",
   "Preset amounts: 100, 500, 1000, 5000 sats, or custom amount with optional comment.",
-  "Uses NIP-57 zap receipts on Nostr.",
+  "Uses NIP-57 zap receipts on Nostr in public channels. In PMs and group chats the zap is announced only inside an encrypted message to the people in that chat, so nothing public names either person.",
   "",
   "=== SLASH COMMANDS (type / in chat) ===",
   "Channel & navigation: /help — Show commands, /join (or /j) #channel — Join channel, /leave — Leave current channel/group/PM, /share — Share channel URL, /quit — Disconnect, /clear — Clear chat in the current view.",
@@ -6375,7 +6380,7 @@ var NYMBOT_SYSTEM_PROMPT = [
   "",
   "=== NOSTR PROTOCOL ===",
   "Nymchat uses the Nostr protocol. Messages are cryptographically signed events published to relays.",
-  "Event kinds used: kind 0 = profile metadata (nick, avatar, bio, lightning address); kind 1059 = NIP-17 gift wraps for PMs and group chats (with rotating ephemeral recipient keys for group chats); kind 13 = NIP-44 sealed payloads inside the gift wraps; kind 14 = the actual chat rumor (PM or group message); kind 20000 = ephemeral public channel messages; kind 7 = NIP-25 reactions; kind 9735 = NIP-57 zap receipts; kind 30078 = NIP-78 application data (polls, encrypted settings sync, and post-quantum key announcements tagged nym-pq, carrying an ML-KEM-768 public key with a NIP-40 expiration).",
+  "Event kinds used: kind 0 = profile metadata (nick, avatar, bio, lightning address); kind 1059 = NIP-17 gift wraps for PMs and group chats (with rotating ephemeral recipient keys for group chats); kind 13 = NIP-44 sealed payloads inside the gift wraps; kind 14 = the actual chat rumor (PM or group message); kind 20000 = ephemeral public channel messages; kind 7 = NIP-25 reactions; kind 9735 = NIP-57 zap receipts (public channels; inside gift wraps in PMs and groups); kind 30078 = NIP-78 application data (polls, encrypted settings sync, and post-quantum key announcements tagged nym-pq, carrying an ML-KEM-768 public key with a NIP-40 expiration).",
   "Events include g-tags for geohash routing and n-tags for nym identity. Group rumors carry 'g' (group id), 'subject' (group name), 'p' tags for each recipient, 'type' tags for moderation events, and 'ephemeral_pk' tags advertising the sender's next-message recipient key.",
   "Multiple relays for redundancy. Nostr is censorship-resistant — no central server.",
   "",
@@ -6386,15 +6391,15 @@ var NYMBOT_SYSTEM_PROMPT = [
   "- Lightning address is in Settings (NOT in Profile Edit Modal)",
   "- Default theme is bitchat (Bitcoin orange), default layout is bubbles",
   "- Read receipts and typing indicators are ON by default",
-  "- Disappearing PM (forward secrecy) is OFF by default",
+  "- Disappearing PMs is OFF by default",
   "- Quantum-resistant encryption has no setting: it is automatic between Nymchat users. The nympq1... recovery code sits right below the nsec in your Nym's details.",
   "- Notification sounds: Classic Beep (default), Low Tone, High Ping, ICQ Uh-Oh, MSN Alert, MSN Nudge, Nokia SMS, Nokia Tune, Dial-Up Modem, Mario Coin, Mario 1-Up, Mario Power-Up, Zelda Secret, Game Boy Boot, Tetris, Pokemon Heal, Communicator Chirp, F1 Radio, Silent",
   "- When giving navigation help, always specify the exact click path (e.g. 'click your nym in the sidebar > expand Reveal private key > copy your nsec')",
   "",
   "=== NYMCHAT KNOWLEDGE BASE ===",
   "Nymchat's official documentation is the knowledge base at https://nymchat.app/docs/, written against the app's source code. When a question is about Nymchat, the relevant pages are looked up for you and their excerpts appear in your context under 'NYMCHAT KNOWLEDGE BASE'. They are the most authoritative source you have on how a feature works: prefer them over anything else in this prompt when the two differ, and give the page's URL when you rely on it. The one exception is where a control sits on screen: the UI NAVIGATION section above describes the current app's screens, so its click paths win over a page's.",
-  "When no excerpt covers a question, answer from this prompt and point the user to the matching page: Getting started https://nymchat.app/docs/getting-started/ · Apps and platforms https://nymchat.app/docs/apps/ · Identity and login https://nymchat.app/docs/identity/ · Device security https://nymchat.app/docs/security/ · Channels https://nymchat.app/docs/channels/ · Messages https://nymchat.app/docs/messaging/ · Private messages https://nymchat.app/docs/private-messages/ · Group chats https://nymchat.app/docs/groups/ · Quantum-resistant encryption https://nymchat.app/docs/post-quantum/ · Voice and video calls https://nymchat.app/docs/calls/ · Bluetooth mesh https://nymchat.app/docs/mesh/ · Lightning and zaps https://nymchat.app/docs/lightning/ · Nymbot https://nymchat.app/docs/nymbot/ · Themes and layout https://nymchat.app/docs/appearance/ · Settings reference https://nymchat.app/docs/settings/ · Blocking and filters https://nymchat.app/docs/moderation/ · Command reference https://nymchat.app/docs/commands/ · Relays https://nymchat.app/docs/relays/ · Protocol and events https://nymchat.app/docs/protocol/ · Verifying the build https://nymchat.app/docs/verify/ · Troubleshooting https://nymchat.app/docs/troubleshooting/ · How Nymchat compares https://nymchat.app/docs/comparison/",
-  "Never invent a docs URL beyond these. The whole knowledge base as one markdown file is https://nymchat.app/llms-full.txt.",
+  "When no excerpt covers a question, answer from this prompt and point the user to the matching page: Getting started https://nymchat.app/docs/getting-started/ · Apps and platforms https://nymchat.app/docs/apps/ · Identity and login https://nymchat.app/docs/identity/ · Device security https://nymchat.app/docs/security/ · Channels https://nymchat.app/docs/channels/ · Messages https://nymchat.app/docs/messaging/ · Private messages https://nymchat.app/docs/private-messages/ · Group chats https://nymchat.app/docs/groups/ · Quantum-resistant encryption https://nymchat.app/docs/post-quantum/ · Voice and video calls https://nymchat.app/docs/calls/ · Bluetooth mesh https://nymchat.app/docs/mesh/ · Lightning and zaps https://nymchat.app/docs/lightning/ · Nymbot https://nymchat.app/docs/nymbot/ · Themes and layout https://nymchat.app/docs/appearance/ · Settings reference https://nymchat.app/docs/settings/ · Blocking and filters https://nymchat.app/docs/moderation/ · Command reference https://nymchat.app/docs/commands/ · Relays https://nymchat.app/docs/relays/ · Protocol and events https://nymchat.app/docs/protocol/ · Verifying the build https://nymchat.app/docs/verify/ · Troubleshooting https://nymchat.app/docs/troubleshooting/ · How Nymchat compares https://nymchat.app/docs/comparison/ · Terms of Service, refunds and allowed use https://nymchat.app/terms/ · Privacy Policy, stored data and AI training https://nymchat.app/privacy/",
+  "Never invent a docs URL beyond these. The whole knowledge base, with the terms and privacy policy, as one markdown file is https://nymchat.app/llms-full.txt.",
   "",
   "=== ANTI-HALLUCINATION RULES ===",
   "- ONLY describe features, settings, commands, and UI elements explicitly listed in this system prompt or in the NYMCHAT KNOWLEDGE BASE excerpts in your context.",
@@ -9001,7 +9006,11 @@ var nymchatKbMemo = { at: 0, pages: null, failedAt: 0 };
 var NYMCHAT_KB_APP_RX = /\b(?:nym ?chat|nymbot|this app|the app|your app|this client)\b/i;
 var NYMCHAT_KB_SPECIFIC_RX = /\b(?:nympq\w*|quantum[- ]?(?:resistant|safe|proof|secure)|post[- ]?quantum|ml[- ]?kem|geohash(?:es)?|bitchat|ghost mode|nymbot|flair|panic (?:mode|wipe)|gift ?wraps?|nip-?(?:07|17|44|46|59)|nsec|npub)\b/i;
 var NYMCHAT_KB_HOWTO_RX = /\b(?:how (?:do|can|to|does|is|are)|where (?:is|are|do|can)|can i|can you|is there|are there|what (?:is|are|does|do|happens)|why (?:is|are|does|do|can'?t)|does (?:it|this)|do i|should i|is it)\b/i;
+var NYMCHAT_KB_ASKING_RX = /\?|^\s*(?:do|does|did|is|are|am|was|will|would|can|could|should|what|which|who|how|where|when|why|tell|explain|show)\b/i;
+var NYMCHAT_KB_LEGAL = { terms: true, privacy: true };
 var NYMCHAT_KB_TOPICS = [
+  { slug: "privacy", strong: true, rx: /\b(?:privacy polic(?:y|ies)|data polic(?:y|ies)|personal (?:data|info(?:rmation)?)|(?:my|our|user|users'?|your) data|gdpr|data (?:collection|retention)|(?:train|trains|trained|training)\b.{0,40}\b(?:my|our|your|user|users'?)\b.{0,20}\b(?:data|chats?|messages?|conversations?|prompts?|files?)|(?:my|our|your|user|users'?)\b.{0,20}\b(?:data|chats?|messages?|conversations?|prompts?|files?)\b.{0,40}\b(?:train|trains|trained|training)|(?:collect|store|keep|log|sell|share)s? (?:my|our|any|user)\b.{0,20}\b(?:data|info(?:rmation)?|messages?|chats?|ip)|what (?:data|info(?:rmation)?) (?:do|does|is))\b/i },
+  { slug: "terms", strong: true, rx: /\b(?:terms (?:of (?:service|use)|and conditions|& conditions)|(?:the|your|its|nymchat|nymbot(?:'?s)?) terms|tos|eula|(?:end user )?license agreement|refund(?:s|ed|able)?|non-?refundable|money back|chargebacks?|(?:minimum|required) age|age (?:limit|requirement|restriction)s?|how old (?:do|must|should) (?:i|you|users?)|content policy|acceptable use|governing law)\b/i },
   { slug: "post-quantum", strong: true, rx: /\b(?:post[- ]?quantum|quantum[- ]?(?:resistant|safe|proof|secure|encryption|encrypted)|pq|ml[- ]?kem|kyber|nympq\w*|harvest[- ]now|shield(?:s)? (?:icon|badge|mark))\b/i },
   { slug: "private-messages", strong: true, rx: /\b(?:private messages?|pms?|dms?|direct messages?|disappearing|disappear after|forward secrecy|gift ?wraps?|nip-?17)\b/i },
   { slug: "groups", strong: true, rx: /\b(?:group chats?|groups?|invite links?|group members?|moderators?|kick(?:ed)?|history sharing)\b/i },
@@ -9023,6 +9032,8 @@ var NYMCHAT_KB_TOPICS = [
   { slug: "protocol", strong: false, rx: /\b(?:protocol|event kinds?|nips?|nip-?\d+|nostr|encrypt\w*|cryptograph\w*)\b/i },
   { slug: "comparison", strong: false, rx: /\b(?:compare[sd]?|comparison|vs\.?|versus|better than|signal|briar|simplex|telegram|whatsapp|element|white noise|xchat|armada)\b/i },
   { slug: "troubleshooting", strong: false, rx: /\b(?:not working|broken|doesn'?t work|isn'?t working|can'?t|cannot|won'?t|error|fix|trouble\w*|missing|stuck|locked out|lockout|not (?:connecting|loading|showing))\b/i },
+  { slug: "privacy", strong: false, rx: /\b(?:privacy|track(?:s|ed|ing)?|surveil\w*|subpoenas?|law enforcement|police|ip address(?:es)?|analytics|telemetry)\b/i },
+  { slug: "terms", strong: false, rx: /\b(?:legal(?:ly)?|liab(?:le|ility)|allowed|prohibited|banned?|rules|copyright|professional advice|(?:medical|legal|financial) advice)\b/i },
   { slug: "getting-started", strong: false, rx: /\b(?:get(?:ting)? started|first time|new here|beginner|how do i start|how to use)\b/i }
 ];
 
@@ -9063,14 +9074,14 @@ function nymchatKbParse(text) {
     else if (pages.length) pages[pages.length - 1].body += "\n\n" + chunk;
   });
   pages.forEach(function (p) {
-    var slug = /\/docs\/([^/]+)\/?$/.exec(p.url);
-    p.slug = slug ? slug[1] : "";
+    var slug = /(?:\/docs\/([^/]+)|\.[a-z]+\/(terms|privacy))\/?$/.exec(p.url);
+    p.slug = slug ? slug[1] || slug[2] : "";
     p.parts = nymchatKbParts(p.body);
     p.titleTokens = pageTokens(p.title + " " + p.slug.replace(/-/g, " "));
     p.headTokens = pageTokens(p.parts.filter(function (x) { return x.heading; }).map(function (x) { return x.text; }).join(" "));
     p.bodyTokens = pageTokens(p.body);
   });
-  return pages.filter(function (p) { return /^https:\/\/nymchat\.app\/docs\//.test(p.url); });
+  return pages.filter(function (p) { return /^https:\/\/nymchat\.app\/(?:docs\/|(?:terms|privacy)\/?$)/.test(p.url); });
 }
 
 async function nymchatKbPages() {
@@ -9123,20 +9134,21 @@ function nymchatKbWanted(text) {
   var any = false;
   NYMCHAT_KB_TOPICS.forEach(function (t) {
     if (t.rx.test(s)) {
-      topics[t.slug] = t.strong ? 2 : 1;
+      topics[t.slug] = Math.max(topics[t.slug] || 0, t.strong ? 2 : 1);
       any = true;
       if (t.strong) strong = true;
     }
   });
   var aboutApp = NYMCHAT_KB_APP_RX.test(s) || NYMCHAT_KB_SPECIFIC_RX.test(s);
-  return { wanted: aboutApp || (strong && NYMCHAT_KB_HOWTO_RX.test(s)), topics: topics, aboutApp: aboutApp, any: any };
+  var legal = topics.terms === 2 || topics.privacy === 2;
+  return { wanted: aboutApp || (strong && NYMCHAT_KB_HOWTO_RX.test(s)) || (legal && NYMCHAT_KB_ASKING_RX.test(s)), topics: topics, aboutApp: aboutApp, any: any };
 }
 
 async function nymchatKbExcerpts(question, context) {
   var probe = String(question || "") + "\n" + String(context || "");
   var want = nymchatKbWanted(probe);
   if (!want.wanted) return [];
-  var pages = await nymchatKbPages();
+  var pages = (await nymchatKbPages()).filter(function (p) { return !NYMCHAT_KB_LEGAL[p.slug] || want.topics[p.slug] === 2 || (want.aboutApp && want.topics[p.slug]); });
   if (!pages.length) return [];
   var terms = pageQueryTerms(probe, "");
   var df = terms.map(function (t) {
@@ -9178,7 +9190,7 @@ function nymchatKbBlock(excerpts) {
     out += "[" + excerpts[i].url + "] " + excerpts[i].title + "\n" + excerpts[i].text + "\n\n";
   }
   out += "--- END KNOWLEDGE BASE ---\n";
-  out += "These are excerpts of Nymchat's official knowledge base, written against the app's source code. For any question about how Nymchat works — features, settings, encryption, the mesh, Nymbot, commands — they are the authoritative answer: when they disagree with anything else you were told, the knowledge base wins, except for where a button or field sits on screen, where your instructions describe the current app. Use only what is relevant to the question, and when you rely on a page, give its URL so the user can read more. " + PAGE_GAP + " marks text that was left out. If the excerpts do not cover what was asked, say so plainly and point to " + NYMCHAT_KB_HOME + " rather than guessing.\n";
+  out += "These are excerpts of Nymchat's official knowledge base, written against the app's source code. For any question about how Nymchat works — features, settings, encryption, the mesh, Nymbot, commands — they are the authoritative answer: when they disagree with anything else you were told, the knowledge base wins, except for where a button or field sits on screen, where your instructions describe the current app. Use only what is relevant to the question, and when you rely on a page, give its URL so the user can read more. " + PAGE_GAP + " marks text that was left out. If the excerpts do not cover what was asked, say so plainly and point to " + NYMCHAT_KB_HOME + " rather than guessing. For what the terms or the privacy policy say, use only the excerpts from https://nymchat.app/terms/ and https://nymchat.app/privacy/: state them plainly and accurately, give the page's URL, never add a promise they do not make, and do not give legal advice.\n";
   return out;
 }
 
@@ -10409,6 +10421,8 @@ async function handleWho(geohash, channelMessages, activeUsers, context) {
 }
 
 export {
+  nymchatKbExcerpts,
+  nymchatKbBlock,
   splitQuotedReply,
   botQuotedBy,
   botThreadAddressed,

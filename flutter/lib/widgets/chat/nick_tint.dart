@@ -10,10 +10,13 @@ import 'bitchat_user_color.dart';
 Color? nickTint(BuildContext context, WidgetRef ref, String pubkey) {
   final own = ref.watch(settingsProvider.select((s) => s.theme)) ==
       NymThemeKey.bitchat;
-  final plain = pubkey.isEmpty ||
-      ref.watch(appStateProvider.select((s) =>
-          pubkey == s.selfPubkey || s.personMaskLabel(pubkey).isNotEmpty));
-  if (!own || plain) return null;
+  final (self, masked) = ref.watch(appStateProvider.select((s) => (
+        pubkey == s.selfPubkey,
+        s.personMaskLabel(pubkey).isNotEmpty,
+      )));
+  if (!own || pubkey.isEmpty) return null;
+  if (self) return context.nym.secondary;
+  if (masked) return null;
   return bitchatUserColor(pubkey,
       isLight: context.nym.isLight, contrast: context.highContrast);
 }

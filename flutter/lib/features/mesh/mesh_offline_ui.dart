@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -13,7 +12,6 @@ import '../../core/theme/nym_metrics.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../services/mesh/offline/mesh_event_codec.dart' show MailPack;
 import '../../services/mesh/offline/mesh_notice.dart';
-import '../../services/mesh/offline/mesh_topology.dart';
 import '../../services/mesh/transport/rtc_links.dart';
 import '../share/share_origin.dart';
 import '../../widgets/common/nym_field.dart';
@@ -168,6 +166,7 @@ class _MeshNoticeSheetState extends ConsumerState<MeshNoticeSheet> {
         TextField(
           key: const ValueKey('meshNoticeText'),
           controller: _text,
+          textCapitalization: TextCapitalization.sentences,
           autofocus: true,
           minLines: 3,
           maxLines: 5,
@@ -291,6 +290,7 @@ class _MeshSosSheetState extends ConsumerState<MeshSosSheet> {
         TextField(
           key: const ValueKey('meshSosText'),
           controller: _text,
+          textCapitalization: TextCapitalization.sentences,
           minLines: 3,
           maxLines: 5,
           maxLength: 280,
@@ -401,7 +401,7 @@ class MeshNoticeCard extends ConsumerWidget {
               Text(meshNoticeAge(notice),
                   style: TextStyle(color: c.textDim, fontSize: 12)),
               IconButton(
-                key: ValueKey('meshNoticeX-${notice.idHex}'),
+                key: ValueKey('meshNoticeX-${notice.key}'),
                 tooltip: a.own ? tr('Remove notice') : tr('Hide notice'),
                 icon: NymSvgIcon(NymIcons.close, size: 14, color: c.textDim),
                 visualDensity: VisualDensity.compact,
@@ -409,7 +409,7 @@ class MeshNoticeCard extends ConsumerWidget {
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 onPressed: () => a.own
                     ? unawaited(ctl.withdrawNotice(notice))
-                    : carry.hideNotice(notice.idHex),
+                    : carry.hideNotice(notice.key),
               ),
             ],
           ),
@@ -431,7 +431,7 @@ class MeshNoticeCard extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: InkWell(
-                key: ValueKey('meshPlace-${notice.idHex}'),
+                key: ValueKey('meshPlace-${notice.key}'),
                 borderRadius: NymRadius.rxs,
                 onTap: () {
                   if (me == null) unawaited(meshLocate(ref));
@@ -508,122 +508,6 @@ class MeshNoticeStrip extends ConsumerWidget {
                 Text('+${notices.length - 1}',
                     style: TextStyle(color: c.textDim, fontSize: 12)),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class MeshMapPainter extends CustomPainter {
-  MeshMapPainter({
-    required this.dots,
-    required this.edges,
-    required this.selfID,
-    required this.names,
-    required this.online,
-    required this.colors,
-    this.fontFamily,
-  });
-
-  final List<MeshMapDot> dots;
-  final List<MeshEdge> edges;
-  final String selfID;
-  final Map<String, String> names;
-  final Set<String> online;
-  final NymColors colors;
-  final String? fontFamily;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final at = {for (final d in dots) d.id: Offset(d.x, d.y)};
-    for (final e in edges) {
-      final a = at[e.a], b = at[e.b];
-      if (a == null || b == null) continue;
-      canvas.drawLine(
-          a,
-          b,
-          Paint()
-            ..strokeWidth = 1.5
-            ..color = colors.primary.withValues(alpha: e.mutual ? 0.6 : 0.22));
-    }
-    for (final d in dots) {
-      final self = d.id == selfID;
-      final o = Offset(d.x, d.y);
-      canvas.drawCircle(
-          o,
-          self ? 9 : 7,
-          Paint()..color = self ? colors.primary : colors.bgTertiary);
-      canvas.drawCircle(
-          o,
-          self ? 9 : 7,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = online.contains(d.id) ? 2.5 : 1.5
-            ..color = online.contains(d.id) || self
-                ? colors.primary
-                : colors.textDim);
-      final label = String.fromCharCodes((names[d.id] ??
-              d.id.substring(0, d.id.length < 6 ? d.id.length : 6))
-          .runes
-          .take(12));
-      final tp = TextPainter(
-        text: TextSpan(
-            text: label, style: TextStyle(
-                color: colors.textDim, fontSize: 10, fontFamily: fontFamily)),
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: 90);
-      tp.paint(canvas, Offset(d.x - tp.width / 2, d.y + 11));
-      tp.dispose();
-    }
-  }
-
-  @override
-  bool shouldRepaint(MeshMapPainter old) => true;
-}
-
-class MeshMap extends StatelessWidget {
-  const MeshMap({super.key, required this.mesh});
-
-  final MeshUiState mesh;
-
-  @override
-  Widget build(BuildContext context) {
-    final self = mesh.myPeerID;
-    if (self == null) return const SizedBox.shrink();
-    final shown = {self, for (final p in mesh.peers) p.peerID};
-    final ids = shown.take(40).toSet();
-    final edges = [
-      for (final e in mesh.edges)
-        if (ids.contains(e.a) && ids.contains(e.b)) e
-    ];
-    final dots = layoutMeshMap(self, ids, edges, 280);
-    final ys = dots.map((d) => d.y);
-    final top = ys.reduce(math.min) - 24;
-    final height = ys.reduce(math.max) + 36 - top;
-    return Center(
-      child: Semantics(
-        label: tr('Map of who hears whom'),
-        image: true,
-        child: CustomPaint(
-          key: const ValueKey('meshMap'),
-          size: Size(280, height),
-          painter: MeshMapPainter(
-            dots: [
-              for (final d in dots) MeshMapDot(d.id, d.hops, d.x, d.y - top)
-            ],
-            edges: edges,
-            selfID: self,
-            names: {
-              self: tr('You'),
-              for (final p in mesh.peers) p.peerID: p.displayName,
-            },
-            online: {
-              for (final p in mesh.peers)
-                if (p.hasInternet) p.peerID
-            },
-            colors: context.nym,
-            fontFamily: DefaultTextStyle.of(context).style.fontFamily,
           ),
         ),
       ),

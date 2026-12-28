@@ -6,6 +6,7 @@
     const CACHE_DB = 'nym-cache';
     const STASH_DB = 'nym-accounts';
     const MAP_DB = 'nym-map';
+    const MESH_DB = 'nym-mesh-store';
     const DROP_KEY = 'nymacct:drop';
     const KEEP_KEY = 'nymacct:keep';
     const AVATAR_MAX = 4096;
@@ -328,7 +329,7 @@
         for (const e of effects) {
             if (!e.startsWith('wipe:')) continue;
             const a = before.accounts.find((x) => x.id === e.slice(5));
-            if (a) out.push(dbName(CACHE_DB, a));
+            if (a) out.push(dbName(CACHE_DB, a), dbName(MESH_DB, a));
         }
         if (out.length) out.push(MAP_DB);
         return out;
@@ -828,7 +829,7 @@
     }
 
     const api = {
-        MAX_ACCOUNTS, INDEX_KEY, NS_PREFIX, METHODS, CACHE_DB, STASH_DB, DROP_KEY, KEEP_KEY, AVATAR_MAX, SETTINGS_SCOPE, DEVICE_KEYS,
+        MAX_ACCOUNTS, INDEX_KEY, NS_PREFIX, METHODS, CACHE_DB, MESH_DB, STASH_DB, DROP_KEY, KEEP_KEY, AVATAR_MAX, SETTINGS_SCOPE, DEVICE_KEYS,
         nsKey, dbName, classify, methodFromStorage, nymFromStorage, ownNym, parseIndex, loadOrMigrate,
         emptyIndex, plan, runEffects, commit, recover, settle, release, sweep, boot, keepHeld, randomId, activeOf, isQuota,
         snapshot, legacyStashes, migrateLegacy, memStash, idbStash, hidesPreviews, inactiveNotice, otherIdentity, tutorialSeen,
@@ -961,7 +962,7 @@
             let drop = [];
             try { drop = JSON.parse(raw.getItem(DROP_KEY) || '[]'); } catch (_) { drop = []; }
             if (Array.isArray(drop) && drop.length) {
-                const live = new Set([api.pageDb(CACHE_DB)]);
+                const live = new Set([api.pageDb(CACHE_DB), api.pageDb(MESH_DB)]);
                 await dropDbs(drop.map(String).filter((n) => !live.has(n)));
                 try { raw.removeItem(DROP_KEY); } catch (_) { }
             }

@@ -45,7 +45,21 @@ class DeleteAccountRun {
   final Future<int> Function() iCloud;
   final Set<String> Function()? marked;
 
+  static bool inProgress = false;
+
   Future<DeleteAccountReport> run({
+    void Function(int done, int total)? onProgress,
+    void Function(String status)? onStatus,
+  }) async {
+    inProgress = true;
+    try {
+      return await _run(onProgress: onProgress, onStatus: onStatus);
+    } finally {
+      inProgress = false;
+    }
+  }
+
+  Future<DeleteAccountReport> _run({
     void Function(int done, int total)? onProgress,
     void Function(String status)? onStatus,
   }) async {
@@ -70,7 +84,8 @@ class DeleteAccountRun {
   }
 }
 
-String deleteAccountConfirmText(DeleteAccountPlan plan, {required bool iOS}) {
+String deleteAccountConfirmText(DeleteAccountPlan plan,
+    {required bool iOS, String pocket = ''}) {
   final parts = <String>[
     if (plan.total > 1)
       tr('This covers all {n} identities saved on this device.',
@@ -103,6 +118,7 @@ String deleteAccountConfirmText(DeleteAccountPlan plan, {required bool iOS}) {
       tr('Key backups you saved to iCloud or Google Drive stay there. Delete '
           'them in that service if you no longer want them.'),
     tr('Any remaining Nymbot credits will be lost.'),
+    if (pocket.isNotEmpty) pocket,
     tr('This cannot be undone.'),
   ];
   return parts.join('\n\n');

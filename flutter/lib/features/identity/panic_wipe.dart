@@ -5,6 +5,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/storage_keys.dart';
+import '../../services/mesh/mesh_avatar_registry.dart';
 import '../../services/tor/tor_route.dart';
 import '../../services/tor/tor_service.dart';
 import '../../services/storage/at_rest_cipher.dart';
@@ -180,6 +181,8 @@ class PanicWipe {
     inProgress = true;
     StreetHalt.haltAll();
     KeyValueStore.dropHeld();
+    MeshAvatarRegistry.instance.clear();
+    MeshAvatarRegistry.banners.clear();
     final clock = Stopwatch()..start();
     Duration left() {
       final rest = _purgeBudget - clock.elapsed;

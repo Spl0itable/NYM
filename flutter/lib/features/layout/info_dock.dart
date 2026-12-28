@@ -7,7 +7,16 @@ import 'layout_model.dart';
 
 class DockedInfo {
   const DockedInfo.group(this.groupId)
-      : target = null,
+      : channelKey = null,
+        target = null,
+        message = null,
+        backToGroupId = null,
+        onReact = null,
+        onTranslateInline = null;
+
+  const DockedInfo.channel(this.channelKey)
+      : groupId = null,
+        target = null,
         message = null,
         backToGroupId = null,
         onReact = null,
@@ -18,9 +27,11 @@ class DockedInfo {
       this.backToGroupId,
       this.onReact,
       this.onTranslateInline})
-      : groupId = null;
+      : groupId = null,
+        channelKey = null;
 
   final String? groupId;
+  final String? channelKey;
   final CtxTarget? target;
   final Message? message;
   final String? backToGroupId;
@@ -28,6 +39,10 @@ class DockedInfo {
   final ValueChanged<String?>? onTranslateInline;
 
   bool get isGroup => groupId != null;
+
+  bool get isChannel => channelKey != null;
+
+  String get kind => isGroup ? 'group' : (isChannel ? 'channel' : 'user');
 
   String? get pubkey => target?.pubkey;
 }

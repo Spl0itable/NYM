@@ -246,7 +246,7 @@ export async function loadContexts({ catalogPath } = {}) {
   }
   files.push({ file: 'index.html', text: await readFile(HTML, 'utf8') });
   const modules = fileURLToPath(new URL('../js/modules/', import.meta.url));
-  for (const f of await listFiles(modules, '.js')) files.push({ file: `js/modules/${path.relative(modules, f)}`, text: await readFile(f, 'utf8') });
+  for (const f of (await listFiles(modules, '.js')).filter((x) => !x.endsWith('bip39-words.js'))) files.push({ file: `js/modules/${path.relative(modules, f)}`, text: await readFile(f, 'utf8') });
   return buildContexts(files);
 }
 

@@ -47,6 +47,7 @@ import '../../nymbot/nymbot_threads.dart' show threadChainFor;
 import '../../shop/cosmetics.dart';
 import '../../toasts/toast_center.dart';
 import '../expanded_messages.dart';
+import '../../ecash/ecash_card.dart';
 import '../../zaps/ln_invoice_card.dart';
 import '../nostr_ref_card.dart';
 import '../inline_network_image.dart';
@@ -294,6 +295,7 @@ class MessageContent extends ConsumerWidget {
         case MediaBlock():
         case AudioBlock():
         case InvoiceBlock():
+        case EcashBlock():
           break;
       }
     }
@@ -420,6 +422,7 @@ class MessageContent extends ConsumerWidget {
         case MediaBlock():
         case AudioBlock():
         case InvoiceBlock():
+        case EcashBlock():
           break;
       }
     }
@@ -510,6 +513,8 @@ class MessageContent extends ConsumerWidget {
         return audioOrMediaNote(block);
       case InvoiceBlock(:final invoice):
         return LnInvoiceCard(invoice: invoice);
+      case EcashBlock(:final token):
+        return EcashCard(token: token);
     }
   }
 }
@@ -519,6 +524,7 @@ double _blockMargin(FormatBlock block) => switch (block) {
       MediaBlock() ||
       AudioBlock() ||
       InvoiceBlock() ||
+      EcashBlock() ||
       CodeBlock() ||
       QuoteBlock() ||
       ListBlock() ||
@@ -543,6 +549,7 @@ double _blockEdgeMargin(FormatBlock block) => switch (block) {
       MediaBlock() ||
       AudioBlock() ||
       InvoiceBlock() ||
+      EcashBlock() ||
       CodeBlock() ||
       QuoteBlock() ||
       ListBlock() ||
@@ -1247,6 +1254,11 @@ class _RichInlineState extends State<_RichInline> {
         return WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: LnInvoiceChip(invoice: invoice, size: size),
+        );
+      case EcashNode(:final token):
+        return WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: EcashChip(token: token, size: size),
         );
       case CallLinkChip(:final name, :final video, :final token):
         return WidgetSpan(
@@ -2977,6 +2989,7 @@ int _blockTextLength(FormatBlock block) {
     case MediaBlock():
     case AudioBlock():
     case InvoiceBlock():
+    case EcashBlock():
       return 0;
   }
 }
@@ -3073,6 +3086,10 @@ void _appendBlockText(StringBuffer buf, FormatBlock block) {
       buf
         ..write(invoice.pr)
         ..write(' ');
+    case EcashBlock(:final token):
+      buf
+        ..write(token.token)
+        ..write(' ');
   }
 }
 
@@ -3109,6 +3126,8 @@ void _appendInlineText(StringBuffer buf, InlineNode node) {
       buf.write(token);
     case LnInvoiceNode(:final invoice):
       buf.write(invoice.pr);
+    case EcashNode(:final token):
+      buf.write(token.token);
     case CustomEmojiNode():
     case GroupInviteChip():
       break;
@@ -3529,6 +3548,8 @@ class _QuoteBox extends ConsumerWidget {
         return audioOrMediaNote(child);
       case InvoiceBlock(:final invoice):
         return LnInvoiceCard(invoice: invoice);
+      case EcashBlock(:final token):
+        return EcashCard(token: token);
     }
   }
 }

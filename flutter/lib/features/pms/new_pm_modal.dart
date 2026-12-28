@@ -406,6 +406,7 @@ class _NewPmModalState extends ConsumerState<NewPmModal> {
                       const SizedBox(height: 8),
                       TextField(
                         controller: _groupDescController,
+                        textCapitalization: TextCapitalization.sentences,
                         maxLength: 150,
                         maxLines: 3,
                         onChanged: (_) => setState(() {}),
@@ -435,6 +436,7 @@ class _NewPmModalState extends ConsumerState<NewPmModal> {
                     TextField(
                       key: const ValueKey('new-pm-message'),
                       controller: _messageController,
+                      textCapitalization: TextCapitalization.sentences,
                       enableIMEPersonalizedLearning: incog.imeLearning,
                       autocorrect: incog.autocorrect,
                       enableSuggestions: incog.suggestions,

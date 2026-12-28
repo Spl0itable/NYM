@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../ecash/ecash_sheet.dart';
 import '../../core/constants/relays.dart';
 import '../../core/crypto/bech32_codec.dart' show encodeNevent;
 import '../../core/utils/nym_utils.dart';
@@ -262,6 +263,7 @@ Future<void> _zap(
     return;
   }
   if (lnAddr == null || lnAddr.isEmpty) {
+    if (EcashSheet.openZap(at(), message.pubkey, messageId: message.id)) return;
     showToast(tr(
         '@{user} cannot receive zaps (no lightning address set)',
         {'user': baseNym}));

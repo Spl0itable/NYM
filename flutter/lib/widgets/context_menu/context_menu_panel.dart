@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../../features/ecash/ecash_sheet.dart';
+import '../../services/mesh/mesh_avatar_registry.dart';
 import '../../features/layout/info_dock.dart';
 import '../../features/layout/layout_model.dart';
 import 'dart:math' as math;
@@ -39,6 +41,7 @@ import '../common/nym_sheet.dart';
 import '../common/nym_avatar.dart';
 import '../nym_icons.dart';
 import 'context_menu_actions.dart';
+import 'channel_people_panel.dart';
 import 'group_context_menu_panel.dart';
 import 'interaction_hooks.dart';
 import 'menu_layer.dart';
@@ -220,6 +223,7 @@ class ContextMenuPanel extends ConsumerWidget {
     final cosmetics = masked
         ? const UserCosmetics()
         : ref.watch(userCosmeticsProvider(target.pubkey));
+    if (!masked) ref.watch(profileShopRefreshProvider(target.pubkey));
     final user = masked ? null : ref.watch(usersProvider)[target.pubkey];
     final about = user?.profile?.about ?? '';
     // A mesh peer's presence is "Mesh" (Bluetooth), not a Nostr status.
@@ -240,6 +244,10 @@ class ContextMenuPanel extends ConsumerWidget {
             children: [
               _ProfileBanner(
                 url: proxiedAvatarUrl(user?.profile?.banner),
+                pubkey: target.pubkey,
+                onOpen: () => ref
+                    .read(meshControllerProvider.notifier)
+                    .profileOpened(target.pubkey),
                 builder: (context, banner) => _header(
                   context,
                   c,
@@ -642,7 +650,11 @@ class ContextMenuPanel extends ConsumerWidget {
     final rootContext = Navigator.of(context, rootNavigator: true).context;
     onClose();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (rootContext.mounted) {
+      if (!rootContext.mounted) return;
+      final channel = ChannelPeoplePanel.keyFromBackTarget(groupId);
+      if (channel != null) {
+        ChannelPeoplePanel.show(rootContext, channel);
+      } else {
         GroupContextMenuPanel.show(rootContext, groupId);
       }
     });
@@ -978,6 +990,14 @@ class ContextMenuPanel extends ConsumerWidget {
               target.pubkey,
             );
     if (lnAddr == null || lnAddr.isEmpty) {
+      if (context.mounted &&
+          EcashSheet.openZap(
+            context,
+            target.pubkey,
+            messageId: target.messageId,
+          )) {
+        return;
+      }
       // Tell the user the target cannot receive zaps rather than failing silently.
       showToast(tr('@{nym} cannot receive zaps (no lightning address set)',
           {'nym': isolateNym(stripPubkeySuffix(target.nym))}));
@@ -1357,9 +1377,16 @@ class _BackButtonState extends State<_BackButton> {
 }
 
 class _ProfileBanner extends StatefulWidget {
-  const _ProfileBanner({required this.url, required this.builder});
+  const _ProfileBanner({
+    required this.url,
+    required this.pubkey,
+    required this.onOpen,
+    required this.builder,
+  });
 
   final String? url;
+  final String pubkey;
+  final VoidCallback onOpen;
   final Widget Function(BuildContext context, Widget? banner) builder;
 
   @override
@@ -1368,6 +1395,30 @@ class _ProfileBanner extends StatefulWidget {
 
 class _ProfileBannerState extends State<_ProfileBanner> {
   String? _failed;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onOpen();
+    });
+  }
+
+  Widget _mesh() => ValueListenableBuilder<int>(
+        valueListenable: MeshAvatarRegistry.banners.revision,
+        builder: (context, _, _) {
+          final bytes = MeshAvatarRegistry.banners.bytesFor(widget.pubkey);
+          return widget.builder(
+            context,
+            bytes == null
+                ? null
+                : Image.memory(bytes,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink()),
+          );
+        },
+      );
 
   void _fail(String url) {
     if (_failed == url) return;
@@ -1379,9 +1430,7 @@ class _ProfileBannerState extends State<_ProfileBanner> {
   @override
   Widget build(BuildContext context) {
     final url = widget.url;
-    if (url == null || url.isEmpty || url == _failed) {
-      return widget.builder(context, null);
-    }
+    if (url == null || url.isEmpty || url == _failed) return _mesh();
     return widget.builder(
       context,
       ClipRect(

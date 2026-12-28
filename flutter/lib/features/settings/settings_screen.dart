@@ -32,6 +32,7 @@ import '../../core/theme/nym_theme_swap.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../models/channel.dart';
 import '../../models/settings.dart';
+import '../backup/backup_ui.dart';
 import '../identity/delete_account.dart';
 import '../identity/panic_overlay.dart';
 import '../notifications/notifications_service.dart';
@@ -64,6 +65,9 @@ import '../messages/avif_guard.dart'
 import '../messages/format/message_content.dart' show InlineEmojiText;
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import '../identity/modal_chrome.dart';
+import '../ecash/ecash_service.dart';
+import '../ecash/ecash_sheet.dart';
+import '../identity/dead_switch_modal.dart';
 import '../identity/duress_settings_modal.dart';
 import '../identity/vault_settings_modal.dart';
 import '../chat_lock/chat_lock.dart'
@@ -92,9 +96,10 @@ import '../mesh/mesh_controller.dart';
 
 /// Post-quantum status line, named so a test can hold the translation catalog to it.
 const String kCoverTrafficHint =
-    "Sends fake private and group messages at random times, so your internet "
-    "provider or Wi-Fi owner can't tell when you are really writing. They are "
-    'never stored. Uses more data and battery.';
+    'Sends fake private and group messages at random times, and some of them '
+    'go to the relays. This makes it much harder for anyone watching your '
+    'connection or the relays to tell when you are really writing. They never '
+    'reach your contacts. Uses more data and battery.';
 
 const String kPqStatusFull = 'Active for messages with other Nymchat users.';
 const String kPqStatusSendOnly =
@@ -142,6 +147,25 @@ int settingsAppSignature(AppState s) => Object.hash(
 
 int settingsChannelSignature(AppState s) =>
     Object.hashAllUnordered([for (final c in s.channels) c.channel]);
+
+const String kForwardSecrecyOn =
+    "Active with other Nymchat users. Messages are locked with a new key every day, and each key is deleted after two weeks. After that, a saved copy of a message can't be opened, even with your keys.";
+const String kForwardSecrecyStrict =
+    "Active with other Nymchat users. Messages are locked with a new key every day, and each key is deleted after two days. After that, a saved copy of a message can't be opened, even with your keys.";
+const String kStrictHint =
+    "Deletes each key after two days instead of two weeks, on every device you use, and keeps no message history on Nymchat's server. A message that takes more than two days to reach you may not open.";
+const String kStrictBody =
+    'Every device you use will delete each key after two days instead of two weeks. A message that takes more than two days to reach you may not open.';
+const String kForwardSecrecyWaiting =
+    'Waiting for your other devices. Update Nymchat on every device you use and it turns on by itself.';
+const String kForwardSecrecyOff =
+    'Turns on by itself once this device has your recovery code and has reached the server.';
+const String kKeepHistoryHint =
+    "Lets a new device load your old messages. Turn this off to keep them only on the devices that already have them, so someone who steals your keys can't read them from the server.";
+const String kForgetHistoryBody =
+    "Your old private messages and saved group history will be deleted from Nymchat's server. They stay on the devices that already have them, but a new device will start empty.";
+const String kForgetHistoryNoCache =
+    "This device isn't set to keep messages either, so they will be gone when you close Nymchat.";
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({
@@ -475,6 +499,73 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     if (wasOn && !on) unawaited(nostr.clearPmGroupCache());
   }
 
+  _GroupSpec _forwardSecrecyStatus() {
+    final nostr = ref.read(nostrControllerProvider);
+    final on = nostr.fsActive;
+    final status = tr(on
+        ? (nostr.strictForwardSecrecy
+            ? kForwardSecrecyStrict
+            : kForwardSecrecyOn)
+        : nostr.fsWaitingForDevices
+            ? kForwardSecrecyWaiting
+            : kForwardSecrecyOff);
+    return _GroupSpec(
+      text: '${tr('Forward Secrecy')} $status',
+      child: FormGroup(
+        label: tr('Forward Secrecy'),
+        child: Text(
+          status,
+          key: const ValueKey('fsStatus'),
+          style: TextStyle(
+            color: on
+                ? context.nym.primary
+                : context.nym.text.withValues(alpha: 0.85),
+            fontSize: 13,
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _forgetHistoryText() {
+    final gone = ref.read(settingsProvider).cachePMs
+        ? ''
+        : ' ${tr(kForgetHistoryNoCache)}';
+    return '${tr(kForgetHistoryBody)}$gone';
+  }
+
+  Future<void> _setStrictForwardSecrecy(bool on) async {
+    final nostr = ref.read(nostrControllerProvider);
+    if (on) {
+      final gone = nostr.keepsServerHistory ? ' ${_forgetHistoryText()}' : '';
+      final ok = await showAppConfirm(
+        context,
+        '${tr(kStrictBody)}$gone',
+        title: tr('Turn on strict forward secrecy?'),
+        okLabel: tr('Turn on'),
+        danger: true,
+      );
+      if (!ok || !mounted) return;
+    }
+    await nostr.setStrictForwardSecrecy(on);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _setKeepServerHistory(bool on) async {
+    if (!on) {
+      final ok = await showAppConfirm(
+        context,
+        _forgetHistoryText(),
+        title: tr('Remove history from the server?'),
+        okLabel: tr('Remove history'),
+        danger: true,
+      );
+      if (!ok || !mounted) return;
+    }
+    await ref.read(nostrControllerProvider).setKeepServerHistory(on);
+    if (mounted) setState(() {});
+  }
+
   void _onFilterPackFlip(String id, bool on) {
     final ctrl = ref.read(settingsProvider.notifier);
     final packs = ctrl.filterPacks.toSet();
@@ -506,6 +597,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     // Re-render the pending user-to-user transfers list.
     ref.watch(visibleSettingsTransfersProvider);
     ref.watch(coverTrafficRevisionProvider);
+    ref.watch(keepServerHistoryRevisionProvider);
 
     // Mobile Gestures only at ≤768px width.
     final isMobileWidth = MediaQuery.of(context).size.width <= 768;
@@ -1589,6 +1681,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             ),
           ),
         _GroupSpec(
+          text: "${tr("Dead man's switch")} "
+              "${tr("Dead man's switch settings…")} ${tr(deadSwitchHint)}",
+          child: FormGroup(
+            label: tr("Dead man's switch"),
+            hint: tr(deadSwitchHint),
+            child: NymOutlineButton(
+              key: const ValueKey('deadSwitchBtn'),
+              label: tr("Dead man's switch settings…"),
+              onPressed: () => DeadSwitchModal.open(context),
+            ),
+          ),
+        ),
+        _GroupSpec(
+          text: "${tr('Wallet')} ${tr('Open wallet…')} "
+              '${tr(walletSettingsHint)}',
+          child: FormGroup(
+            label: tr('Wallet'),
+            hint: tr(walletSettingsHint),
+            child: NymOutlineButton(
+              key: const ValueKey('ecashBtn'),
+              label: tr('Open wallet…'),
+              onPressed: () => EcashSheet.openWallet(context),
+            ),
+          ),
+        ),
+        _GroupSpec(
           text: '${tr('Use Tor')} ${tr(kTorHint)} ${tr(kTorLimits)}',
           child: const TorSettingRow(),
         ),
@@ -1758,9 +1876,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             ),
           ),
         ),
+        _forwardSecrecyStatus(),
+        _GroupSpec(
+          text: '${tr('Strict Forward Secrecy')} ${tr(kStrictHint)}',
+          child: SettingsToggleRow(
+            key: const ValueKey('setting-strictForwardSecrecy'),
+            switchKey: const Key('strictForwardSecrecySwitch'),
+            label: tr('Strict Forward Secrecy'),
+            hint: tr(kStrictHint),
+            value: ref.read(nostrControllerProvider).strictForwardSecrecy,
+            onChanged: _setStrictForwardSecrecy,
+          ),
+        ),
         _toggleSpec(
           key: 'dmForwardSecrecyEnabled',
-          label: tr('Disappearing PM (forward secrecy)'),
+          label: tr('Disappearing PMs'),
           hint: tr('When enabled, your private messages include an '
               '"expiration" tag (NIP‑40) so relays/clients can delete them '
               'after the period chosen when enabled.'),
@@ -1797,6 +1927,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               ),
             ),
           ),
+        _GroupSpec(
+          text: '${tr('Keep Message History On Server')} ${tr(kKeepHistoryHint)}',
+          child: SettingsToggleRow(
+            key: const ValueKey('setting-keepServerHistory'),
+            switchKey: const Key('keepServerHistorySwitch'),
+            label: tr('Keep Message History On Server'),
+            hint: tr(kKeepHistoryHint),
+            value: ref.read(nostrControllerProvider).keepsServerHistory,
+            onChanged: ref.read(nostrControllerProvider).strictForwardSecrecy
+                ? null
+                : _setKeepServerHistory,
+          ),
+        ),
         _GroupSpec(
           text: tr(
               'Read Receipts {options} Choose where senders can see when '
@@ -2759,7 +2902,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         key: 'lowDataMode',
         label: tr('Low Data Mode'),
         hint: tr('Reduces bandwidth by connecting only to the default '
-            'relays and loading geo relays only for the channels you open'),
+            'relays, loading geo relays only for the channels you open, '
+            'and counting people online by their recent messages'),
         value: s.lowDataMode,
         onChanged: (v) {
           ctrl.setLowDataMode(v);
@@ -2838,6 +2982,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         child: FormGroup(
           label: tr('Pending Settings Transfers'),
           child: _pendingTransfers(),
+        ),
+      ),
+      _GroupSpec(
+        text: [
+          tr('Backup File'),
+          tr('Export backup'),
+          tr('Import backup'),
+          backupHint(),
+        ].join(' '),
+        child: FormGroup(
+          label: tr('Backup File'),
+          hint: backupHint(),
+          child: const BackupFileActions(key: ValueKey('dataBackupFile')),
         ),
       ),
       _GroupSpec(
@@ -2922,13 +3079,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final built = buildDeletePurge(ref);
     final purge = built.purge;
     final counts = await purge.plan();
+    final pocket = await ref.read(ecashProvider).leaveLine();
     if (!mounted) return;
     final plan =
         DeleteAccountPlan(usable: counts.usable, blocked: counts.blocked);
     final ok = await showAppConfirm(
       context,
       deleteAccountConfirmText(plan,
-          iOS: defaultTargetPlatform == TargetPlatform.iOS),
+          iOS: defaultTargetPlatform == TargetPlatform.iOS, pocket: pocket),
       title: tr('Delete account data and wipe device?'),
       okLabel: tr('Delete'),
       danger: true,

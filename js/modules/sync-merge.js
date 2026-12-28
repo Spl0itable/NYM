@@ -72,6 +72,8 @@
         streetDetail: Object.freeze(['streetDetail']),
         recentEmojis: Object.freeze(['recentEmojis']),
         coverTraffic: Object.freeze(['coverTraffic']),
+        keepServerHistory: Object.freeze(['keepServerHistory']),
+        strictForwardSecrecy: Object.freeze(['strictForwardSecrecy']),
         meshPrefer: Object.freeze(['meshPrefer']),
         meshGateway: Object.freeze(['meshGateway']),
         meshCover: Object.freeze(['meshCover']),

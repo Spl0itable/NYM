@@ -583,6 +583,8 @@ Object.assign(NYM.prototype, {
             return blob;
         }
         if (this._giNoMedia && this._giNoMedia.has(pubkey)) return this.generateAvatarSvg(pubkey);
+        const face = this._meshFaces && this._meshFace('avatar', pubkey);
+        if (face) return face.url;
         const custom = this.userAvatars.get(pubkey);
         if (custom) return this._profileMediaUrl(custom) || this.generateAvatarSvg(pubkey);
         return this.generateAvatarSvg(pubkey);
@@ -782,6 +784,8 @@ Object.assign(NYM.prototype, {
         const blob = this.bannerBlobCache.get(pubkey);
         if (blob) return blob;
         if (this._giNoMedia && this._giNoMedia.has(pubkey)) return null;
+        const face = this._meshFaces && this._meshFace('banner', pubkey);
+        if (face) return face.url;
         const banner = this.userBanners.get(pubkey) || null;
         return this._profileMediaUrl(banner);
     },
@@ -950,6 +954,10 @@ Object.assign(NYM.prototype, {
         throw err;
     },
 
+    _cleanMedia(file) {
+        return window.NymMediaStrip ? window.NymMediaStrip.cleanFile(file) : file;
+    },
+
     async _uploadFileWithProgress(file, labelText, opts = {}) {
         const usingGlobalBar = !opts.container;
         const container = opts.container || document.getElementById('uploadProgress');
@@ -961,6 +969,7 @@ Object.assign(NYM.prototype, {
             if (container) container.classList.add('active');
             if (labelEl) labelEl.textContent = labelText || 'Uploading…';
             if (fill) fill.style.width = '15%';
+            file = await this._cleanMedia(file);
             const arrayBuffer = await file.arrayBuffer();
             const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
             const hashHex = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -1450,7 +1459,7 @@ Object.assign(NYM.prototype, {
 
     async uploadAvatar(file, opts) {
         try {
-            file = await this._profileImageFile(file);
+            file = await this._cleanMedia(await this._profileImageFile(file));
             const arrayBuffer = await file.arrayBuffer();
             const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
             const hashHex = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -1495,7 +1504,7 @@ Object.assign(NYM.prototype, {
 
     async uploadBanner(file, opts) {
         try {
-            file = await this._profileImageFile(file);
+            file = await this._cleanMedia(await this._profileImageFile(file));
             const arrayBuffer = await file.arrayBuffer();
             const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
             const hashHex = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -1560,6 +1569,7 @@ Object.assign(NYM.prototype, {
         }
 
         try {
+            file = await this._cleanMedia(file);
             const arrayBuffer = await file.arrayBuffer();
             const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
             const hashHex = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -1740,7 +1750,7 @@ Object.assign(NYM.prototype, {
             ? this.beginChatActivity(UA.kindForMime(rec.file.type)) : null;
         try {
             const upload = typeof this.prepareAttachmentUpload === 'function'
-                ? await this.prepareAttachmentUpload(rec) : rec.file;
+                ? await this.prepareAttachmentUpload(rec) : await this._cleanMedia(rec.file);
             const arrayBuffer = await upload.arrayBuffer();
             const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
             const hashHex = Array.from(new Uint8Array(hashBuffer))
@@ -1854,6 +1864,7 @@ Object.assign(NYM.prototype, {
         // Reflect our own hidden broadcast back to us so disabling clearly works.
         if (pubkey === this.pubkey && typeof this._awayEnsureRestored === 'function') this._awayEnsureRestored();
         if (pubkey === this.pubkey && this.settings && this.settings.showStatus === false) return 'hidden';
+        if (pubkey === this.pubkey) return this.awayMessages && this.awayMessages.has(pubkey) ? 'away' : 'online';
         // A friend sharing their real status privately ("Friends only") overrides the public 'hidden'.
         const sharesWithUs = this.friendsSharingStatus && this.friendsSharingStatus.has(pubkey);
         if (!sharesWithUs && this.statusHiddenUsers && this.statusHiddenUsers.has(pubkey)) return 'hidden';
@@ -2148,9 +2159,9 @@ Object.assign(NYM.prototype, {
         const key = this.currentGeohash || this.currentChannel;
         const now = Date.now();
         const pmOnly = this._pmOnlyPubkeys();
-        let n = 0;
+        let n = this._selfCountedIn(key, now) ? 1 : 0;
         this.users.forEach((user, pubkey) => {
-            if (this._userListGate(user, pubkey, pmOnly) && this.getEffectiveUserStatus(pubkey) !== 'hidden' && this._onlineIn(user, key, now)) n++;
+            if (pubkey !== this.pubkey && this._userListGate(user, pubkey, pmOnly) && this.getEffectiveUserStatus(pubkey) !== 'hidden' && this._onlineIn(user, key, now)) n++;
         });
         this._channelOnlineCount = n;
         const meta = typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('channelMeta') : null;
@@ -2264,6 +2275,17 @@ Object.assign(NYM.prototype, {
         return !!(user.postedIn && user.postedIn.has(String(key).toLowerCase())) && this._seenActive(user.lastSeen, nowMs);
     },
 
+    _selfCountedIn(key, nowMs) {
+        if (!key || !this.pubkey || (this.settings && this.settings.showStatus === false)) return false;
+        const counts = !(this.settings && this.settings.channelCounts === false);
+        const open = this.inPMMode ? '' : String(this.currentGeohash || this.currentChannel || '').toLowerCase();
+        return (counts && open === String(key).toLowerCase()) || this._onlineIn(this.users.get(this.pubkey), key, nowMs);
+    },
+
+    _selfUserRow() {
+        return this.users.get(this.pubkey) || { nym: this.nym || '', pubkey: this.pubkey, status: 'online', lastSeen: Date.now(), channels: new Set() };
+    },
+
     _scheduleGeoPresenceUi() {
         this._geoPresenceUiDirty = true;
         if (this._geoPresenceUiTimer) return;
@@ -2343,7 +2365,8 @@ Object.assign(NYM.prototype, {
 
         const candidates = [];
         let activeCount = 0;
-        let channelUserCount = 0;
+        let channelUserCount = this._selfCountedIn(currentChannelKey, now) ? 1 : 0;
+        if (this.pubkey && this.getEffectiveUserStatus(this.pubkey) !== 'hidden') activeCount++;
 
         this.users.forEach((user, pubkey) => {
             if (!this._userListGate(user, pubkey, pmOnlyPubkeys)) return;
@@ -2351,12 +2374,12 @@ Object.assign(NYM.prototype, {
             const isRecent = this._seenActive(user.lastSeen, now);
             const effectiveStatus = this.getEffectiveUserStatus(pubkey);
             const statusHidden = effectiveStatus === 'hidden';
-            if (!statusHidden && effectiveStatus !== 'offline' && (isRecent || verifiedBotSet.has(pubkey))) {
+            if (pubkey !== this.pubkey && !statusHidden && effectiveStatus !== 'offline' && (isRecent || verifiedBotSet.has(pubkey))) {
                 activeCount++;
             }
             const listed = pubkey === this.pubkey || verifiedBotSet.has(pubkey) || (statusHidden ? isRecent : effectiveStatus !== 'offline');
 
-            if (!statusHidden && this._onlineIn(user, currentChannelKey, now)) {
+            if (pubkey !== this.pubkey && !statusHidden && this._onlineIn(user, currentChannelKey, now)) {
                 channelUserCount++;
             }
 
@@ -2364,6 +2387,10 @@ Object.assign(NYM.prototype, {
             const sortKey = this.parseNymFromDisplay(user.nym).toLowerCase();
             candidates.push({ user, pubkey, effectiveStatus, sortKey, statusHidden });
         });
+        if (this.pubkey && this.nym && this.users.size && !this.users.has(this.pubkey)) {
+            const effectiveStatus = this.getEffectiveUserStatus(this.pubkey);
+            candidates.push({ user: this._selfUserRow(), pubkey: this.pubkey, effectiveStatus, sortKey: this.parseNymFromDisplay(this.nym).toLowerCase(), statusHidden: effectiveStatus === 'hidden' });
+        }
 
         const statusRank = s => s === 'online' ? 0 : (s === 'away' ? 1 : 2);
         candidates.sort((a, b) => {
@@ -2372,23 +2399,15 @@ Object.assign(NYM.prototype, {
             return a.sortKey < b.sortKey ? -1 : (a.sortKey > b.sortKey ? 1 : 0);
         });
 
-        let displayUsers = candidates;
-        const term = this.userSearchTerm ? this.userSearchTerm.toLowerCase() : '';
-        if (term) {
-            displayUsers = [];
-            for (let i = 0; i < candidates.length; i++) {
-                if (candidates[i].sortKey.includes(term)) displayUsers.push(candidates[i]);
-            }
-        }
-
+        const displayUsers = candidates;
         const M = typeof this._sbModel === 'function' ? this._sbModel() : null;
         const first = M ? M.FIRST : 20;
         const saved = this.listExpansionStates ? this.listExpansionStates.get('userListContent') : 0;
         const shown = typeof saved === 'number' && saved > first ? saved : first;
         const totalCount = displayUsers.length;
-        const win = M ? M.window(totalCount, shown, { searching: !!term })
-            : { shown, visible: term ? totalCount : Math.min(totalCount, shown), hidden: 0, buttons: [] };
-        if (!term && this.listExpansionStates) {
+        const win = M ? M.window(totalCount, shown)
+            : { shown, visible: Math.min(totalCount, shown), hidden: 0, buttons: [] };
+        if (this.listExpansionStates) {
             if (win.shown > first) this.listExpansionStates.set('userListContent', win.shown);
             else this.listExpansionStates.delete('userListContent');
         }
@@ -2398,7 +2417,7 @@ Object.assign(NYM.prototype, {
         const isLight = themeBitchat && document.body.classList.contains('light-mode');
         const sigParts = [
             themeBitchat ? (isLight ? 'bl' : 'bd') : 'n',
-            term, totalCount, renderCap, String(win.shown),
+            totalCount, renderCap, String(win.shown),
         ];
         for (let i = 0; i < renderUsers.length; i++) {
             const c = renderUsers[i];

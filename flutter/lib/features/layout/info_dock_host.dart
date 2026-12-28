@@ -8,8 +8,10 @@ import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/context_menu/context_menu_actions.dart';
+import '../../widgets/context_menu/channel_people_panel.dart';
 import '../../widgets/context_menu/context_menu_panel.dart';
 import '../../widgets/context_menu/group_context_menu_panel.dart';
+import '../mesh/mesh_channel.dart' show isBluetoothMeshChannel;
 import 'info_dock.dart';
 import 'layout_model.dart';
 
@@ -18,6 +20,12 @@ void openConversationInfo(BuildContext context, WidgetRef ref) {
   final view = app.view;
   if (view.kind == ViewKind.group) {
     GroupContextMenuPanel.show(context, view.id);
+    return;
+  }
+  if (view.kind == ViewKind.channel) {
+    if (hasChannelPeople(view)) {
+      ChannelPeoplePanel.show(context, view.id.toLowerCase());
+    }
     return;
   }
   if (view.kind != ViewKind.pm || view.id.isEmpty) return;
@@ -34,11 +42,16 @@ void openConversationInfo(BuildContext context, WidgetRef ref) {
   );
 }
 
+bool hasChannelPeople(ChatView view) =>
+    view.kind == ViewKind.channel &&
+    view.id.isNotEmpty &&
+    !isBluetoothMeshChannel(view.id);
+
 bool dockShowsView(DockedInfo? info, ChatView view) {
   if (info == null) return false;
   if (view.kind == ViewKind.group) return info.groupId == view.id;
   if (view.kind == ViewKind.pm) return info.pubkey == view.id;
-  return false;
+  return info.channelKey == view.id.toLowerCase();
 }
 
 void toggleConversationInfo(BuildContext context, WidgetRef ref) {
@@ -58,7 +71,7 @@ void followConversationInfo(BuildContext context, WidgetRef ref) {
   if (!InfoDock.canDock(context)) return;
   if (!ref.read(settingsProvider).infoPanelOpen) return;
   final view = ref.read(appStateProvider).view;
-  if (view.kind == ViewKind.group || view.kind == ViewKind.pm) {
+  if (view.kind != ViewKind.channel || hasChannelPeople(view)) {
     if (!dockShowsView(ref.read(infoDockProvider), view)) {
       openConversationInfo(context, ref);
     }
@@ -173,7 +186,7 @@ class _InfoDockHostState extends ConsumerState<InfoDockHost>
         _leaving = null;
       } else if (opening) {
         _slide.forward();
-      } else if (prev.isGroup != next.isGroup) {
+      } else if (prev.kind != next.kind) {
         _crossSlide(prev);
       }
       return;
@@ -214,6 +227,16 @@ class _InfoDockHostState extends ConsumerState<InfoDockHost>
         docked: true,
       );
     }
+    if (info.isChannel) {
+      return ChannelPeoplePanel(
+        key: ValueKey('dock-channel-${info.channelKey}'),
+        channelKey: info.channelKey!,
+        animation: animation,
+        onClose: _close,
+        onDismiss: _dismiss,
+        docked: true,
+      );
+    }
     return ContextMenuPanel(
       key: ValueKey('dock-user-${info.pubkey}-${info.target!.messageId}'),
       target: info.target!,
@@ -230,6 +253,8 @@ class _InfoDockHostState extends ConsumerState<InfoDockHost>
 
   String _idOf(DockedInfo info) => info.isGroup
       ? 'group-${info.groupId}'
+      : info.isChannel
+      ? 'channel-${info.channelKey}'
       : 'user-${info.pubkey}-${info.target!.messageId}';
 
   Widget _slot(DockedInfo info, Animation<double> animation,
@@ -253,7 +278,7 @@ class _InfoDockHostState extends ConsumerState<InfoDockHost>
     }
     final leaving = live != null &&
             _leaving != null &&
-            _leaving!.isGroup != info.isGroup
+            _leaving!.kind != info.kind
         ? _leaving
         : null;
     final kept = {_idOf(info), if (leaving != null) _idOf(leaving)};

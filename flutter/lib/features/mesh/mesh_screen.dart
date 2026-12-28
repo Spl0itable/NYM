@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,15 +21,21 @@ import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/nym_icons.dart';
 import '../../widgets/sidebar/channel_list_item.dart' show SidebarChannelTile;
 import '../../widgets/sidebar/sidebar_chrome.dart';
+import '../../widgets/sidebar/sidebar.dart' show SidebarMoreRow;
 import '../../widgets/sidebar/sidebar_row_gestures.dart';
+import '../../widgets/sidebar/unread_pill.dart';
+import '../chat_lock/chat_lock_providers.dart';
 import '../i18n/i18n.dart';
 import '../identity/modal_chrome.dart';
 import '../settings/settings_screen.dart';
+import '../sidebar/public_stream.dart' show PsButton;
 import 'ghost_mode.dart';
 import 'ghost_mode_button.dart';
 import 'mesh_bridge.dart' show kMeshNearbyChannel, meshStablePubkeyForPeerId;
+import 'mesh_channel.dart' show meshGroupNames;
 import 'mesh_controller.dart';
 import 'mesh_diagnostics.dart';
+import 'mesh_map.dart';
 import 'mesh_offline_ui.dart';
 import 'mesh_sheets.dart';
 
@@ -131,6 +139,11 @@ class _MeshScreenState extends ConsumerState<MeshScreen> {
     _close();
   }
 
+  void _openGroup(String name) {
+    ref.read(appStateProvider.notifier).switchChannel(name);
+    _close();
+  }
+
   void _openPeer(MeshPeer peer) {
     final linked = peer.nostrLinkVerified &&
         peer.nostrPubkey != null &&
@@ -191,6 +204,7 @@ class _MeshScreenState extends ConsumerState<MeshScreen> {
                       .switchChannel(kMeshNearbyChannel);
                   _close();
                 },
+                onOpenGroup: _openGroup,
                 onJoin: _promptJoinMeshGroup,
                 onOpenPeer: _openPeer,
               );
@@ -214,11 +228,15 @@ class _MeshScreenState extends ConsumerState<MeshScreen> {
   }
 }
 
-class _MeshBody extends ConsumerWidget {
+const int _kListFirst = 5;
+const int _kListStep = 20;
+
+class _MeshBody extends ConsumerStatefulWidget {
   const _MeshBody({
     required this.mesh,
     required this.enabled,
     required this.onOpenMeshChannel,
+    required this.onOpenGroup,
     required this.onJoin,
     required this.onOpenPeer,
   });
@@ -226,11 +244,61 @@ class _MeshBody extends ConsumerWidget {
   final MeshUiState mesh;
   final bool enabled;
   final VoidCallback onOpenMeshChannel;
+  final ValueChanged<String> onOpenGroup;
   final VoidCallback onJoin;
   final ValueChanged<MeshPeer> onOpenPeer;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_MeshBody> createState() => _MeshBodyState();
+}
+
+class _MeshBodyState extends ConsumerState<_MeshBody> {
+  final Map<String, int> _shown = {};
+  final Map<String, FocusNode> _focus = {};
+
+  FocusNode _node(String id) => _focus[id] ??= FocusNode();
+
+  @override
+  void dispose() {
+    for (final n in _focus.values) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  static String? _linkedKey(MeshPeer p) {
+    final pk = p.nostrPubkey;
+    return p.nostrLinkVerified && pk != null && pk.length == 64
+        ? pk.toLowerCase()
+        : null;
+  }
+
+  int _visible(String kind, int total) =>
+      math.min(math.max(_kListFirst, _shown[kind] ?? 0), total);
+
+  Widget? _more(String kind, int total) {
+    if (total <= _kListFirst) return null;
+    final shown = math.max<int>(_kListFirst, _shown[kind] ?? 0);
+    final int left = total - math.min<int>(shown, total);
+    return SidebarMoreRow(
+      key: ValueKey('mesh-$kind-more-row'),
+      prefix: 'mesh-$kind',
+      buttons: [
+        if (left > 0)
+          PsButton(shown == _kListFirst ? 'view' : 'show',
+              math.min<int>(_kListStep, left), shown + _kListStep),
+        if (shown > _kListFirst) const PsButton('less', 0, _kListFirst),
+      ],
+      moreFocus: _node('$kind-more'),
+      lessFocus: _node('$kind-less'),
+      onTap: (b) => setState(() => _shown[kind] = b.next),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mesh = widget.mesh;
+    final enabled = widget.enabled;
     final c = context.nym;
     final textSize =
         ref.watch(settingsProvider.select((s) => s.textSize)).toDouble();
@@ -256,14 +324,58 @@ class _MeshBody extends ConsumerWidget {
       powerSub = tr('On · your mesh ID {id}', {'id': short});
     }
     ref.watch(contentFilterRevisionProvider);
+    ref.watch(chatLockRevisionProvider);
+    final lock = ref.read(chatLockProvider);
     final app = ref.read(appStateProvider);
+    final groups = [
+      for (final g in meshGroupNames)
+        if (g != kMeshNearbyChannel &&
+            !app.blockedChannels.contains(g) &&
+            !lock.isConversationLocked('#$g'))
+          g
+    ];
+    ref.watch(appStateProvider.select((s) => [
+          s.unreadCounts['#$kMeshNearbyChannel'] ?? 0,
+          for (final g in groups) s.unreadCounts['#$g'] ?? 0,
+          for (final p in mesh.peers)
+            if (_linkedKey(p) case final pk?)
+              '${s.unreadCounts[pk] ?? 0}${s.isFriend(pk)}',
+        ].join(',')));
+    int unread(String key) => app.unreadCounts[key] ?? 0;
+    int peerUnread(MeshPeer p) {
+      final pk = _linkedKey(p);
+      return pk == null || lock.isConversationLocked('pm-$pk') ? 0 : unread(pk);
+    }
+
+    groups.sort((a, b) {
+      final ua = unread('#$a') > 0 ? 0 : 1, ub = unread('#$b') > 0 ? 0 : 1;
+      return ua != ub ? ua - ub : a.compareTo(b);
+    });
+    final chatted = {for (final c in app.pmConversations) c.pubkey};
+    int rank(MeshPeer p) {
+      if (p.isBox) return 5;
+      final pk = _linkedKey(p);
+      if (peerUnread(p) > 0) return 0;
+      if (pk != null && app.isFriend(pk)) return 1;
+      if (pk != null && chatted.contains(pk)) return 2;
+      return p.isDirectLink ? 3 : 4;
+    }
+
+    String sortName(MeshPeer p) =>
+        (p.nickname?.isNotEmpty ?? false ? p.nickname! : '~${p.peerID}')
+            .toLowerCase();
     final peers = [
       for (final p in mesh.peers)
         if (!meshPeerHidden(app, p)) p
-    ]..sort((a, b) => b.lastSeen.compareTo(a.lastSeen));
+    ]..sort((a, b) {
+        final r = rank(a) - rank(b);
+        if (r != 0) return r;
+        final h = (a.hops > 0 ? a.hops : 9) - (b.hops > 0 ? b.hops : 9);
+        return h != 0 ? h : sortName(a).compareTo(sortName(b));
+      });
     final peersTitle = enabled && mesh.running && peers.isNotEmpty
-        ? tr('Peers nearby ({count})', {'count': peers.length})
-        : tr('Peers nearby');
+        ? tr('People nearby ({count})', {'count': peers.length})
+        : tr('People nearby');
     final String? empty;
     if (!enabled) {
       empty = tr('Turn the mesh on to find people nearby.');
@@ -278,219 +390,345 @@ class _MeshBody extends ConsumerWidget {
       empty = null;
     }
 
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(8, 12, 8, 16),
+    final running = enabled && mesh.running;
+    final ghost = ref.watch(ghostModeProvider.select((s) => s.enabled));
+    final top = <Widget>[
+      Container(
+        margin: const EdgeInsets.fromLTRB(4, 4, 4, 16),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        decoration: BoxDecoration(
+          color: NymField.fill(c),
+          borderRadius: NymRadius.rsm,
+          border: Border.all(color: NymField.border(c)),
+        ),
+        child: Row(
           children: [
-            Container(
-              margin: const EdgeInsets.fromLTRB(4, 4, 4, 16),
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-              decoration: BoxDecoration(
-                color: NymField.fill(c),
-                borderRadius: NymRadius.rsm,
-                border: Border.all(color: NymField.border(c)),
-              ),
-              child: Row(
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(tr('Mesh'),
-                            style: TextStyle(
-                                color: c.text,
-                                fontSize: NymType.md,
-                                fontWeight: FontWeight.w600)),
-                        const SizedBox(height: 2),
-                        Text(powerSub,
-                            key: const ValueKey('meshPowerSub'),
-                            style: TextStyle(
-                                color: c.textDim, fontSize: NymType.sm)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Semantics(
-                    label: tr('Bluetooth mesh'),
-                    toggled: enabled,
-                    child: NymSwitch(
-                      key: const ValueKey('meshPowerSwitch'),
-                      value: enabled,
-                      onChanged: (v) =>
-                          ref.read(settingsProvider.notifier).setMeshEnabled(v),
-                    ),
-                  ),
+                  Text(tr('Mesh'),
+                      style: TextStyle(
+                          color: c.text,
+                          fontSize: NymType.md,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(powerSub,
+                      key: const ValueKey('meshPowerSub'),
+                      style: TextStyle(
+                          color: c.textDim, fontSize: NymType.sm)),
                 ],
               ),
             ),
-            if (needsPermission || poweredOff)
-              Container(
-                key: const ValueKey('meshBanner'),
-                margin: const EdgeInsets.fromLTRB(4, 0, 4, 16),
-                padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-                decoration: BoxDecoration(
-                  color: c.warning.withValues(alpha: 0.08),
-                  borderRadius: NymRadius.rsm,
-                  border: Border.all(color: c.warning.withValues(alpha: 0.35)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        needsPermission
-                            ? tr('Nymchat needs Bluetooth permission to find people nearby.')
-                            : tr('Turn on Bluetooth to find people nearby.'),
-                        style: TextStyle(
-                            color: c.text, fontSize: NymType.sm, height: 1.4),
-                      ),
-                    ),
-                    if (needsPermission) ...[
-                      const SizedBox(width: 10),
-                      ModalChrome.sendButton(
-                        c,
-                        tr('Allow'),
-                        () => ref
-                            .read(meshControllerProvider.notifier)
-                            .openSystemSettings(),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            _MeshRow(
+            const SizedBox(width: 8),
+            IconButton(
               key: const ValueKey('meshSettings'),
-              textSize: textSize,
-              leading:
-                  SidebarChannelTile(geohash: false, svg: NymIcons.settings),
-              title: _title(c, textSize, tr('Mesh settings')),
-              sub: tr('Sending, sharing and decoy traffic'),
-              onTap: () => SettingsScreen.open(context, initialSection: 'mesh'),
+              icon: NymSvgIcon(NymIcons.settings,
+                  size: 18, color: c.textDim),
+              tooltip: tr('Mesh settings'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () =>
+                  SettingsScreen.open(context, initialSection: 'mesh'),
             ),
-            if (enabled && mesh.running) ...[
-              _SectionTitle(tr('Notices nearby')),
-              for (final n in mesh.notices)
-                MeshNoticeCard(n, key: ValueKey('meshNotice-${n.idHex}')),
-              _MeshRow(
-                key: const ValueKey('meshSosRow'),
-                textSize: textSize,
-                leading: SidebarChannelTile(geohash: false, svg: MeshIcons.sos),
-                title: _title(c, textSize, tr('Send an SOS')),
-                sub: tr(
-                    'Alerts every phone in reach, with your place'),
-                onTap: () =>
-                    showMeshSheet<void>(context, (_) => const MeshSosSheet()),
+            const SizedBox(width: 8),
+            Semantics(
+              label: tr('Bluetooth mesh'),
+              toggled: enabled,
+              child: NymSwitch(
+                key: const ValueKey('meshPowerSwitch'),
+                value: enabled,
+                onChanged: (v) =>
+                    ref.read(settingsProvider.notifier).setMeshEnabled(v),
               ),
-              _MeshRow(
-                key: const ValueKey('meshNoticeRow'),
-                textSize: textSize,
-                leading: SidebarChannelTile(geohash: false, svg: MeshIcons.pin),
-                title: _title(c, textSize, tr('Pin a notice')),
-                sub: tr(
-                    'Stays up to 7 days, also for late arrivals'),
-                onTap: () => showMeshSheet<void>(
-                    context, (_) => const MeshNoticeSheet()),
-              ),
-            ],
-            _SectionTitle(tr('Channels')),
-            _MeshRow(
-              key: const ValueKey('meshChannelRow'),
-              textSize: textSize,
-              leading:
-                  SidebarChannelTile(geohash: true, svg: NymIcons.bluetooth),
-              title: Text('#mesh',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: _nameStyle(c, textSize)),
-              sub: tr('Public · everyone in range'),
-              onTap: onOpenMeshChannel,
             ),
-            _MeshRow(
-              key: const ValueKey('meshJoinRow'),
-              textSize: textSize,
-              leading: SidebarChannelTile(geohash: false, svg: NymIcons.plus),
-              title: Text(tr('Join or create a mesh group'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: _nameStyle(c, textSize)),
-              sub: tr('Named room · optional password'),
-              onTap: onJoin,
-            ),
-            _SectionTitle(peersTitle),
-            if (empty != null)
-              KeyedSubtree(
-                key: const ValueKey('meshPeersEmpty'),
-                child: ListEmptyNote(text: empty),
-              )
-            else
-              for (final peer in peers)
-                _PeerRow(
-                  key: ValueKey('meshPeer-${peer.peerID}'),
-                  peer: peer,
-                  ping: mesh.pings[peer.peerID],
-                  textSize: textSize,
-                  onTap: peer.isBox ? null : () => onOpenPeer(peer),
-                ),
-            if (enabled && mesh.running) ...[
-              if (!ref.watch(ghostModeProvider.select((s) => s.enabled)))
-                _MeshRow(
-                  key: const ValueKey('meshLinkRow'),
-                  textSize: textSize,
-                  leading:
-                      SidebarChannelTile(geohash: false, svg: NymIcons.qrScan),
-                  title: _title(c, textSize, tr('Link phones by code')),
-                  sub: tr('Over the same Wi-Fi or hotspot, no internet needed'),
-                  onTap: () => showMeshSheet<void>(
-                      context, (_) => const MeshLinkSheet()),
-                ),
-              if (peers.isNotEmpty) ...[
-                _SectionTitle(tr('Mesh map')),
-                MeshMap(mesh: mesh),
-              ],
-              _SectionTitle(tr('Messages without internet')),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                child: Text(
-                    mesh.helpers > 0
-                        ? tr('Someone nearby has internet and is passing your messages on.')
-                        : peers.any((p) => p.isBox)
-                            ? tr('There is a drop box nearby. It keeps messages for up to 6 days and hands them on to people who pass by.')
-                            : tr('Private messages and groups travel from phone to phone until they arrive.'),
-                    key: const ValueKey('meshCarryHint'),
-                    style: TextStyle(
-                        color: c.textDim, fontSize: NymType.sm, height: 1.4)),
-              ),
-              _MeshRow(
-                key: const ValueKey('meshPackOutRow'),
-                textSize: textSize,
-                leading:
-                    SidebarChannelTile(geohash: false, svg: MeshIcons.packOut),
-                title: _title(c, textSize, tr('Save a mail pack')),
-                sub: mesh.carried > 0
-                    ? tr('Carrying {count} for others',
-                        {'count': mesh.carried})
-                    : tr('A file of sealed messages to hand over any way you like'),
-                onTap: () => saveMeshMailPack(context, ref),
-              ),
-              _MeshRow(
-                key: const ValueKey('meshPackInRow'),
-                textSize: textSize,
-                leading:
-                    SidebarChannelTile(geohash: false, svg: MeshIcons.packIn),
-                title: _title(c, textSize, tr('Open a mail pack')),
-                sub: tr('Reads your messages and carries the rest'),
-                onTap: () => openMeshMailPack(ref),
-              ),
-            ],
           ],
         ),
+      ),
+      if (needsPermission || poweredOff)
+        Container(
+          key: const ValueKey('meshBanner'),
+          margin: const EdgeInsets.fromLTRB(4, 0, 4, 16),
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          decoration: BoxDecoration(
+            color: c.warning.withValues(alpha: 0.08),
+            borderRadius: NymRadius.rsm,
+            border: Border.all(color: c.warning.withValues(alpha: 0.35)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  needsPermission
+                      ? tr('Nymchat needs Bluetooth permission to find people nearby.')
+                      : tr('Turn on Bluetooth to find people nearby.'),
+                  style: TextStyle(
+                      color: c.text, fontSize: NymType.sm, height: 1.4),
+                ),
+              ),
+              if (needsPermission) ...[
+                const SizedBox(width: 10),
+                ModalChrome.sendButton(
+                  c,
+                  tr('Allow'),
+                  () => ref
+                      .read(meshControllerProvider.notifier)
+                      .openSystemSettings(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      if (running)
+        for (final n in mesh.notices)
+          if (n.isUrgent) MeshNoticeCard(n, key: ValueKey('meshNotice-${n.key}')),
+    ];
+    final chatsMore = _more('chats', groups.length);
+    final peopleMore = _more('people', peers.length);
+    final talk = <Widget>[
+      _SectionTitle(tr('Chats')),
+      _MeshRow(
+        key: const ValueKey('meshChannelRow'),
+        textSize: textSize,
+        leading: SidebarChannelTile(geohash: true, svg: NymIcons.bluetooth),
+        title: _title(c, textSize, '#mesh'),
+        sub: tr('Public · everyone in range'),
+        onTap: widget.onOpenMeshChannel,
+        trailing: _pill(unread('#$kMeshNearbyChannel')),
+      ),
+      for (final g in groups.take(_visible('chats', groups.length)))
+        _MeshRow(
+          key: ValueKey('meshGroup-$g'),
+          textSize: textSize,
+          leading: SidebarChannelTile(geohash: true, svg: NymIcons.bluetooth),
+          title: _title(c, textSize, '#$g'),
+          sub: tr('Mesh group'),
+          onTap: () => widget.onOpenGroup(g),
+          trailing: _pill(unread('#$g')),
+        ),
+      ?chatsMore,
+      _MeshRow(
+        key: const ValueKey('meshJoinRow'),
+        textSize: textSize,
+        leading: SidebarChannelTile(geohash: false, svg: NymIcons.plus),
+        title: _title(c, textSize, tr('Join or create a mesh group')),
+        sub: tr('Named room · optional password'),
+        onTap: widget.onJoin,
+      ),
+      _SectionTitle(peersTitle),
+      if (empty != null)
+        KeyedSubtree(
+          key: const ValueKey('meshPeersEmpty'),
+          child: ListEmptyNote(text: empty),
+        )
+      else
+        for (final peer in peers.take(_visible('people', peers.length)))
+          _PeerRow(
+            key: ValueKey('meshPeer-${peer.peerID}'),
+            peer: peer,
+            ping: mesh.pings[peer.peerID],
+            textSize: textSize,
+            unread: peerUnread(peer),
+            onTap: peer.isBox ? null : () => widget.onOpenPeer(peer),
+          ),
+      if (empty == null) ?peopleMore,
+      if (running && !ghost)
+        _MeshRow(
+          key: const ValueKey('meshLinkRow'),
+          textSize: textSize,
+          leading: SidebarChannelTile(geohash: false, svg: NymIcons.qrScan),
+          title: _title(c, textSize, tr('Link phones by code')),
+          sub: tr('Over the same Wi-Fi or hotspot, no internet needed'),
+          onTap: () =>
+              showMeshSheet<void>(context, (_) => const MeshLinkSheet()),
+        ),
+    ];
+    final calm = [
+      for (final n in mesh.notices)
+        if (!n.isUrgent) n
+    ];
+    final tools = <Widget>[
+      if (running) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [
+                _MeshAct(
+                  key: const ValueKey('meshSosRow'),
+                  svg: MeshIcons.sos,
+                  tint: c.danger,
+                  label: tr('Send an SOS'),
+                  hint: tr('Alerts every phone in reach, with your place'),
+                  onTap: () =>
+                      showMeshSheet<void>(context, (_) => const MeshSosSheet()),
+                ),
+                _MeshAct(
+                  key: const ValueKey('meshNoticeRow'),
+                  svg: MeshIcons.pin,
+                  label: tr('Pin a notice'),
+                  hint: tr('Stays up to 7 days, also for late arrivals'),
+                  onTap: () => showMeshSheet<void>(
+                      context, (_) => const MeshNoticeSheet()),
+                ),
+                _MeshAct(
+                  key: const ValueKey('meshPackOutRow'),
+                  svg: MeshIcons.packOut,
+                  label: tr('Save a mail pack'),
+                  hint: tr(
+                      'A file of sealed messages to hand over any way you like'),
+                  onTap: () => saveMeshMailPack(context, ref),
+                ),
+                _MeshAct(
+                  key: const ValueKey('meshPackInRow'),
+                  svg: MeshIcons.packIn,
+                  label: tr('Open a mail pack'),
+                  hint: tr('Reads your messages and carries the rest'),
+                  onTap: () => openMeshMailPack(ref),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: Text(
+              [
+                mesh.helpers > 0
+                    ? tr(
+                        'Someone nearby has internet and is passing your messages on.')
+                    : peers.any((p) => p.isBox)
+                        ? tr(
+                            'There is a drop box nearby. It keeps messages for up to 6 days and hands them on to people who pass by.')
+                        : tr(
+                            'Private messages and groups travel from phone to phone until they arrive.'),
+                if (mesh.carried > 0)
+                  '${tr('Carrying {count} for others', {
+                        'count': mesh.carried
+                      })}.',
+              ].join(' '),
+              key: const ValueKey('meshCarryHint'),
+              style:
+                  TextStyle(color: c.textDim, fontSize: 11, height: 1.5)),
+        ),
+        if (calm.isNotEmpty) ...[
+          _SectionTitle(tr('Notices nearby')),
+          for (final n in calm)
+            MeshNoticeCard(n, key: ValueKey('meshNotice-${n.key}')),
+        ],
+        if (mesh.myPeerID != null) ...[
+          _SectionTitle(tr('Mesh map')),
+          MeshMap(
+            mesh: mesh,
+            peers: peers,
+            selfPubkey: app.selfPubkey,
+            selfAvatar: app.users[app.selfPubkey]?.profile?.picture,
+            onOpenPeer: widget.onOpenPeer,
+          ),
+        ],
+      ],
+    ];
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1096),
+        child: LayoutBuilder(builder: (context, box) {
+          const pad = EdgeInsets.fromLTRB(8, 12, 8, 16);
+          if (box.maxWidth < 776 || tools.isEmpty) {
+            return Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 776),
+                child: ListView(
+                    padding: pad, children: [...top, ...talk, ...tools]),
+              ),
+            );
+          }
+          Widget col(List<Widget> kids) => Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: kids));
+          return SingleChildScrollView(
+            padding: pad,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ...top,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [col(talk), const SizedBox(width: 20), col(tools)],
+                ),
+              ],
+            ),
+          );
+        }),
       ),
     );
   }
 }
 
+Widget? _pill(int n) => n > 0 ? SidebarUnreadPill(count: n) : null;
+
+class _MeshAct extends StatelessWidget {
+  const _MeshAct({
+    super.key,
+    required this.svg,
+    required this.label,
+    required this.hint,
+    required this.onTap,
+    this.tint,
+  });
+
+  final String svg;
+  final String label;
+  final String hint;
+  final VoidCallback onTap;
+  final Color? tint;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.nym;
+    final color = tint ?? c.primary;
+    return Expanded(
+      child: NymTooltip(
+        message: hint,
+        child: Semantics(
+          button: true,
+          label: label,
+          excludeSemantics: true,
+          onTap: onTap,
+          child: Material(
+            color: NymField.fill(c),
+            shape: RoundedRectangleBorder(
+              borderRadius: NymRadius.rsm,
+              side: BorderSide(color: NymField.border(c)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              hoverColor: color.withValues(alpha: 0.08),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 12, 4, 10),
+                child: Column(
+                  children: [
+                    NymSvgIcon(svg, size: 18, color: color),
+                    const SizedBox(height: 8),
+                    Text(label,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: c.text, fontSize: 11, height: 1.3)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 Widget _title(NymColors c, double size, String text) => Text(text,
     maxLines: 1,
@@ -530,9 +768,7 @@ class _SectionTitle extends StatelessWidget {
   }
 }
 
-const double _kMeshIcon = 20;
-
-const double _kMeshRowMinH = 36;
+const double _kMeshRowMinH = 54;
 
 class _MeshRow extends StatelessWidget {
   const _MeshRow({
@@ -587,7 +823,7 @@ class _MeshRow extends StatelessWidget {
           onShowMenu: (_) => false,
           builder: (context, hovered) => Container(
             constraints: const BoxConstraints(minHeight: _kMeshRowMinH),
-            padding: EdgeInsets.fromLTRB(hovered && onTap != null ? 14 : 12, 6, 6, 6),
+            padding: EdgeInsets.fromLTRB(hovered && onTap != null ? 14 : 12, 5, 6, 5),
             decoration: BoxDecoration(
               color: hovered && onTap != null ? hoverFill : Colors.transparent,
               borderRadius: NymRadius.rxs,
@@ -616,9 +852,11 @@ class _PeerRow extends ConsumerWidget {
     required this.peer,
     required this.ping,
     required this.textSize,
+    required this.unread,
     required this.onTap,
   });
 
+  final int unread;
   final MeshPeer peer;
   final MeshPingState? ping;
   final double textSize;
@@ -652,7 +890,7 @@ class _PeerRow extends ConsumerWidget {
       tooltip: '${peer.displayName} · ${peer.peerID}',
       leading: NymAvatar(
         seed: pk ?? peer.peerID,
-        size: _kMeshIcon,
+        size: kSidebarIcon,
         imageUrl: peer.avatarUrl,
         label: peer.displayName,
         ring: context.nym.avatarRing,
@@ -664,7 +902,9 @@ class _PeerRow extends ConsumerWidget {
       ),
       sub: meshPeerLine(peer, ping),
       onTap: onTap,
-      trailing: IconButton(
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        ?_pill(unread),
+        IconButton(
         key: ValueKey('meshPing-${peer.peerID}'),
         icon: NymSvgIcon(NymIcons.radar,
             size: 16,
@@ -676,7 +916,8 @@ class _PeerRow extends ConsumerWidget {
         onPressed: waiting
             ? null
             : () => ref.read(meshControllerProvider.notifier).ping(peer.peerID),
-      ),
+        ),
+      ]),
     );
   }
 }

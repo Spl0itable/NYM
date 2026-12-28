@@ -21,11 +21,14 @@ const String duressHint =
     'from this device.';
 
 class DuressSettingsModal extends ConsumerStatefulWidget {
-  const DuressSettingsModal({super.key});
+  const DuressSettingsModal({super.key, this.step2 = false});
 
-  static Future<void> open(BuildContext context) => showNymSheet<void>(
+  final bool step2;
+
+  static Future<void> open(BuildContext context, {bool step2 = false}) =>
+      showNymSheet<void>(
         context,
-        (_) => const DuressSettingsModal(),
+        (_) => DuressSettingsModal(step2: step2),
         barrierColor: Colors.black.withValues(alpha: 0.7),
       );
 
@@ -208,27 +211,29 @@ class _DuressSettingsModalState extends ConsumerState<DuressSettingsModal> {
   Widget _needView(NymColors c, DuressStore store) => _column(c, [
         _text(
             c,
-            tr('A second PIN that opens a decoy identity instead of yours. Use '
-                'it when someone makes you unlock Nymchat.')),
+            tr('A duress PIN opens a decoy identity instead of yours. Use it '
+                'when someone makes you unlock Nymchat.')),
         _text(
             c,
-            tr('It needs identity encryption with a password or PIN, so there '
-                'is an unlock screen to type it on.')),
+            tr('It takes two steps. First you turn on identity encryption with '
+                'a PIN or password, so there is an unlock screen. Then you '
+                'choose the duress PIN.')),
+        if (ref.read(identityVaultProvider).isEnabled)
+          _text(
+              c,
+              tr('You unlock with a passkey or biometrics now. A duress PIN '
+                  'needs something to type, so you turn that off first and '
+                  'then choose a PIN or password.')),
       ], [
-        ModalChrome.iconButton(c, tr('Close'), _close),
-        ModalChrome.sendButton(c, tr('Set up encryption'), () async {
+        ModalChrome.iconButton(c, tr('Cancel'), _close),
+        ModalChrome.sendButton(c, tr('Next'), () async {
           final nav = Navigator.of(context);
-          final on = ref.read(identityVaultProvider).isEnabled;
           nav.pop();
           final under = nav.context;
-          if (on) {
-            await showAppAlert(
-              under,
-              tr('Turn off the passkey or biometric unlock first, then turn '
-                  'encryption back on with a password or PIN.'),
-            );
+          final done = await VaultSettingsModal.openForDuress(under);
+          if (done && under.mounted) {
+            await DuressSettingsModal.open(under, step2: true);
           }
-          if (under.mounted) await VaultSettingsModal.open(under);
         }),
       ]);
 
@@ -237,14 +242,23 @@ class _DuressSettingsModalState extends ConsumerState<DuressSettingsModal> {
     return _column(c, [
       _text(
           c,
-          tr('A second PIN that opens a decoy identity instead of yours. Use '
-              'it when someone makes you unlock Nymchat.')),
+          widget.step2
+              ? tr('Step 2 of 2: choose the duress PIN. It opens a decoy '
+                  'identity instead of yours. Use it when someone makes you '
+                  'unlock Nymchat.')
+              : tr('A second PIN that opens a decoy identity instead of yours. '
+                  'Use it when someone makes you unlock Nymchat.')),
       _field(c, tr('Decoy nym'), _nym,
           secret: false, key: const ValueKey('duressNym')),
       _field(c, tr('Duress PIN'), _pin, key: const ValueKey('duressPin')),
       _field(c, tr('Confirm'), _pin2,
           key: const ValueKey('duressPin2'), onDone: () => _save(store)),
       _mode(c, (_) {}),
+      if (!store.state.covered)
+        _text(
+            c,
+            tr('The decoy opens with a few made-up private chats and groups, '
+                'so it does not look empty.')),
       if (open.isNotEmpty)
         _text(
             c,
@@ -294,8 +308,9 @@ class _DuressSettingsModalState extends ConsumerState<DuressSettingsModal> {
                 'anywhere while it is open.', {'nym': name})),
         _text(
             c,
-            tr('Open the decoy now and then and chat as it, so it looks lived '
-                'in. To change its PIN, open it and use Identity Encryption. '
+            tr('The chats in it are made up, and anyone who knows Nymchat well '
+                'could recognise them. Open the decoy now and then and chat as '
+                'it, so it looks lived in. To change its PIN, open it and use Identity Encryption. '
                 'To get back, enter your real PIN on the unlock screen, or in '
                 'the key field if the decoy is signed out.')),
       ],

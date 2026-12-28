@@ -25,11 +25,13 @@ class UserListItem extends ConsumerStatefulWidget {
     required this.user,
     required this.textSize,
     required this.onTap,
+    this.onMenu,
   });
 
   final User user;
   final double textSize;
   final VoidCallback onTap;
+  final VoidCallback? onMenu;
 
   @override
   ConsumerState<UserListItem> createState() => _UserListItemState();
@@ -37,6 +39,10 @@ class UserListItem extends ConsumerStatefulWidget {
 
 class _UserListItemState extends ConsumerState<UserListItem> {
   bool _hover = false;
+
+  void _menu(Offset at) => widget.onMenu != null
+      ? widget.onMenu!()
+      : showUserContextMenu(context, ref, widget.user, at);
 
   @override
   Widget build(BuildContext context) {
@@ -56,9 +62,11 @@ class _UserListItemState extends ConsumerState<UserListItem> {
 
     final displayNym = stripPubkeySuffix(user.nym);
     final suffix = getPubkeySuffix(user.pubkey);
-    final hueColor = bitchatTheme && user.pubkey != selfPubkey
-        ? bitchatUserColor(user.pubkey, isLight: c.isLight, contrast: context.highContrast)
-        : null;
+    final hueColor = !bitchatTheme
+        ? null
+        : user.pubkey == selfPubkey
+            ? c.secondary
+            : bitchatUserColor(user.pubkey, isLight: c.isLight, contrast: context.highContrast);
     final nymColor = hueColor ?? (_hover ? c.text : c.textDim);
 
     return Padding(
@@ -72,10 +80,8 @@ class _UserListItemState extends ConsumerState<UserListItem> {
             label: user.nym,
             child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onLongPressStart: (d) =>
-                showUserContextMenu(context, ref, user, d.globalPosition),
-            onSecondaryTapDown: (d) =>
-                showUserContextMenu(context, ref, user, d.globalPosition),
+            onLongPressStart: (d) => _menu(d.globalPosition),
+            onSecondaryTapDown: (d) => _menu(d.globalPosition),
             child: InkWell(
               onTap: widget.onTap,
               borderRadius: NymRadius.rxs,

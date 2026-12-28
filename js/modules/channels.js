@@ -571,57 +571,6 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         };
     },
 
-    handleChannelSearch(searchTerm) {
-        const term = this.sanitizeChannelName(searchTerm.trim());
-        const resultsDiv = document.getElementById('channelSearchResults');
-
-        this.filterChannels(term);
-
-        if (term.length > 0) {
-            const isGeohash = this.isValidGeohash(term);
-            const exists = Array.from(this.channels.keys()).some(k => k.toLowerCase() === term);
-
-            resultsDiv.innerHTML = '';
-
-            if (isGeohash && !exists) {
-                const location = this._geoPlaceLabel(term) || 'Unknown location';
-                const prompt = document.createElement('div');
-                prompt.className = 'search-create-prompt';
-                prompt.innerHTML = `
-        <span>Join geohash channel "${term}" (${this.escapeHtml(location)})</span>
-    `;
-                prompt.onclick = async () => {
-                    this.addChannel(term, term);
-                    this.switchChannel(term, term);
-                    this.userJoinedChannels.add(term);
-                    document.getElementById('channelSearch').value = '';
-                    resultsDiv.innerHTML = '';
-                    this.filterChannels('');
-                    this.saveUserChannels();
-                };
-                resultsDiv.appendChild(prompt);
-            } else if (!isGeohash && !exists) {
-                const prompt = document.createElement('div');
-                prompt.className = 'search-create-prompt';
-                prompt.innerHTML = `
-        <span>Join channel "${term}"</span>
-    `;
-                prompt.onclick = async () => {
-                    this.addChannel(term, term);
-                    this.switchChannel(term, term);
-                    this.userJoinedChannels.add(term);
-                    document.getElementById('channelSearch').value = '';
-                    resultsDiv.innerHTML = '';
-                    this.filterChannels('');
-                    this.saveUserChannels();
-                };
-                resultsDiv.appendChild(prompt);
-            }
-        } else {
-            resultsDiv.innerHTML = '';
-        }
-    },
-
     sanitizeChannelName(name) {
         return window.NymChannelName.sanitizeChannelName(name);
     },
@@ -648,6 +597,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
     },
 
     _pushNavigation(entry) {
+        if (typeof this._vcRecord === 'function') this._vcRecord(entry);
         if (this._navigating) return;
         const current = this.navigationHistory[this.navigationIndex];
         if (current && current.type === entry.type) {
@@ -790,44 +740,6 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             if (storageKey) {
                 this.renderMessagesWithVirtualScroll(container, storageKey, false);
             }
-        }
-    },
-
-    filterChannels(searchTerm) {
-        const items = document.querySelectorAll('.channel-item');
-        const term = searchTerm.toLowerCase();
-
-        const wrapper = document.getElementById('channelSearchWrapper');
-        if (wrapper) {
-            wrapper.classList.toggle('has-value', term.length > 0);
-        }
-
-        items.forEach(item => {
-            // Match on the row's identity, not its text, which includes the location subline.
-            const key = (item.dataset.geohash || item.dataset.channel || '').toLowerCase();
-            const channelName = key ? `#${key}` : '';
-            if (!window.NymChannelName.isChannelName(key)) {
-                item.style.display = 'none';
-                item.classList.add('search-hidden');
-            } else if (term.length === 0 || channelName.includes(term)) {
-                item.style.display = 'flex';
-                item.classList.remove('search-hidden');
-            } else {
-                item.style.display = 'none';
-                item.classList.add('search-hidden');
-            }
-        });
-        this.applyHiddenChannels();
-        this.updateViewMoreButton('channelList');
-    },
-
-    filterUsers(searchTerm) {
-        this.userSearchTerm = searchTerm;
-        this.updateUserList();
-
-        const wrapper = document.getElementById('userSearchWrapper');
-        if (wrapper) {
-            wrapper.classList.toggle('has-value', searchTerm.length > 0);
         }
     },
 
@@ -980,8 +892,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
     COLLAPSED_LIST_VISIBLE: 20,
 
     _sbRowShown(el) {
-        return !el.classList.contains('search-hidden')
-            && el.style.display !== 'none'
+        return el.style.display !== 'none'
             && !el.classList.contains('cf-hidden-row')
             && !el.classList.contains('cl-locked-row');
     },
@@ -1007,13 +918,6 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         const keep = M ? M.store(shown) : (shown > this.COLLAPSED_LIST_VISIBLE ? shown : 0);
         if (keep) this.listExpansionStates.set(listId, keep);
         else this.listExpansionStates.delete(listId);
-    },
-
-    _sbSearching(list) {
-        const sec = list ? list.parentNode : null;
-        const wrapper = sec && typeof sec.querySelector === 'function' ? sec.querySelector('.search-input-wrapper') : null;
-        const input = wrapper ? wrapper.querySelector('.search-input') : null;
-        return !!(input && typeof input.value === 'string' && input.value.trim().length > 0);
     },
 
     _sbRowEl(listId) {
@@ -1080,10 +984,9 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         if (!list) return;
         const M = this._sbModel();
         const rows = this._sbPainted(Array.from(list.querySelectorAll('.list-item')).filter((el) => this._sbRowShown(el)));
-        const searching = this._sbSearching(list);
         const shown = this._sbShown(listId);
-        const win = M ? M.window(rows.length, shown, { searching }) : { shown, visible: rows.length, hidden: 0, buttons: [] };
-        if (!searching) this._sbStore(listId, win.shown);
+        const win = M ? M.window(rows.length, shown) : { shown, visible: rows.length, hidden: 0, buttons: [] };
+        this._sbStore(listId, win.shown);
         const cut = new Set(rows.slice(win.visible));
         const a = document.activeElement;
         const lost = !!a && (cut.has(a) || (typeof a.closest === 'function' && cut.has(a.closest('.list-item'))));
@@ -1153,10 +1056,6 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             const channel = item.dataset.channel;
             const geohash = item.dataset.geohash;
             const key = geohash || channel;
-
-            if (item.classList.contains('search-hidden')) {
-                return;
-            }
 
             if (key === 'nymchat' || item.classList.contains('active')) {
                 show(item, '');
@@ -2360,17 +2259,6 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
                 }
             }
 
-            const searchInput = document.getElementById('channelSearch');
-            if (searchInput && searchInput.value.trim().length > 0) {
-                const term = searchInput.value.toLowerCase();
-                const channelNameEl = item.querySelector('.channel-name');
-                const channelName = channelNameEl ? channelNameEl.textContent.toLowerCase() : '';
-                if (!channelName.includes(term)) {
-                    item.style.display = 'none';
-                    item.classList.add('search-hidden');
-                }
-            }
-
             if (!this._bulkChannelAdd) this.updateViewMoreButton('channelList');
         }
     },
@@ -2944,11 +2832,6 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
 
         this.updateViewMoreButton('channelList');
 
-        const searchInput = document.getElementById('channelSearch');
-        if (searchInput && searchInput.value.trim().length > 0) {
-            this.filterChannels(searchInput.value);
-        }
-
         channelList.scrollTop = scrollTop;
     },
 
@@ -3195,6 +3078,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
     // Store an unread count and stamp the lastRead it was derived from.
     _setUnreadCount(channel, count) {
         if (typeof this._scheduleAppBadge === 'function') this._scheduleAppBadge();
+        if (this._meshPageOpen && typeof this._meshQueueRender === 'function') this._meshQueueRender();
         if (!this._unreadBasisRead) this._unreadBasisRead = new Map();
         if (count > 0) {
             this.unreadCounts.set(channel, count);

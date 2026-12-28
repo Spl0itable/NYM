@@ -5,6 +5,7 @@ import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../widgets/anchored_popup.dart';
 import '../../widgets/nym_icons.dart';
+import '../ecash/ecash_card.dart';
 import '../i18n/i18n.dart';
 import '../../core/theme/nym_a11y.dart';
 import 'composer_model.dart';
@@ -67,6 +68,7 @@ class ComposerIcons {
     'photo': NymIcons.composerImage,
     'file': NymIcons.composerFile,
     'location': location,
+    'ecash': kEcashSvg,
     'videoNote': NymIcons.composerVideoNote,
     'poll': poll,
     'event': event,
@@ -79,6 +81,7 @@ const Map<String, String> kAttachLabels = {
   'photo': 'Photo or video',
   'file': 'P2P file',
   'location': 'Location',
+  'ecash': 'Ecash',
   'videoNote': 'Video note',
   'poll': 'Poll',
   'event': 'Event',

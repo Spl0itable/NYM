@@ -25,7 +25,7 @@
             const round = typeof this.mediaFeatureState === 'function' ? this.mediaFeatureState('round') : { state: 'ok', reason: '' };
             const surface = this._composerSurface();
             const bot = surface === 'dm' && !!this.currentPM && typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(this.currentPM);
-            return C().attachItems({ surface, route: this._composerRoute(), round, bot });
+            return C().attachItems({ surface, route: this._composerRoute(), round, bot, ecashOff: typeof this.ecashBlockedHere === 'function' && this.ecashBlockedHere() });
         },
 
         _composerSendModel() {

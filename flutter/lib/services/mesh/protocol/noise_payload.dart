@@ -50,18 +50,28 @@ class PrivateMessagePacket {
 
   /// Max UTF-8 content bytes per packet (1-byte TLV length).
   static const int maxContentBytes = 255;
+  static const int maxLongBytes = 16384;
 
   /// Returns null when a field exceeds 255 UTF-8 bytes, as bitchat does; callers pre-chunk.
-  Uint8List? encode() {
+  Uint8List? encode({bool long = false}) {
     final idBytes = utf8.encode(messageID);
     final contentBytes = utf8.encode(content);
-    if (idBytes.length > 255 || contentBytes.length > 255) return null;
+    if (idBytes.length > 255 ||
+        contentBytes.length > (long ? maxLongBytes : maxContentBytes)) {
+      return null;
+    }
     final out = BytesBuilder();
     out.addByte(_tlvMessageId);
     out.addByte(idBytes.length);
     out.add(idBytes);
-    out.addByte(_tlvContent);
-    out.addByte(contentBytes.length);
+    if (contentBytes.length > maxContentBytes) {
+      out.addByte(_tlvExtendedContent);
+      out.addByte(contentBytes.length >> 8);
+      out.addByte(contentBytes.length & 0xFF);
+    } else {
+      out.addByte(_tlvContent);
+      out.addByte(contentBytes.length);
+    }
     out.add(contentBytes);
     return out.toBytes();
   }

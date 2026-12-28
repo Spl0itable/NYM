@@ -547,6 +547,7 @@ class ApiClient {
   /// Turns on WS-first storage with HTTP fallback (call once at boot); [factory] is for tests.
   void activateApiSocket({ApiSocketFactory? factory}) {
     _socketEnabled = true;
+    _openFactory = factory;
     if (factory != null && _socket == null && _injectedSocket == null) {
       _socket = ApiSocket(
         url: _apiSocketUri(),
@@ -589,9 +590,20 @@ class ApiClient {
         );
   }
 
+  ApiSocket? _openSocket;
+
+  ApiSocket _ensureOpenSocket() => _openSocket ??= ApiSocket(
+        url: _apiSocketUri(),
+        factory: _openFactory ?? _socketFactory ?? defaultApiSocketFactory,
+        onTraffic: _trackApiData,
+      );
+
+  ApiSocketFactory? _openFactory;
+
   Future<void> sendCover(String pad) async {
-    final socket = _socket;
-    if (!_socketEnabled || socket == null) return;
+    if (!_socketEnabled) return;
+    final socket = _ensureOpenSocket();
+    await socket.ensureConnected();
     await socket.request('pm-cover', {'pad': pad});
   }
 
@@ -608,11 +620,12 @@ class ApiClient {
     final authBuilder = _apiSocketAuthBuilder;
     if (authed && authBuilder == null) return null;
     try {
-      final socket = _ensureSocketObject();
-      // Authenticate whenever an identity exists, even for public reads, so an upgrade doesn't orphan pending reads.
+      final socket = authed || _injectedSocket != null
+          ? _ensureSocketObject()
+          : _ensureOpenSocket();
       Map<String, dynamic>? authEvent;
-      if (authBuilder != null && !socket.isAuthenticated) {
-        authEvent = await authBuilder();
+      if (authed && !socket.isAuthenticated) {
+        authEvent = await authBuilder!();
         // Signing failed: skip the socket for this request too.
         if (authEvent == null) return null;
       }
@@ -1345,6 +1358,7 @@ class ApiClient {
 
   void dispose() {
     _socket?.dispose();
+    _openSocket?.dispose();
     _client.close();
   }
 }

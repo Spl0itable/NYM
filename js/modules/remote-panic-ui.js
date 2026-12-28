@@ -3,6 +3,7 @@
     const NT = () => window.NostrTools;
     const ENABLED_KEY = 'nym_remote_panic';
     const CLEAR_KEY = 'nym_panic_clear_pending';
+    const STAMPED = ['settings-set', 'settings-fs-set', 'profile-set', 'pm-put', 'pm-keep', 'schedule-add', 'switch-set', 'switch-checkin'];
     const DELETED_NOTICE_KEY = 'nymnotice:deleted';
     const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
     const nowSec = () => Math.floor(Date.now() / 1000);
@@ -180,20 +181,45 @@
             return true;
         },
 
+        _remotePanicClearPending() {
+            try { return localStorage.getItem(CLEAR_KEY) === '1'; } catch (_) { return false; }
+        },
+
+        _remotePanicClear() {
+            if (this._remotePanicClearing) return this._remotePanicClearing;
+            this._remotePanicClearing = this._storageApiRequest('panic-clear', {}).then(() => {
+                try { localStorage.removeItem(CLEAR_KEY); } catch (_) { }
+                return true;
+            }, () => false).finally(() => { this._remotePanicClearing = null; });
+            return this._remotePanicClearing;
+        },
+
+        remotePanicStamp(action, extra) {
+            const loginAt = STAMPED.includes(action) ? this.remotePanicLoginAt() : null;
+            return loginAt ? Object.assign({}, extra, { loginAt }) : extra;
+        },
+
+        remotePanicRefused() {
+            if (this._remotePanicRefusing) return this._remotePanicRefusing;
+            const pubkey = this.pubkey;
+            this._remotePanicRefusing = (async () => {
+                if (this._panicking || this._deletingAccount || this._remotePanicWiping || this._acctGoing) return false;
+                if (!this._remotePanicClearPending()) {
+                    if (await this.remotePanicCheck() !== false) return false;
+                    if (this._panicking || this._deletingAccount || this._remotePanicWiping || this.pubkey !== pubkey) return false;
+                }
+                return this._remotePanicClear();
+            })().catch(() => false).finally(() => { this._remotePanicRefusing = null; });
+            return this._remotePanicRefusing;
+        },
+
         async remotePanicCheck() {
             if (!this.pubkey || this._panicking || this._remotePanicWiping || this._acctGoing) return null;
             if (this._remotePanicChecking) return null;
             this._remotePanicChecking = true;
             try {
                 this._remotePanicEnsureLogin();
-                let pending = false;
-                try { pending = localStorage.getItem(CLEAR_KEY) === '1'; } catch (_) { }
-                if (pending) {
-                    try {
-                        await this._storageApiRequest('panic-clear', {});
-                        try { localStorage.removeItem(CLEAR_KEY); } catch (_) { }
-                    } catch (_) { }
-                }
+                if (this._remotePanicClearPending()) await this._remotePanicClear();
                 const pubkey = this.pubkey;
                 let data;
                 try { data = await this._storageApiRequest('panic-check', {}); } catch (_) { return null; }

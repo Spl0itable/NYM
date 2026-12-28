@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../ecash/ecash_sheet.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../models/message.dart';
@@ -237,6 +238,10 @@ class _ZapBadgeState extends ConsumerState<ZapBadge>
     final lnAddr =
         await controller.resolveLightningAddressForZap(message.pubkey);
     if (lnAddr == null || lnAddr.isEmpty) {
+      if (context.mounted &&
+          EcashSheet.openZap(context, message.pubkey, messageId: message.id)) {
+        return;
+      }
       showToast(tr(
           '@{nym} cannot receive zaps (no lightning address set)',
           {'nym': baseNym}));

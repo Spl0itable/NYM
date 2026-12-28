@@ -1416,7 +1416,7 @@ Object.assign(NYM.prototype, {
     async _pmSignalWrapAsync(rumor, recipientPubkey, sk) {
         const plan = typeof this.pqPmPlan === 'function' ? this.pqPmPlan(recipientPubkey) : null;
         return plan && plan.kemPk
-            ? this.pqWrapForPeerAsync(plan.pq2, rumor, sk || this.privkey, recipientPubkey, plan.kemPk, null)
+            ? this.pqWrapForPeerAsync(plan.pq2, rumor, sk || this.privkey, recipientPubkey, plan.kemPk, null, null, typeof this.fsKeyFor === 'function' ? this.fsKeyFor(recipientPubkey) : null)
             : this.nip59WrapEventAsync(rumor, sk || this.privkey, recipientPubkey, null);
     },
 
@@ -2252,16 +2252,17 @@ Object.assign(NYM.prototype, {
     },
 
     // The layered wrap; only the framing differs.
-    async pq2Nip59WrapEventAsync(event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs = null, extraTags = null) {
+    async pq2Nip59WrapEventAsync(event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs = null, extraTags = null, fs = null) {
         const args = [event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs ?? null];
-        if (Array.isArray(extraTags) && extraTags.length) args.push(extraTags);
+        if (fs) args.push(extraTags || null, null, fs);
+        else if (Array.isArray(extraTags) && extraTags.length) args.push(extraTags);
         return this._cryptoCall('pq2Nip59Wrap', args, () => window.NymCrypto.pq2Nip59Wrap(...args));
     },
 
     // `usePq2` comes from the recipient's announcement, never from a guess.
-    async pqWrapForPeerAsync(usePq2, event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs = null, extraTags = null) {
+    async pqWrapForPeerAsync(usePq2, event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs = null, extraTags = null, fs = null) {
         return usePq2
-            ? this.pq2Nip59WrapEventAsync(event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs, extraTags)
+            ? this.pq2Nip59WrapEventAsync(event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs, extraTags, fs)
             : this.pqNip59WrapEventAsync(event, senderPrivateKey, recipientPublicKey, recipientKemPublicKey, expirationTs, extraTags);
     },
 
@@ -2312,7 +2313,7 @@ Object.assign(NYM.prototype, {
         return signed;
     },
 
-    async signerWrapAsync(event, recipientPublicKey, recipientKemPublicKey = null, pq2 = false, expirationTs = null, extraTags = null, stamp = null) {
+    async signerWrapAsync(event, recipientPublicKey, recipientKemPublicKey = null, pq2 = false, expirationTs = null, extraTags = null, stamp = null, fs = null) {
         const signer = this._signerOps();
         if (!signer) throw new Error('No signer for this login');
         const when = typeof stamp === 'function' ? stamp : () => this.randomNow();
@@ -2325,24 +2326,26 @@ Object.assign(NYM.prototype, {
         const sealJson = JSON.stringify(seal);
         const ephSk = NT.generateSecretKey();
         const content = recipientKemPublicKey
-            ? (pq2
-                ? window.NymCrypto.pq2Encrypt(sealJson, ephSk, recipientPublicKey, recipientKemPublicKey)
+            ? (pq2 && fs ? window.NymCrypto.pq3Seal(NT.nip44.encrypt(sealJson, NT.nip44.getConversationKey(ephSk, recipientPublicKey)), ephSk, recipientPublicKey, fs)
+                : pq2 ? window.NymCrypto.pq2Encrypt(sealJson, ephSk, recipientPublicKey, recipientKemPublicKey)
                 : window.NymCrypto.pqEncrypt(sealJson, ephSk, recipientPublicKey, recipientKemPublicKey))
             : NT.nip44.encrypt(sealJson, NT.nip44.getConversationKey(ephSk, recipientPublicKey));
         const wrap = { kind: 1059, content, created_at: when(), tags: [['p', recipientPublicKey]] };
         if (Array.isArray(extraTags)) for (const t of extraTags) wrap.tags.push(t);
         if (expirationTs) wrap.tags.push(['expiration', String(expirationTs)]);
-        return NT.finalizeEvent(wrap, ephSk);
+        const sealed = NT.finalizeEvent(wrap, ephSk);
+        if (fs) this.fsNoteSeal(sealed, seal);
+        return sealed;
     },
 
-    async wrapAsSenderAsync(me, event, recipientPublicKey, recipientKemPublicKey = null, usePq2 = false, expirationTs = null, extraTags = null) {
+    async wrapAsSenderAsync(me, event, recipientPublicKey, recipientKemPublicKey = null, usePq2 = false, expirationTs = null, extraTags = null, fs = null) {
         if (me && me.sk) {
             return recipientKemPublicKey
-                ? this.pqWrapForPeerAsync(usePq2, event, me.sk, recipientPublicKey, recipientKemPublicKey, expirationTs, extraTags)
+                ? this.pqWrapForPeerAsync(usePq2, event, me.sk, recipientPublicKey, recipientKemPublicKey, expirationTs, extraTags, fs)
                 : this.nip59WrapEventAsync(event, me.sk, recipientPublicKey, expirationTs, extraTags);
         }
         if (me && me.pubkey && me.pubkey !== this.pubkey) throw new Error('No key for this identity');
-        return this.signerWrapAsync(event, recipientPublicKey, recipientKemPublicKey, usePq2, expirationTs, extraTags);
+        return this.signerWrapAsync(event, recipientPublicKey, recipientKemPublicKey, usePq2, expirationTs, extraTags, null, fs);
     },
 
     requestUserProfile(pubkey) {
@@ -2671,7 +2674,7 @@ Object.assign(NYM.prototype, {
             if (originalKind === 1059 && this._pmArchiveAllowed && this._pmArchiveAllowed()) {
                 const ids = new Set([messageId]);
                 const wraps = this._giftWrapsForSharedId && this._giftWrapsForSharedId.get(messageId);
-                if (wraps) for (const w of wraps) ids.add(w);
+                if (wraps) for (const w of wraps) if (this._selfWrapIds && this._selfWrapIds.has(w)) ids.add(w);
                 this._storageApiRequest('pm-delete', { ids: Array.from(ids) }).catch(() => { });
             }
         } catch (_) { }
@@ -2719,26 +2722,10 @@ Object.assign(NYM.prototype, {
             if (typeof this.persistDedupSets === 'function') this.persistDedupSets();
             if (this.pendingQuote && typeof this._refreshPendingQuote === 'function') this._refreshPendingQuote();
 
-            // Delete every gift-wrap event id sent for this shared id so relays drop them from storage.
             if (originalKind === 1059 && this._giftWrapsForSharedId) {
                 const wrapIds = this._giftWrapsForSharedId.get(messageId);
-                if (wrapIds && wrapIds.size > 0) {
-                    for (const wrapId of wrapIds) {
-                        if (wrapId === messageId) continue;
-                        if (this.deletedEventIds.has(wrapId)) continue;
-                        const wrapEvent = {
-                            kind: 5,
-                            created_at: Math.floor(Date.now() / 1000),
-                            tags: [['e', wrapId], ['k', '1059']],
-                            content: '',
-                            pubkey: this.pubkey
-                        };
-                        try {
-                            const signedWrapDelete = await this.signEvent(wrapEvent);
-                            this.sendToRelay(['EVENT', signedWrapDelete]);
-                            this.deletedEventIds.add(wrapId);
-                        } catch (_) { }
-                    }
+                if (wrapIds) {
+                    for (const wrapId of wrapIds) this.deletedEventIds.add(wrapId);
                     this._giftWrapsForSharedId.delete(messageId);
                 }
             }

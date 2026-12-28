@@ -19,6 +19,8 @@ bool get shopPurchasesDisabled {
 /// Same answer as [shopPurchasesDisabled]; separate so each surface can change independently.
 bool get botCreditPurchasesDisabled => shopPurchasesDisabled;
 
+const String kPurchasesFinalNote = 'Purchases are final and non-refundable.';
+
 final RegExp _kSelling = RegExp(
     r'\?buy|\bbuy\b|\bbought\b|top up|purchas|web app|browser',
     caseSensitive: false);

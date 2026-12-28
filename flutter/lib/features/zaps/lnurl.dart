@@ -116,6 +116,49 @@ class Lnurl {
     }
   }
 
+  static Future<LnInvoice> fetchPrivateInvoice({
+    required LnurlPayParams params,
+    required int amountSats,
+    required List<String> relays,
+    String comment = '',
+    http.Client? client,
+    ApiClient? api,
+  }) async {
+    final plain = await fetchInvoice(
+      params: params,
+      amountSats: amountSats,
+      comment: comment,
+      client: client,
+      api: api,
+    );
+    if (plain.verify != null ||
+        !params.allowsNostr ||
+        params.nostrPubkey == null) {
+      return plain;
+    }
+    final blind =
+        ZapLogic.blindZapRequest(amountSats: amountSats, relays: relays);
+    try {
+      final invoice = await fetchInvoice(
+        params: params,
+        amountSats: amountSats,
+        comment: comment,
+        zapRequest: blind.request,
+        client: client,
+        api: api,
+      );
+      return LnInvoice(
+        pr: invoice.pr,
+        verify: invoice.verify,
+        providerPubkey: invoice.providerPubkey,
+        amountSats: invoice.amountSats,
+        receiptFor: blind.receiptFor,
+      );
+    } catch (_) {
+      return plain;
+    }
+  }
+
   /// Polls the LUD-21 `verify` URL once; true when settled.
   static Future<bool> checkPaid(String verifyUrl,
       {http.Client? client, ApiClient? api}) async {
@@ -169,6 +212,7 @@ class LnInvoice {
     this.verify,
     this.providerPubkey,
     required this.amountSats,
+    this.receiptFor,
   });
   final String pr;
   final String? verify;
@@ -176,6 +220,8 @@ class LnInvoice {
   /// Provider's Nostr pubkey, for backend NIP-57 receipt validation.
   final String? providerPubkey;
   final int amountSats;
+
+  final String? receiptFor;
 
   /// Lowercased bolt11, the canonical zap dedup key.
   String get dedupKey => pr.toLowerCase();

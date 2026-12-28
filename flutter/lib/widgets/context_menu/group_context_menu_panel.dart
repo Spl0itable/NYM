@@ -513,7 +513,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
     final canAdd = group.canAddMembers(self);
     final rows = <Widget>[];
 
-    rows.add(_ActionRow(
+    rows.add(CtxActionRow(
       svg: NymIcons.shareNodes,
       label: tr('Share group'),
       color: c.text,
@@ -522,40 +522,40 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
     ));
 
     if (iCanAdminister) {
-      rows.add(_ActionRow(
+      rows.add(CtxActionRow(
         svg: NymIcons.ctxEdit,
         label: tr('Edit Group Name'),
         color: c.text,
         onTap: () => _editName(group),
       ));
-      rows.add(_ActionRow(
+      rows.add(CtxActionRow(
         svg: NymIcons.groupEditDescription,
         label: tr('Edit Description'),
         color: c.text,
         onTap: () => _editDescription(group),
       ));
-      rows.add(_ActionRow(
+      rows.add(CtxActionRow(
         svg: NymIcons.groupChangeAvatar,
         label: tr('Change Avatar'),
         color: c.text,
         onTap: () => _changeImage(group, avatar: true),
       ));
       if ((group.avatar ?? '').isNotEmpty) {
-        rows.add(_ActionRow(
+        rows.add(CtxActionRow(
           svg: NymIcons.groupRemoveAvatar,
           label: tr('Remove Avatar'),
           color: c.text,
           onTap: () => _removeImage(group, avatar: true),
         ));
       }
-      rows.add(_ActionRow(
+      rows.add(CtxActionRow(
         svg: NymIcons.groupChangeBanner,
         label: tr('Change Banner'),
         color: c.text,
         onTap: () => _changeImage(group, avatar: false),
       ));
       if ((group.banner ?? '').isNotEmpty) {
-        rows.add(_ActionRow(
+        rows.add(CtxActionRow(
           svg: NymIcons.groupRemoveBanner,
           label: tr('Remove Banner'),
           color: c.text,
@@ -565,7 +565,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
     }
 
     if (iAmOwner && group.members.length > 1) {
-      rows.add(_ActionRow(
+      rows.add(CtxActionRow(
         svg: NymIcons.ctxTransferOwner,
         label: tr('Transfer Ownership'),
         color: c.text,
@@ -585,7 +585,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
       ));
       // Reset Invite Link shows only when invite joining is on.
       if (group.inviteEnabled) {
-        rows.add(_ActionRow(
+        rows.add(CtxActionRow(
           svg: NymIcons.groupResetInvite,
           label: tr('Reset Invite Link'),
           color: c.text,
@@ -611,7 +611,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
 
     // Owner, or any member when member invites are allowed.
     if (canAdd) {
-      rows.add(_ActionRow(
+      rows.add(CtxActionRow(
         svg: NymIcons.groupAddMembers,
         label: tr('Add Members'),
         color: c.text,
@@ -638,7 +638,7 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
         ));
         continue;
       }
-      rows.add(_ActionRow(
+      rows.add(CtxActionRow(
         key: ValueKey(item.key),
         svg: item.svg,
         label: item.label,
@@ -657,20 +657,20 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
       ));
     }
 
-    rows.add(_ActionRow(
+    rows.add(CtxActionRow(
       svg: ChatToolIcons.media,
       label: tr('Media, files & links'),
       color: c.text,
       onTap: () => _openChatTool(group, media: true),
     ));
-    rows.add(_ActionRow(
+    rows.add(CtxActionRow(
       svg: ChatToolIcons.exportChat,
       label: tr('Export chat'),
       color: c.text,
       onTap: () => _openChatTool(group, media: false),
     ));
 
-    rows.add(_ActionRow(
+    rows.add(CtxActionRow(
       svg: NymIcons.groupLeave,
       label: tr('Leave Group'),
       color: c.danger,
@@ -1118,8 +1118,8 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
   }
 }
 
-class _ActionRow extends StatefulWidget {
-  const _ActionRow({
+class CtxActionRow extends StatefulWidget {
+  const CtxActionRow({
     super.key,
     required this.svg,
     required this.label,
@@ -1136,10 +1136,10 @@ class _ActionRow extends StatefulWidget {
   final bool touchMin;
 
   @override
-  State<_ActionRow> createState() => _ActionRowState();
+  State<CtxActionRow> createState() => _CtxActionRowState();
 }
 
-class _ActionRowState extends State<_ActionRow> {
+class _CtxActionRowState extends State<CtxActionRow> {
   bool _hover = false;
 
   @override

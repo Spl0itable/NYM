@@ -32,10 +32,11 @@ int nymsListOnlineCount(Iterable<User> users, int nowMs) => users.where((u) {
       final st = nymStatus(u, nowMs);
       if (st == UserStatus.hidden || st == UserStatus.offline) return false;
       return kVerifiedBotPubkeys.contains(u.pubkey) ||
+          u.isShownSelf ||
           lastSeenIsActive(u.lastSeen, nowMs);
     }).length;
 
-int channelOnlineNymsCount(
+Iterable<User> channelOnlineNyms(
   Iterable<User> users,
   String channelKey, {
   required int nowMs,
@@ -47,4 +48,17 @@ int channelOnlineNymsCount(
       if (isPersonHidden(u)) return false;
       if (nymStatus(u, nowMs) == UserStatus.hidden) return false;
       return u.onlineIn(channelKey, nowMs);
-    }).length;
+    });
+
+int channelOnlineNymsCount(
+  Iterable<User> users,
+  String channelKey, {
+  required int nowMs,
+  required String? selfPubkey,
+  required bool Function(User u) isPersonHidden,
+}) =>
+    channelOnlineNyms(users, channelKey,
+            nowMs: nowMs,
+            selfPubkey: selfPubkey,
+            isPersonHidden: isPersonHidden)
+        .length;

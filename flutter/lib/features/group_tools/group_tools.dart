@@ -79,9 +79,9 @@ class GroupToolsStrings {
   static const String slowmodeWait =
       'Slowmode is on. You can send again in {time}.';
   static const String groupsNeedNet =
-      "Encrypted groups don't travel over the Bluetooth mesh. Connect to the internet to use this.";
+      'This needs an internet connection. Group messages can still travel over the mesh.';
   static const String callNeedsNet =
-      "Call links need an internet connection. Calls don't run over the Bluetooth mesh.";
+      'Call links need an internet connection. You can still call people nearby from your chat with them.';
   static const String noPublicLocation =
       "Location can't be shared in public channels.";
   static const String locationNeedsNet =

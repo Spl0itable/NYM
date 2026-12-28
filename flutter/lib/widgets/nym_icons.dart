@@ -85,6 +85,13 @@ class NymIcons {
       '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>'
       '<path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
 
+  static const String wallet =
+      '<svg viewBox="0.5 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+      'stroke-linecap="round" stroke-linejoin="round">'
+      '<path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/>'
+      '<path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>'
+      '<path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg>';
+
   static const String store =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
       'stroke-linecap="round" stroke-linejoin="round">'
@@ -140,6 +147,14 @@ class NymIcons {
       '<path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/>'
       '<path d="M18 8a6 6 0 0 0-9.33-5"/>'
       '<line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+  static const String people =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+      'stroke-linecap="round" stroke-linejoin="round">'
+      '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
+      '<circle cx="9" cy="7" r="4"/>'
+      '<path d="M23 21v-2a4 4 0 0 0-3-3.87"/>'
+      '<path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
 
   static const String groupGlyph =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" '
@@ -253,6 +268,12 @@ class NymIcons {
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">'
       '<circle cx="11" cy="11" r="8"/>'
       '<path d="m21 21-4.35-4.35"/></svg>';
+
+  static const String clock =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+      'stroke-linecap="round" stroke-linejoin="round">'
+      '<circle cx="12" cy="12" r="10"/>'
+      '<polyline points="12 6 12 12 16 14"/></svg>';
 
   static const String plus =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">'

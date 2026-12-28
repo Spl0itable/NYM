@@ -169,13 +169,18 @@ class _NymAvatarState extends State<NymAvatar> {
 
   Widget _avatar(BuildContext context, double side) {
     final decode = widget.size;
-    // A mesh-transferred avatar wins so Bluetooth-only peers still show their real picture.
     return ValueListenableBuilder<int>(
       valueListenable: MeshAvatarRegistry.instance.revision,
       builder: (context, _, _) {
         final meshBytes = MeshAvatarRegistry.instance.bytesFor(widget.seed);
-        if (meshBytes != null && !isAvifData(meshBytes)) {
-          return _round(
+        if (meshBytes == null || isAvifData(meshBytes)) {
+          return _buildNetwork(context, side, decode, null);
+        }
+        return _buildNetwork(
+          context,
+          side,
+          decode,
+          _round(
             Image.memory(
               meshBytes,
               width: side,
@@ -187,18 +192,19 @@ class _NymAvatarState extends State<NymAvatar> {
                       MediaQuery.devicePixelRatioOf(context) *
                       1.5)
                   .ceil(),
-              errorBuilder: (_, _, _) => widget.fallback ?? _identicon(context, side),
+              errorBuilder: (_, _, _) =>
+                  widget.fallback ?? _identicon(context, side),
             ),
-          );
-        }
-        return _buildNetwork(context, side, decode);
+          ),
+        );
       },
     );
   }
 
-  Widget _buildNetwork(BuildContext context, double side, double decode) {
+  Widget _buildNetwork(
+      BuildContext context, double side, double decode, Widget? mesh) {
     final proxied = proxiedAvatarUrl(widget.imageUrl);
-    final fallback = widget.fallback ?? _identicon(context, side);
+    final fallback = mesh ?? widget.fallback ?? _identicon(context, side);
     if (proxied == null) return fallback;
     if (widget.localOnly) {
       return FutureBuilder<Uint8List?>(
@@ -234,7 +240,7 @@ class _NymAvatarState extends State<NymAvatar> {
           decodeSize: decode,
           fit: BoxFit.cover,
           // Identicon while loading and after every source (proxy and raw) fails.
-          placeholder: widget.placeholder ?? fallback,
+          placeholder: mesh ?? widget.placeholder ?? fallback,
           errorChild: fallback,
         ),
       ),

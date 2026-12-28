@@ -5,7 +5,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../core/crypto/ml_kem.dart';
+import '../../core/crypto/nip44.dart' as nip44;
 import '../../core/crypto/pq.dart' as pq;
+import '../../core/crypto/pq_day.dart';
 
 /// The `d`/`t` tag identifying a post-quantum key announcement.
 const String pqDTag = 'nym-pq';
@@ -36,6 +38,7 @@ class PqDevice {
     required this.seenAt,
     this.postQuantumCapable = false,
     this.layeredCapable = false,
+    this.fsCapable = false,
   });
 
   final String id;
@@ -48,12 +51,15 @@ class PqDevice {
   /// Can open the layered format; older devices open only the combined one.
   final bool layeredCapable;
 
+  final bool fsCapable;
+
   Map<String, dynamic> toJson() => {
         'id': id,
-        'ver': version,
+        if (version.isNotEmpty) 'ver': version,
         'ts': seenAt,
         'pq': postQuantumCapable ? 1 : 0,
         'pq2': layeredCapable ? 1 : 0,
+        'fs': fsCapable ? 1 : 0,
       };
 
   static PqDevice? fromJson(dynamic raw) {
@@ -67,8 +73,54 @@ class PqDevice {
       postQuantumCapable: raw['pq'] == 1,
       // Absent on older builds, which open only the combined format.
       layeredCapable: raw['pq2'] == 1,
+      fsCapable: raw['fs'] == 1,
     );
   }
+}
+
+class PqRoster {
+  PqRoster._();
+
+  static Uint8List _key(Uint8List secret) => nip44.hkdfExtract(
+      Uint8List.fromList(utf8.encode('nym-pq-devices-v1')), secret);
+
+  static String seal(Uint8List secret, List<PqDevice> devices,
+      {Uint8List? nonce}) {
+    final text = jsonEncode([for (final d in devices) d.toJson()]);
+    final size = utf8.encode(text).length;
+    final pad = (size + 511) ~/ 512 * 512 - size;
+    return nip44.encrypt(text + ' ' * pad, _key(secret), nonce: nonce);
+  }
+
+  static List<PqDevice>? open(List<Uint8List> secrets, String sealed) {
+    for (final secret in secrets) {
+      try {
+        final list = jsonDecode(nip44.decrypt(sealed, _key(secret)));
+        if (list is List) return read(list);
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static List<PqDevice> read(List<dynamic> raw) =>
+      [for (final d in raw) ?PqDevice.fromJson(d)];
+
+  static List<PqDevice> merge(List<PqDevice> first, List<PqDevice> then) => {
+        for (final d in [...first, ...then].reversed) d.id: d,
+      }.values.toList();
+
+  static List<PqDevice> inTheOpen(List<PqDevice> devices) => [
+        for (final d in devices)
+          if (!d.postQuantumCapable || !d.layeredCapable || !d.fsCapable)
+            PqDevice(
+              id: d.id,
+              version: '',
+              seenAt: d.seenAt ~/ 86400 * 86400,
+              postQuantumCapable: d.postQuantumCapable,
+              layeredCapable: d.layeredCapable,
+              fsCapable: d.fsCapable,
+            ),
+      ];
 }
 
 /// A parsed kind-30078 `nym-pq` announcement.
@@ -78,12 +130,14 @@ class PqAnnouncement {
     required this.expiresAt,
     required this.epoch,
     this.devices = const [],
+    this.sealedDevices,
     this.retracted = false,
     this.version = 1,
     this.src,
     // Defaults describe a pre-split announcement: combined format only.
     this.acceptsLegacy = true,
     this.acceptsLayered = false,
+    this.fs,
   });
 
   /// Null when [retracted] or for a Nymchat client without post-quantum; still a valid Nymchat claim.
@@ -91,6 +145,8 @@ class PqAnnouncement {
   final int expiresAt;
   final int epoch;
   final List<PqDevice> devices;
+
+  final String? sealedDevices;
 
   /// Replaceable events can't be unpublished, so a retraction supersedes with an expired one.
   final bool retracted;
@@ -104,6 +160,8 @@ class PqAnnouncement {
   /// Payload formats this peer can open; layered-only means a signer login that can't open combined.
   final bool acceptsLegacy;
   final bool acceptsLayered;
+
+  final FsPublic? fs;
 
   /// Root-seeded needs both `v:2` and `src == "root"`; unknown `src` reads as legacy (spec §3).
   bool get rootSeeded => version >= 2 && src == 'root';
@@ -148,14 +206,9 @@ class PqAnnouncement {
     if ((hasPk1 && pk1 == null) || (hasPk2 && pk2 == null)) return null;
     final pk = pk2 ?? pk1;
 
-    final devices = <PqDevice>[];
     final rawDevices = decoded['devices'];
-    if (rawDevices is List) {
-      for (final d in rawDevices) {
-        final parsed = PqDevice.fromJson(d);
-        if (parsed != null) devices.add(parsed);
-      }
-    }
+    final devices =
+        rawDevices is List ? PqRoster.read(rawDevices) : const <PqDevice>[];
 
     final rawSrc = decoded['src'];
     return PqAnnouncement(
@@ -163,10 +216,12 @@ class PqAnnouncement {
       expiresAt: exp,
       epoch: decoded['epoch'] is int ? decoded['epoch'] as int : 0,
       devices: devices,
+      sealedDevices: decoded['dev'] is String ? decoded['dev'] as String : null,
       version: decoded['v'] is int ? decoded['v'] as int : 1,
       src: rawSrc is String ? rawSrc : null,
       acceptsLegacy: hasPk1,
       acceptsLayered: hasPk2,
+      fs: hasPk2 ? FsPublic.fromJson(decoded['fs']) : null,
     );
   }
 
@@ -176,9 +231,11 @@ class PqAnnouncement {
     required int expiresAt,
     required int epoch,
     required List<PqDevice> devices,
+    String? sealedDevices,
     bool rootSeeded = false,
     // Whether we can open the combined format (holds an nsec), which decides `pk`.
     bool legacyCapable = true,
+    FsPublic? fs,
   }) =>
       jsonEncode({
         'v': rootSeeded ? 2 : 1,
@@ -189,8 +246,10 @@ class PqAnnouncement {
         // `pk` means either format (nsec logins only); `pk2` layered only, so older peers send plain NIP-44 to signer logins.
         if (publicKey != null && legacyCapable) 'pk': pq.b64uEncode(publicKey),
         if (publicKey != null) 'pk2': pq.b64uEncode(publicKey),
+        if (publicKey != null && fs != null) 'fs': fs.toJson(),
         'exp': expiresAt,
         if (rootSeeded) 'src': 'root',
+        'dev': ?sealedDevices,
         'devices': [for (final d in devices) d.toJson()],
       });
 
@@ -209,7 +268,15 @@ class PqRegistry {
 
   final int maxEntries;
   final Map<String,
-      ({Uint8List? pk, int exp, int epoch, bool root, bool pq1, bool pq2})>
+      ({
+        Uint8List? pk,
+        int exp,
+        int epoch,
+        bool root,
+        bool pq1,
+        bool pq2,
+        FsPublic? fs
+      })>
       _keys = {};
 
   /// Ingests a verified author's announcement; keyless ones are recorded to mark Nymchat clients.
@@ -230,21 +297,24 @@ class PqRegistry {
     record(pubkey, ann.publicKey, ann.expiresAt, ann.epoch,
         rootSeeded: ann.rootSeeded,
         acceptsLegacy: ann.acceptsLegacy,
-        acceptsLayered: ann.acceptsLayered);
+        acceptsLayered: ann.acceptsLayered,
+        fs: ann.fs);
   }
 
   /// Records a key (our own too), enforcing the cap here; the earliest-recorded entry is evicted.
   void record(String pubkey, Uint8List? pk, int exp, int epoch,
       {bool rootSeeded = false,
       bool acceptsLegacy = true,
-      bool acceptsLayered = false}) {
+      bool acceptsLayered = false,
+      FsPublic? fs}) {
     _keys[pubkey] = (
       pk: pk,
       exp: exp,
       epoch: epoch,
       root: rootSeeded,
       pq1: acceptsLegacy,
-      pq2: acceptsLayered
+      pq2: acceptsLayered,
+      fs: fs
     );
     while (_keys.length > maxEntries) {
       _keys.remove(_keys.keys.first);
@@ -256,8 +326,15 @@ class PqRegistry {
   void clear() => _keys.clear();
 
   /// Live entry for a peer, or null; the single place expiry is enforced.
-  ({Uint8List? pk, int exp, int epoch, bool root, bool pq1, bool pq2})? _entry(
-      String pubkey, int nowSec) {
+  ({
+    Uint8List? pk,
+    int exp,
+    int epoch,
+    bool root,
+    bool pq1,
+    bool pq2,
+    FsPublic? fs
+  })? _entry(String pubkey, int nowSec) {
     final rec = _keys[pubkey];
     if (rec == null) return null;
     if (rec.exp <= nowSec) {
@@ -299,6 +376,12 @@ class PqRegistry {
     return e != null && e.pk != null && e.pq2;
   }
 
+  FsPublic? fsFor(String pubkey, {required int nowSec, required bool enabled}) {
+    if (!enabled) return null;
+    final e = _entry(pubkey, nowSec);
+    return e != null && e.pk != null && e.pq2 ? e.fs : null;
+  }
+
   /// Whether a peer provably runs Nymchat, regardless of either side's post-quantum setting.
   bool isKnownNymchatClient(String pubkey, {required int nowSec}) =>
       _entry(pubkey, nowSec) != null;
@@ -320,6 +403,7 @@ class PqRegistry {
               e.value.root ? 1 : 0,
               e.value.pq1 ? 1 : 0,
               e.value.pq2 ? 1 : 0,
+              if (e.value.fs != null) e.value.fs!.toJson(),
             ],
       };
 
@@ -348,7 +432,8 @@ class PqRegistry {
       record(entry.key, preSplit ? null : pk, exp, epoch,
           rootSeeded: v.length > 3 && v[3] == 1,
           acceptsLegacy: v.length > 4 ? v[4] == 1 : true,
-          acceptsLayered: v.length > 5 && v[5] == 1);
+          acceptsLayered: v.length > 5 && v[5] == 1,
+          fs: v.length > 6 ? FsPublic.fromJson(v[6]) : null);
     }
   }
 }
@@ -369,6 +454,19 @@ class PqLookupLimiter {
     } else {
       _misses[pubkey] = (atMs: nowMs, answered: answered);
     }
+  }
+
+  final Map<String, ({int atMs, bool answered})> _fresh = {};
+
+  void recordFresh(String pubkey, {required bool answered, required int nowMs}) {
+    _fresh[pubkey] = (atMs: nowMs, answered: answered);
+  }
+
+  bool freshDue(String pubkey, {required int nowMs}) {
+    final last = _fresh[pubkey];
+    if (last == null) return true;
+    final wait = last.answered ? pqLookupRefetch : pqLookupRetrySoon;
+    return nowMs - last.atMs >= wait.inMilliseconds;
   }
 
   int? missedAt(String pubkey) => _misses[pubkey]?.atMs;
@@ -454,6 +552,7 @@ class PqPolicy {
     required int nowSec,
     bool capable = false,
     bool layered = false,
+    bool fs = false,
     int max = 16,
   }) {
     final out = [
@@ -464,7 +563,8 @@ class PqPolicy {
           version: version,
           seenAt: nowSec,
           postQuantumCapable: capable,
-          layeredCapable: layered),
+          layeredCapable: layered,
+          fsCapable: fs),
     ];
     out.sort((a, b) => b.seenAt.compareTo(a.seenAt));
     return out.length > max ? out.sublist(0, max) : out;
@@ -480,6 +580,19 @@ class PqPolicy {
       if (d.id == selfDeviceId) continue;
       if ((nowSec - d.seenAt) >= pqDeviceStale.inSeconds) continue;
       if (!d.postQuantumCapable) return false;
+    }
+    return true;
+  }
+
+  static bool allDevicesFs(
+    List<PqDevice> devices,
+    String selfDeviceId, {
+    required int nowSec,
+  }) {
+    for (final d in devices) {
+      if (d.id == selfDeviceId) continue;
+      if ((nowSec - d.seenAt) >= pqDeviceStale.inSeconds) continue;
+      if (!d.fsCapable) return false;
     }
     return true;
   }

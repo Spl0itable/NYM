@@ -14,6 +14,7 @@ import '../../widgets/common/app_dialog.dart';
 import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/common/nym_label.dart';
 import '../../widgets/nym_icons.dart';
+import '../ecash/ecash_service.dart';
 import '../i18n/i18n.dart';
 import '../identity/modal_chrome.dart';
 import '../toasts/toast_center.dart';
@@ -66,23 +67,27 @@ String accountKeyText(String method) => method == 'nip46' ||
     : tr('Its key is stored only on this device: back up the nsec '
         'first or you lose this identity.');
 
-String accountRemoveText(AccountEntry a, String landing) => [
+String accountRemoveText(AccountEntry a, String landing,
+        {String pocket = ''}) =>
+    [
       tr('Remove {nym} from this device? Its messages, settings and caches '
           'on this device are deleted.',
           {'nym': isolateNymLabel(accountDisplayName(a))}),
       accountKeyText(a.method),
+      pocket,
       landing,
     ].where((p) => p.isNotEmpty).join('\n\n');
 
-String accountLogoutAllText(AccountIndex index) {
+String accountLogoutAllText(AccountIndex index, {String pocket = ''}) {
   final welcome = tr('You will return to the welcome screen.');
   final all = index.visible;
-  if (all.length == 1) return accountRemoveText(all.first, welcome);
+  if (all.length == 1) return accountRemoveText(all.first, welcome, pocket: pocket);
   return [
     tr('Log out of all {n} identities? Every identity and its data on this '
         'device is deleted. Back up any nsec you need first.',
         {'n': all.length}),
     all.map(accountDisplayName).join('\n'),
+    pocket,
     welcome,
   ].where((p) => p.isNotEmpty).join('\n\n');
 }
@@ -280,12 +285,16 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
     final api = _api;
     if (api == null) return;
     final nsec = await _nsecFor(a);
+    final pocket = a.id == api.changes.value.active
+        ? await ref.read(ecashProvider).leaveLine()
+        : '';
     if (!mounted) return;
     final index = api.changes.value;
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => _RemoveAccountDialog(
-        message: accountRemoveText(a, accountLandingText(index, a.id)),
+        message: accountRemoveText(a, accountLandingText(index, a.id),
+            pocket: pocket),
         nsec: nsec,
       ),
     );
@@ -298,9 +307,11 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
   Future<void> _logoutAll() async {
     final api = _api;
     if (api == null) return;
+    final pocket = await ref.read(ecashProvider).leaveLine();
+    if (!mounted) return;
     final ok = await showAppConfirm(
       context,
-      accountLogoutAllText(api.changes.value),
+      accountLogoutAllText(api.changes.value, pocket: pocket),
       title: tr('Log out of all identities'),
       okLabel: tr('Log out of all identities'),
       danger: true,

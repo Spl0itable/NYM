@@ -156,6 +156,102 @@
         return dec.decode(NT()._chacha20poly1305(k.key, k.nonce, k.aad).decrypt(outer));
     }
 
+    const PQ3_PREFIX = 'pq3.';
+    const FS_DAY_SEC = 86400;
+
+    function isPq3Payload(content) {
+        return typeof content === 'string' && content.startsWith(PQ3_PREFIX);
+    }
+
+    function pq3Day(content) {
+        const m = isPq3Payload(content) ? /^pq3\.(\d{1,6})\./.exec(content.slice(0, 12)) : null;
+        return m ? Number(m[1]) : -1;
+    }
+
+    function u32be(n) {
+        return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+    }
+
+    function fsIsChain(c) {
+        return !!c && typeof c.g === 'string' && /^[0-9a-f]{16}$/.test(c.g) && Number.isInteger(c.d) && c.d >= 0 && c.d < 1000000
+            && typeof c.c === 'string' && /^[A-Za-z0-9_-]{43}$/.test(c.c);
+    }
+
+    function fsNewChain(day, bytes, id) {
+        const c = bytes || crypto.getRandomValues(new Uint8Array(32));
+        const g = id || Array.from(crypto.getRandomValues(new Uint8Array(8))).map(b => b.toString(16).padStart(2, '0')).join('');
+        return { g, d: day, c: b64uEncode(c) };
+    }
+
+    function fsAdvance(chain, day) {
+        if (!fsIsChain(chain)) throw new Error('bad chain');
+        if (day <= chain.d) return chain;
+        if (day - chain.d > 4000) throw new Error('chain too far behind');
+        const T = NT();
+        let c = b64uDecode(chain.c);
+        for (let d = chain.d; d < day; d++) c = T._hkdfExpand(T._sha256, c, enc.encode('nymchat-fs/next'), 32);
+        return { ...chain, d: day, c: b64uEncode(c) };
+    }
+
+    function fsDayKeys(chain, day) {
+        if (day < chain.d) return null;
+        const T = NT();
+        const c = b64uDecode(fsAdvance(chain, day).c);
+        const kem = pqKeygen(T._hkdfExpand(T._sha256, c, enc.encode('nymchat-fs/kem'), 64));
+        const sk = T._hkdfExpand(T._sha256, c, enc.encode('nymchat-fs/ec'), 32);
+        return { d: day, kemSk: kem.secretKey, kemPk: kem.publicKey, sk, pk: T.getPublicKey(sk) };
+    }
+
+    function pq3LayerKeys(kemSs, ecX, day, kemCt, recipKemPk, recipEcPkHex, wrapPkHex, recipPkHex) {
+        const T = NT();
+        const info = concatBytes(
+            enc.encode('nymchat-pq3'), hexToBytes(wrapPkHex), hexToBytes(recipPkHex), u32be(day),
+            kemCt, recipKemPk, hexToBytes(recipEcPkHex)
+        );
+        const prk = T._hkdfExtract(T._sha256, concatBytes(kemSs, ecX), enc.encode('nymchat-pq3-v1'));
+        return {
+            key: T._hkdfExpand(T._sha256, prk, concatBytes(info, enc.encode('key')), 32),
+            nonce: T._hkdfExpand(T._sha256, prk, concatBytes(info, enc.encode('nonce')), 12),
+            aad: info
+        };
+    }
+
+    function pq3Seal(inner, wrapSk, recipPkHex, fs) {
+        const kem = MK();
+        if (!kem) throw new Error('ml-kem unavailable');
+        if (!fs || !(fs.k instanceof Uint8Array) || fs.k.length !== PQ_KEM_PK_LEN || !/^[0-9a-f]{64}$/.test(fs.x) || !Number.isInteger(fs.d)) throw new Error('bad day key');
+        const { cipherText, sharedSecret } = kem.encapsulate(fs.k);
+        const k = pq3LayerKeys(sharedSecret, ecdhSharedX(wrapSk, fs.x), fs.d, cipherText, fs.k, fs.x, NT().getPublicKey(wrapSk), recipPkHex);
+        const outer = NT()._chacha20poly1305(k.key, k.nonce, k.aad).encrypt(enc.encode(inner));
+        return PQ3_PREFIX + fs.d + '.' + b64uEncode(cipherText) + '.' + b64uEncode(outer);
+    }
+
+    function pq3Open(content, wrapPkHex, recipPkHex, day) {
+        const kem = MK();
+        if (!kem) throw new Error('ml-kem unavailable');
+        const parts = content.split('.');
+        if (!isPq3Payload(content) || parts.length !== 4 || pq3Day(content) !== day.d) throw new Error('malformed pq3 payload');
+        const cipherText = b64uDecode(parts[2]);
+        if (cipherText.length !== PQ_KEM_CT_LEN) throw new Error('bad ml-kem ciphertext');
+        const k = pq3LayerKeys(kem.decapsulate(cipherText, day.kemSk), ecdhSharedX(day.sk, wrapPkHex), day.d, cipherText, day.kemPk, day.pk, wrapPkHex, recipPkHex);
+        return dec.decode(NT()._chacha20poly1305(k.key, k.nonce, k.aad).decrypt(b64uDecode(parts[3])));
+    }
+
+    function pq3OpenAny(content, wrapPkHex, recipPkHex, days) {
+        for (const day of days || []) {
+            try { return pq3Open(content, wrapPkHex, recipPkHex, day); } catch (_) { }
+        }
+        throw new Error('no day key opens this');
+    }
+
+    function fsKeepWrap(event, seal, recipientKemPk) {
+        const T = NT();
+        const p = (event.tags || []).find(t => Array.isArray(t) && t[0] === 'p' && t[1]);
+        const ephSk = T.generateSecretKey();
+        const tags = (event.tags || []).filter(t => Array.isArray(t) && t[0] !== 'o').concat([['o', event.id]]);
+        return T.finalizeEvent({ kind: 1059, content: pq2Encrypt(JSON.stringify(seal), ephSk, p[1], recipientKemPk), created_at: event.created_at, tags }, ephSk);
+    }
+
     function pq2Encrypt(plaintext, senderSk, recipSecpPkHex, recipKemPk) {
         const T = NT();
         const inner = T.nip44.encrypt(plaintext, T.nip44.getConversationKey(senderSk, recipSecpPkHex));
@@ -170,7 +266,7 @@
     }
 
     // The seal's inner NIP-44 is the only part a signer must perform; the wrap uses an ephemeral key.
-    function pq2Nip59Wrap(event, sk, recipientPub, recipientKemPk, expirationTs, extraTags, atSec) {
+    function pq2Nip59Wrap(event, sk, recipientPub, recipientKemPk, expirationTs, extraTags, atSec, fs) {
         const T = NT();
         const rumor = { created_at: Math.floor(Date.now() / 1000), content: '', tags: [], ...event, pubkey: T.getPublicKey(sk) };
         rumor.id = T.getEventHash(rumor);
@@ -183,7 +279,9 @@
         const ephSk = T.generateSecretKey();
         const wrap = {
             kind: 1059,
-            content: pq2Encrypt(JSON.stringify(seal), ephSk, recipientPub, recipientKemPk),
+            content: fs
+                ? pq3Seal(T.nip44.encrypt(JSON.stringify(seal), T.nip44.getConversationKey(ephSk, recipientPub)), ephSk, recipientPub, fs)
+                : pq2Encrypt(JSON.stringify(seal), ephSk, recipientPub, recipientKemPk),
             created_at: randomNow(atSec),
             tags: [['p', recipientPub]],
             pubkey: T.getPublicKey(ephSk)
@@ -239,6 +337,27 @@
     }
 
     // Public, non-invertible tag identifying which root a record is about.
+    function pqDevicesKey(secret) {
+        const T = NT();
+        return T._hkdfExtract(T._sha256, secret, enc.encode('nym-pq-devices-v1'));
+    }
+
+    function pqSealDevices(secret, devices, nonce) {
+        const text = JSON.stringify(devices);
+        const size = enc.encode(text).length;
+        return NT().nip44.encrypt(text + ' '.repeat(Math.ceil(size / 512) * 512 - size), pqDevicesKey(secret), nonce);
+    }
+
+    function pqOpenDevices(secrets, sealed) {
+        for (const secret of secrets) {
+            try {
+                const list = JSON.parse(NT().nip44.decrypt(sealed, pqDevicesKey(secret)));
+                if (Array.isArray(list)) return list;
+            } catch (_) { }
+        }
+        return null;
+    }
+
     function pqRootFingerprint(rootBytes) {
         const T = NT();
         pqAssertRoot(rootBytes);
@@ -564,13 +683,22 @@
         const T = NT();
         const isV2 = (c) => typeof c === 'string' && c.startsWith('v2:');
         for (let i = 0; i < candidates.length; i++) {
-            const { sk, bitchat, selfId, kemSk, kemPk } = candidates[i];
+            const { sk, bitchat, selfId, kemSk, kemPk, fs } = candidates[i];
             try {
                 let seal, rumor, isBitchat = false, isPq = false;
-                if (isPq2Payload(event.content)) {
+                if (isPq3Payload(event.content)) {
+                    if (!Array.isArray(fs) || !fs.length) continue;
+                    seal = JSON.parse(T.nip44.decrypt(pq3OpenAny(event.content, event.pubkey, T.getPublicKey(sk), fs), convKey(sk, event.pubkey)));
+                    rumor = null;
+                    for (const kem of candidates.filter(c => c.sk === sk && c.kemSk && c.kemPk)) {
+                        if (rumor || !isPq2Payload(seal.content)) break;
+                        try { rumor = JSON.parse(pq2Decrypt(seal.content, seal.pubkey, { sk, kemSk: kem.kemSk, kemPk: kem.kemPk })); } catch (_) { }
+                    }
+                    if (!rumor) rumor = JSON.parse(T.nip44.decrypt(seal.content, convKey(sk, seal.pubkey, selfId)));
+                    isPq = true;
+                } else if (isPq2Payload(event.content)) {
                     if (!kemSk || !kemPk) continue;
                     const self = { sk, kemSk, kemPk };
-                    const selfPk = T.getPublicKey(sk);
                     seal = JSON.parse(pq2Decrypt(event.content, event.pubkey, self));
                     rumor = JSON.parse(isPq2Payload(seal.content)
                         ? pq2Decrypt(seal.content, seal.pubkey, self)
@@ -606,8 +734,10 @@
         pqNip59Wrap, pqEncrypt, pqDecrypt, pqConversationKey, isPqPayload,
         isPq2Payload, pq2Seal, pq2Open, pq2Encrypt, pq2Decrypt, pq2LayerKeys,
         pq2Nip59Wrap,
+        isPq3Payload, pq3Day, pq3Seal, pq3Open, pq3OpenAny, pq3LayerKeys,
+        fsIsChain, fsNewChain, fsAdvance, fsDayKeys, fsKeepWrap, FS_DAY_SEC,
         pqDeriveSeed, pqKeygen, pqKeypairFromPrivkey,
-        pqGenerateRoot, pqRootDeriveSeed, pqKeypairFromRoot, pqRootFingerprint,
+        pqSealDevices, pqOpenDevices, pqGenerateRoot, pqRootDeriveSeed, pqKeypairFromRoot, pqRootFingerprint,
         pqRootEncode, pqRootDecode, pqIsRoot,
         pqRootWrapPrf, pqRootUnwrapPrf,
         PQ_ROOT_HRP, PQ_ROOT_LEN,

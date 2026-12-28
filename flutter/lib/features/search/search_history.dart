@@ -31,9 +31,9 @@ const Map<String, String> kSearchHistoryStrings = {
   'clearAll': 'Clear recent searches',
   'removed': 'Removed from recent searches',
   'cleared': 'Recent searches cleared',
-  'settingLabel': 'Remember searches',
+  'settingLabel': 'Remember searches and viewed chats',
   'settingHint':
-      'Keep a list of your recent searches on this device so they can be suggested again. The list stays on this device, is separate for each identity, and is never sent anywhere. Turning this off clears it.',
+      'Keep a list of your recent searches and the chats you open on this device, so you can get back to them. The lists stay on this device, are separate for each identity, and are never sent anywhere. Turning this off clears them.',
 };
 
 class SearchHistoryKeys {

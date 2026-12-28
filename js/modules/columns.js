@@ -508,6 +508,11 @@ Object.assign(NYM.prototype, {
         this._cvRebuildHeaderDots();
     },
 
+    _cvNameTint(desc) {
+        if (desc.type === 'channel') return 'cv-name-channel';
+        return desc.type === 'pm' && typeof this._nickTint === 'function' ? this._nickTint(desc.pubkey) : '';
+    },
+
     _cvBuildColumnEl(col) {
         const el = document.createElement('div');
         el.className = 'cv-column';
@@ -1038,7 +1043,7 @@ Object.assign(NYM.prototype, {
                 const row = document.createElement('button');
                 row.className = 'cv-picker-row';
                 row.type = 'button';
-                row.innerHTML = `<span class="cv-picker-row-icon">${r.icon}</span><span class="cv-picker-row-label">${r.html || this.escapeHtml(r.label)}</span>`;
+                row.innerHTML = `<span class="cv-picker-row-icon">${r.icon}</span><span class="cv-picker-row-label ${this._cvNameTint(r.desc)}">${r.html || this.escapeHtml(r.label)}</span>`;
                 row.addEventListener('click', () => {
                     this.cvAddColumn(r.desc, { focus: true });
                     close();
@@ -1185,6 +1190,7 @@ Object.assign(NYM.prototype, {
             }
             row.className = 'cv-tab' + (col.id === this._cvFocusedId ? ' active' : '');
             const titleEl = row.querySelector('.cv-tab-title');
+            if (titleEl) titleEl.className = `cv-tab-title ${this._cvNameTint(col)}`.trim();
             const title = this._cvColTitleHtml(col);
             if (titleEl && titleEl.innerHTML !== title) titleEl.innerHTML = title;
             const ref = prev ? prev.nextSibling : listEl.firstChild;

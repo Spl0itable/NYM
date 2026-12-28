@@ -352,8 +352,8 @@ Object.assign(NYM.prototype, {
     const accountDbs = [];
     try {
       const A = window.NymAccounts;
-      if (A && typeof A.read === 'function') A.read().accounts.forEach((a) => accountDbs.push(A.dbName('nym-cache', a)));
-      if (A && typeof A.pageDb === 'function') accountDbs.push(A.pageDb('nym-cache'));
+      if (A && typeof A.read === 'function') A.read().accounts.forEach((a) => accountDbs.push(A.dbName('nym-cache', a), A.dbName('nym-mesh-store', a)));
+      if (A && typeof A.pageDb === 'function') accountDbs.push(A.pageDb('nym-cache'), A.pageDb('nym-mesh-store'));
     } catch (e) {}
 
     const ui = (opts && opts.ui) || this._panicShowOverlay();

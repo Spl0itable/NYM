@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../toasts/toast_model.dart';
+import '../wallet/pay_panel.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../widgets/chat/relative_time_ticker.dart';
@@ -151,7 +154,7 @@ class LnInvoiceChip extends StatelessWidget {
   }
 }
 
-class LnInvoiceSheet extends StatefulWidget {
+class LnInvoiceSheet extends ConsumerStatefulWidget {
   const LnInvoiceSheet({super.key, required this.invoice});
 
   final LnInvoiceInfo invoice;
@@ -171,10 +174,10 @@ class LnInvoiceSheet extends StatefulWidget {
   }
 
   @override
-  State<LnInvoiceSheet> createState() => _LnInvoiceSheetState();
+  ConsumerState<LnInvoiceSheet> createState() => _LnInvoiceSheetState();
 }
 
-class _LnInvoiceSheetState extends State<LnInvoiceSheet> {
+class _LnInvoiceSheetState extends ConsumerState<LnInvoiceSheet> {
   bool _copied = false;
   Timer? _copiedTimer;
 
@@ -268,49 +271,62 @@ class _LnInvoiceSheetState extends State<LnInvoiceSheet> {
                   Text(tr('Choose the amount in your wallet.'),
                       textAlign: TextAlign.center, style: dim),
                 ],
-                const SizedBox(height: 20),
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      border: Border.all(
-                          color: c.lightning.withValues(alpha: 0.3), width: 2),
-                      borderRadius: NymRadius.rsm,
+                PayPanel(
+                  pr: invoice.pr,
+                  byHand: [
+                    const SizedBox(height: 20),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          border: Border.all(
+                              color: c.lightning.withValues(alpha: 0.3), width: 2),
+                          borderRadius: NymRadius.rsm,
+                        ),
+                        child: QrImageView(
+                          data: invoice.pr,
+                          size: 220,
+                          padding: EdgeInsets.zero,
+                          backgroundColor: Colors.white,
+                        ),
+                      ),
                     ),
-                    child: QrImageView(
-                      data: invoice.pr,
-                      size: 220,
-                      padding: EdgeInsets.zero,
-                      backgroundColor: Colors.white,
+                    const SizedBox(height: 20),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: c.subtleFill,
+                        border: Border.all(
+                            color: c.lightning.withValues(alpha: 0.3)),
+                        borderRadius: NymRadius.rsm,
+                      ),
+                      child: Text(
+                        invoice.pr,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: c.textDim, fontSize: 12),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: c.subtleFill,
-                    border: Border.all(
-                        color: c.lightning.withValues(alpha: 0.3)),
-                    borderRadius: NymRadius.rsm,
-                  ),
-                  child: Text(
-                    invoice.pr,
-                    maxLines: 4,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.textDim, fontSize: 12),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                DialogActions(
-                  children: [
-                    DialogButton.secondary(
-                        label: _copied ? tr('Copied!') : tr('Copy Invoice'),
-                        onTap: _copy),
-                    DialogButton(
-                        label: tr('Open Wallet'), onTap: _openWallet),
                   ],
+                  actions: (byHand) => DialogActions(
+                    children: [
+                      if (byHand) ...[
+                        DialogButton.secondary(
+                            label: _copied ? tr('Copied!') : tr('Copy Invoice'),
+                            onTap: _copy),
+                        DialogButton(
+                            label: tr('Open Wallet'), onTap: _openWallet),
+                      ] else
+                        DialogButton.secondary(
+                            label: tr('Close'),
+                            onTap: () => Navigator.of(context).pop()),
+                    ],
+                  ),
+                  onPaid: () {
+                    showToast(tr('Paid.'), kind: ToastKind.success);
+                    Navigator.of(context).pop();
+                  },
                 ),
               ],
             ),

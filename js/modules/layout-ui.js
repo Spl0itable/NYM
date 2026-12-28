@@ -543,7 +543,7 @@
 
 
     var OPEN_KEY = 'nym_info_panel_open';
-    var PANELS = ['groupContextMenu', 'contextMenu'];
+    var PANELS = ['groupContextMenu', 'channelContextMenu', 'contextMenu'];
     var lastPanel = null;
 
     function dockWide() { return LM() ? LM().infoPanelMode(window.innerWidth) === 'docked' : window.innerWidth >= 1280; }
@@ -551,7 +551,11 @@
     function activePanels() { return PANELS.map(panelEl).filter(function (p) { return p && p.classList.contains('active'); }); }
 
     function currentConv(n) {
-        if (!n || !n.inPMMode) return null;
+        if (!n) return null;
+        if (!n.inPMMode) {
+            var key = typeof n.peopleChannelKey === 'function' ? n.peopleChannelKey() : '';
+            return key ? { kind: 'channel', id: key } : null;
+        }
         if (n.currentGroup) return { kind: 'group', id: n.currentGroup };
         if (n.currentPM) return { kind: 'pm', id: n.currentPM };
         return null;
@@ -563,6 +567,10 @@
             var g = panelEl('groupContextMenu');
             return g && g.classList.contains('active') && n._groupCtxGroupId === conv.id ? g : null;
         }
+        if (conv.kind === 'channel') {
+            var ch = panelEl('channelContextMenu');
+            return ch && ch.classList.contains('active') && n._channelCtxKey === conv.id ? ch : null;
+        }
         var u = panelEl('contextMenu');
         return u && u.classList.contains('active') && n.contextMenuData && n.contextMenuData.pubkey === conv.id ? u : null;
     }
@@ -573,6 +581,10 @@
             if (typeof n.showGroupContextMenu === 'function') n.showGroupContextMenu(conv.id);
             return;
         }
+        if (conv.kind === 'channel') {
+            n.showChannelContextMenu(conv.id);
+            return;
+        }
         if (typeof n.showContextMenu !== 'function') return;
         var fake = { preventDefault: function () { }, stopPropagation: function () { }, stopImmediatePropagation: function () { } };
         var nymName = typeof n.getNymFromPubkey === 'function' ? n.getNymFromPubkey(conv.id) : 'nym';
@@ -581,9 +593,27 @@
         n.showContextMenu(fake, base + '#' + suffix, conv.id, null, null, true);
     }
 
+    function closePanel(n, p) {
+        if (p.id === 'groupContextMenu') n.closeGroupContextMenu();
+        else if (p.id === 'channelContextMenu') n.closeChannelContextMenu();
+        else n.closeContextMenu();
+    }
+
     function closePanels(n) {
+        try { if (typeof n.closeChannelContextMenu === 'function') n.closeChannelContextMenu(); } catch (_) { }
         try { if (typeof n.closeGroupContextMenu === 'function') n.closeGroupContextMenu(); } catch (_) { }
         try { if (typeof n.closeContextMenu === 'function') n.closeContextMenu(); } catch (_) { }
+    }
+
+    function syncPeopleBtn(conv) {
+        var people = document.getElementById('channelPeopleBtn');
+        if (!people) return null;
+        var hide = !conv || conv.kind !== 'channel' || meshMode();
+        if (people.classList.contains('nm-hidden') !== hide) people.classList.toggle('nm-hidden', hide);
+        var big = document.body.classList.contains('a11y-targets') && matchMedia('(pointer: coarse)').matches;
+        var over = !hide && window.innerWidth < (big ? 390 : 360);
+        if (people.classList.contains('uh-over') !== over) people.classList.toggle('uh-over', over);
+        return people;
     }
 
     function syncInfoBtn() {
@@ -592,8 +622,11 @@
         if (!btn || !n) return;
         scheduleHeader();
         var conv = currentConv(n);
+        var on = conv && panelForConv(n, conv) ? 'true' : 'false';
         btn.classList.toggle('nm-hidden', !conv);
-        btn.setAttribute('aria-pressed', conv && panelForConv(n, conv) ? 'true' : 'false');
+        btn.setAttribute('aria-pressed', on);
+        var people = syncPeopleBtn(conv);
+        if (people) people.setAttribute('aria-pressed', on);
     }
 
     function applyDock() {
@@ -602,8 +635,7 @@
             var older = act.filter(function (p) { return p !== lastPanel; })[0];
             var n = window.nym;
             if (older && n) {
-                if (older.id === 'groupContextMenu') { try { n.closeGroupContextMenu(); } catch (_) { } }
-                else { try { n.closeContextMenu(); } catch (_) { } }
+                try { closePanel(n, older); } catch (_) { }
             }
             act = activePanels();
         }
@@ -639,8 +671,7 @@
         if (!conv) return;
         var open = panelForConv(n, conv);
         if (open) {
-            if (open.id === 'groupContextMenu') n.closeGroupContextMenu();
-            else n.closeContextMenu();
+            closePanel(n, open);
             lsSet(OPEN_KEY, '0');
         } else {
             openForConv(n, conv);
@@ -665,7 +696,7 @@
     var CLICK_SLOP_MOUSE = 4;
     var CLICK_SLOP_TOUCH = 18;
     var outsideDown = null;
-    var OUTSIDE_SKIP = '.context-menu, .modal, [role="dialog"], [role="menu"], [role="listbox"], .quick-react-popup, .quick-context-menu, #infoPanelBtn';
+    var OUTSIDE_SKIP = '.context-menu, .modal, [role="dialog"], [role="menu"], [role="listbox"], .quick-react-popup, .quick-context-menu, #infoPanelBtn, #channelPeopleBtn';
 
     function countCalls(name, bump) {
         if (typeof NYM === 'undefined' || !NYM.prototype || typeof NYM.prototype[name] !== 'function' || NYM.prototype[name]._lyCount) return;
@@ -722,8 +753,7 @@
             var sel = window.getSelection ? window.getSelection() : null;
             if (sel && !sel.isCollapsed && String(sel).trim()) return;
             lsSet(OPEN_KEY, '0');
-            if (p.id === 'groupContextMenu') n.closeGroupContextMenu();
-            else n.closeContextMenu();
+            closePanel(n, p);
         }, 0);
     }
 
@@ -740,14 +770,14 @@
             }).observe(el, { attributes: true, attributeFilter: ['class'] });
         });
         ['openGroup', 'openPM', 'switchChannel'].forEach(function (name) { wrapAfter(name, followConversation); });
-        ['showContextMenu', 'showGroupContextMenu'].forEach(function (name) { countCalls(name, function () { openSeq++; }); });
+        ['showContextMenu', 'showGroupContextMenu', 'showChannelContextMenu'].forEach(function (name) { countCalls(name, function () { openSeq++; }); });
         document.addEventListener('pointerdown', onOutsideDown, true);
         document.addEventListener('pointermove', onOutsideMove, true);
         document.addEventListener('click', onOutsideClick, true);
         document.addEventListener('click', function (e) {
             if (!document.documentElement.classList.contains('info-docked')) return;
             var t = e.target;
-            if (t && t.closest && t.closest('#grpCtxCloseBtn, #ctxCloseBtn')) lsSet(OPEN_KEY, '0');
+            if (t && t.closest && t.closest('#grpCtxCloseBtn, #chCtxCloseBtn, #ctxCloseBtn')) lsSet(OPEN_KEY, '0');
         }, true);
         document.addEventListener('keydown', function (e) {
             if (e.key === 'Escape' && document.documentElement.classList.contains('info-docked')) lsSet(OPEN_KEY, '0');
@@ -1663,7 +1693,7 @@
         var box = document.querySelector('header.chat-header ' + sel);
         if (!box) return [];
         return Array.prototype.filter.call(box.children, function (b) {
-            return b.tagName === 'BUTTON' && b.id !== 'infoPanelBtn';
+            return b.tagName === 'BUTTON' && b.id !== 'infoPanelBtn' && b.id !== 'channelPeopleBtn';
         });
     }
 
@@ -1735,6 +1765,7 @@
         if (!head || !n || !M || typeof M.headerOverflow !== 'function') return;
         var phone = window.innerWidth <= 768;
         var mesh = meshMode();
+        syncPeopleBtn(currentConv(n));
         var cs = getComputedStyle(head);
         var gap = parseFloat(cs.getPropertyValue('--uh-gap')) || 2;
         var step = (parseFloat(cs.getPropertyValue('--uh-box')) || 40) + gap;
@@ -1776,7 +1807,8 @@
             if (b.classList.contains('uh-over') !== want) b.classList.toggle('uh-over', want);
         });
         capped.forEach(function (b) { if (!b.classList.contains('uh-over')) b.classList.add('uh-over'); });
-        var empty = live.length === moved.length;
+        var people = mesh ? null : document.getElementById('channelPeopleBtn');
+        var empty = live.length === moved.length && !(people && liveAction(people) && !people.classList.contains('uh-over'));
         var box = head.querySelector(mesh ? '.mesh-hdr-actions' : '.channel-action-buttons');
         if (box && box.classList.contains('uh-empty') !== empty) box.classList.toggle('uh-empty', empty);
         var other = head.querySelector(mesh ? '.channel-action-buttons' : '.mesh-hdr-actions');
@@ -1839,6 +1871,10 @@
         var items = [];
         var kind = mesh ? 'mesh' : headerKind(n);
         var chan = mesh ? [] : channelOptions(n, kind);
+        var people = mesh ? null : document.getElementById('channelPeopleBtn');
+        if (people && liveAction(people) && people.classList.contains('uh-over')) {
+            items.push({ id: 'people', label: people.getAttribute('aria-label') || '', svg: people.querySelector('svg'), run: function () { people.click(); } });
+        }
         (mesh ? meshActions() : chatActions()).forEach(function (b) {
             if (!b.classList.contains('uh-over')) return;
             if (chan.length && b.id === 'favoriteChannelBtn') return;

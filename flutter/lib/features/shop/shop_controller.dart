@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -971,6 +972,13 @@ class OtherUsersShopController
   /// Debounce before a queued batch flushes.
   static const Duration _debounce = Duration(seconds: 2);
 
+  static const int batchMax = 100;
+  static const int profileFreshMs = 60 * 1000;
+  static const int maxRetries = 6;
+  static const Duration retryBase = Duration(seconds: 5);
+
+  int _fails = 0;
+
   /// Never fetch our own status; the owner reads its record via [ShopController.loadFromServer].
   String? selfPubkey;
 
@@ -984,6 +992,7 @@ class OtherUsersShopController
   final Set<String> _inFlight = <String>{};
   final Set<String> _forceFresh = <String>{};
   final Map<String, int> _fetchedAt = {};
+  final Map<String, int> _askedAt = {};
   final Map<String, int> _updatedAt = {};
   Timer? _timer;
 
@@ -1003,9 +1012,11 @@ class OtherUsersShopController
   /// Queues a batched `shop-status` lookup (≤100 per request), skipping self, invalid, in-flight and fresh pubkeys.
   void queue(String pubkey) {
     final pk = pubkey.toLowerCase();
-    if (pk == selfPubkey || !_hex64.hasMatch(pk)) return;
+    if (!mounted || pk == selfPubkey || !_hex64.hasMatch(pk)) return;
     final at = _fetchedAt[pk];
-    if (at != null && DateTime.now().millisecondsSinceEpoch - at < _freshMs) {
+    if (at != null &&
+        !_forceFresh.contains(pk) &&
+        DateTime.now().millisecondsSinceEpoch - at < _freshMs) {
       return;
     }
     if (_inFlight.contains(pk)) return;
@@ -1016,6 +1027,22 @@ class OtherUsersShopController
     _timer ??= Timer(_debounce, _flush);
   }
 
+  void refreshForProfile(String pubkey) {
+    final pk = pubkey.toLowerCase();
+    if (!mounted || pk == selfPubkey || !_hex64.hasMatch(pk) || _ownOther(pk)) {
+      return;
+    }
+    if (_inFlight.contains(pk) || _forceFresh.contains(pk)) return;
+    final at = _askedAt[pk];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (at != null && now - at < profileFreshMs) return;
+    _forceFresh.add(pk);
+    queue(pk);
+    if (!_queue.contains(pk)) return;
+    _timer?.cancel();
+    _timer = Timer(Duration.zero, _flush);
+  }
+
   /// Drops [pubkey]'s entry and refetches so changes show before the cache expires.
   void invalidate(String pubkey) {
     final pk = pubkey.toLowerCase();
@@ -1023,22 +1050,20 @@ class OtherUsersShopController
     _fetchedAt.remove(pk);
     _inFlight.remove(pk);
     _forceFresh.add(pk);
-    if (state.containsKey(pk)) {
-      final next = Map<String, ShopStatusActive>.from(state)..remove(pk);
-      state = next;
-    }
     _persistRemove(pk);
     queue(pk);
   }
 
   Future<void> _flush() async {
     _timer = null;
+    _queue.removeWhere(_ownOther);
     final pubkeys = [
-      for (final pk in _queue)
-        if (!_ownOther(pk)) pk,
-    ];
-    _queue.clear();
+      ..._queue.where(_forceFresh.contains),
+      ..._queue.where((pk) => !_forceFresh.contains(pk)),
+    ].take(batchMax).toList();
+    _queue.removeAll(pubkeys);
     if (pubkeys.isEmpty) return;
+    var ok = false;
     for (final pk in pubkeys) {
       _inFlight.add(pk);
     }
@@ -1050,11 +1075,13 @@ class OtherUsersShopController
       // `shop-status` is a public read.
       final data = await _api.storageAction({
         'action': 'shop-status',
-        'pubkeys': pubkeys.take(100).toList(),
+        'pubkeys': pubkeys,
         if (fresh.isNotEmpty) 'fresh': fresh,
       });
+      if (!mounted) return;
       final statuses = data['statuses'];
       if (statuses is Map) {
+        ok = true;
         final next = Map<String, ShopStatusActive>.from(state);
         final now = DateTime.now().millisecondsSinceEpoch;
         var changed = false;
@@ -1065,6 +1092,7 @@ class OtherUsersShopController
           _fetchedAt[key] = now;
           // Skip the re-render when the record is unchanged.
           if (_updatedAt[key] == status.updatedAt && next.containsKey(key)) {
+            cacheActive(key, next[key]!, status.updatedAt);
             return;
           }
           _updatedAt[key] = status.updatedAt;
@@ -1073,8 +1101,9 @@ class OtherUsersShopController
           changed = true;
         });
         if (changed) state = next;
-        for (final pk in pubkeys.take(100)) {
-          _fetchedAt.putIfAbsent(pk, () => now);
+        for (final pk in pubkeys) {
+          _fetchedAt[pk] = now;
+          _askedAt[pk] = now;
         }
       }
     } catch (_) {
@@ -1082,6 +1111,23 @@ class OtherUsersShopController
     } finally {
       for (final pk in pubkeys) {
         _inFlight.remove(pk);
+      }
+      if (mounted) {
+        if (ok) {
+          _fails = 0;
+        } else if (++_fails <= maxRetries) {
+          _queue.addAll(pubkeys);
+          _forceFresh.addAll(fresh);
+          _timer?.cancel();
+          _timer = Timer(
+              Duration(
+                  milliseconds: min(retryBase.inMilliseconds << (_fails - 1),
+                      const Duration(minutes: 1).inMilliseconds)),
+              _flush);
+        } else {
+          _fails = 0;
+        }
+        if (_queue.isNotEmpty) _timer ??= Timer(_debounce, _flush);
       }
     }
   }
@@ -1121,6 +1167,7 @@ class OtherUsersShopController
         restored[e.key] = ShopStatusActive.fromJson(
             (e.value['items'] as Map).cast<String, dynamic>());
         _updatedAt[e.key] = (e.value['updatedAt'] as num?)?.toInt() ?? 0;
+        _fetchedAt[e.key] = (e.value['ts'] as num).toInt();
       } catch (_) {}
     }
     if (restored.isNotEmpty) state = restored;

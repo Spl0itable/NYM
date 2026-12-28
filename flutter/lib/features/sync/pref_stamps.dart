@@ -32,6 +32,8 @@ class PrefStamps {
       }
       const switches = {
         'coverTraffic': StorageKeys.coverTraffic,
+        'keepServerHistory': StorageKeys.keepServerHistory,
+        'strictForwardSecrecy': StorageKeys.strictForwardSecrecy,
         'meshPrefer': StorageKeys.meshPrefer,
         'meshGateway': StorageKeys.meshGatewayOff,
         'meshCover': StorageKeys.meshCover,

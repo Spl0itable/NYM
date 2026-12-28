@@ -183,6 +183,7 @@ class _ReportModalState extends State<ReportModal> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: _details,
+                  textCapitalization: TextCapitalization.sentences,
                   maxLines: 4,
                   style: TextStyle(color: c.inputText, fontSize: 15),
                   decoration: NymField.decoration(c,

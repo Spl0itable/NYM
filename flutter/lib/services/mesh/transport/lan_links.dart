@@ -78,10 +78,11 @@ class FrameReader {
 }
 
 class _LanLink {
-  _LanLink(this.id, this.socket, this.peerID);
+  _LanLink(this.id, this.socket, this.peerID, this.host);
   final String id;
   final Socket socket;
-  String? peerID;
+  final String? peerID;
+  final String host;
   bool open = false;
   int unsent = 0;
   Timer? hello;
@@ -92,6 +93,7 @@ class LanLinks implements MeshLinkPart {
 
   static final Uint8List _magic = Uint8List.fromList('NYMLAN1'.codeUnits);
   static const int maxLinks = 12;
+  static const int maxPerHost = 3;
   static const int _maxUnsent = 4 * 1024 * 1024;
   static const Duration _beaconEvery = Duration(seconds: 15);
   static const Duration _retryAfter = Duration(seconds: 30);
@@ -240,12 +242,26 @@ class LanLinks implements MeshLinkPart {
     }
   }
 
+  bool _full(Socket socket) {
+    final host = _hostOf(socket);
+    return host.isNotEmpty &&
+        _links.values.where((l) => l.host == host).length >= maxPerHost;
+  }
+
+  static String _hostOf(Socket socket) {
+    try {
+      return socket.remoteAddress.address;
+    } catch (_) {
+      return '';
+    }
+  }
+
   void _wire(Socket socket, String? peerID) {
-    if (!_running || _links.length >= maxLinks) {
+    if (!_running || _links.length >= maxLinks || _full(socket)) {
       socket.destroy();
       return;
     }
-    final link = _LanLink('lan-${++_seq}', socket, peerID);
+    final link = _LanLink('lan-${++_seq}', socket, peerID, _hostOf(socket));
     _links[link.id] = link;
     try {
       socket.setOption(SocketOption.tcpNoDelay, true);

@@ -1,3 +1,4 @@
+import '../../features/ecash/ecash_sheet.dart';
 import '../../features/groups/group_invited.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -944,13 +945,11 @@ class _MessageRowState extends ConsumerState<MessageRow>
 
   Widget _nymBadges(BuildContext context,
       {double flairSize = 16,
-      bool fit = false,
       List<Widget> beforeSupporter = const <Widget>[]}) {
     return CosmeticNymBadges(
       cosmetics: _cosmetics,
       flairSize: flairSize,
       supporterHeight: flairSize,
-      fit: fit,
       beforeSupporter: beforeSupporter,
     );
   }
@@ -1022,7 +1021,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
         IrcTagPart(
           fit: IrcTagFit.badges,
           child: _nymBadges(context,
-              flairSize: flairSize, fit: true, beforeSupporter: verified),
+              flairSize: flairSize, beforeSupporter: verified),
         ),
         ...trailing,
         Text('>', style: TextStyle(color: bracketColor, fontSize: size)),
@@ -1036,7 +1035,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
     final genesis = hasGenesisFlair(_cosmetics);
     final color = _cosmetics.isRedacted
         ? redactedNymColor(c)
-        : (self ? c.primary : (_bitchatColor(c) ?? c.secondary));
+        : (_bitchatColor(c) ?? c.secondary);
     return TextStyle(
       color: color,
       fontSize: size,
@@ -2866,6 +2865,10 @@ class _MessageRowState extends ConsumerState<MessageRow>
       return;
     }
     if (lnAddr == null || lnAddr.isEmpty) {
+      if (context.mounted &&
+          EcashSheet.openZap(context, message.pubkey, messageId: message.id)) {
+        return;
+      }
       showToast(tr(
           '@{nym} cannot receive zaps (no lightning address set)',
           {'nym': isolateNymParts(baseNym, getPubkeySuffix(message.pubkey))}));

@@ -143,8 +143,8 @@ export function normalizeRelays(list) {
   return out;
 }
 
-export function validateScheduleItem(body, owner, now) {
-  const L = SCHEDULE_LIMITS;
+export function validateScheduleItem(body, owner, now, opts) {
+  const L = opts ? Object.assign({}, SCHEDULE_LIMITS, opts) : SCHEDULE_LIMITS;
   const id = typeof body.id === "string" ? body.id.toLowerCase() : "";
   if (!RX_ID.test(id)) return { error: "Invalid id.", status: 400 };
   const at = Number(body.at);
@@ -235,7 +235,7 @@ export function resetOwnerKicks() {
   ownerKicks.clear();
 }
 
-export async function handleScheduleAction(context, body, authOk) {
+export async function handleScheduleAction(context, body, authOk, refusal) {
   const env = context.env;
   const db = scheduleDb(env);
   if (!db) return json({ error: "Scheduled messages are not configured on this server." }, 503);
@@ -273,6 +273,8 @@ export async function handleScheduleAction(context, body, authOk) {
 
   if (body.action === "schedule-add") {
     if (pubkeyHit(await filterSet(env), owner)) return json({ error: "Not allowed." }, 403);
+    const gone = refusal ? await refusal(env, owner, body.loginAt) : null;
+    if (gone) return gone;
     if (!(await cacheRateTake("schedule-add", owner, 1, SCHEDULE_LIMITS.addPerMinute, 60000))) {
       return json({ error: "Too many scheduled messages at once. Try again in a minute." }, 429);
     }

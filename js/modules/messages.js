@@ -1870,7 +1870,7 @@ Object.assign(NYM.prototype, {
         const ringCls = shopBlind ? '' : this._ringClass(message.pubkey, userShopItems);
         const ringOff = shopBlind ? ' data-ring="off"' : '';
         const supporterBadge = userShopItems?.supporter ?
-            `<span class="supporter-badge"><span class="supporter-badge-icon">${this.getSupporterTrophyIcon()}</span><span class="supporter-badge-text">Supporter</span></span>` : '';
+            this._supporterBadgeMarkup() : '';
         const friendBadge = !message.isOwn && this.isFriend(message.pubkey)
             ? '<span class="friend-badge" title="Friend"><svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" class="nm-msg-1"><circle cx="6" cy="5" r="2.5" /><path d="M 1.5 14 C 1.5 10.5 3.5 9 6 9 C 8.5 9 10.5 10.5 10.5 14" /><line x1="13" y1="6" x2="13" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><line x1="11" y1="8" x2="15" y2="8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg></span>'
             : '';
@@ -4106,7 +4106,7 @@ Object.assign(NYM.prototype, {
                         const lnAddress = await this.fetchLightningAddressForUser(targetPubkey);
                         if (lnAddress) {
                             this.showZapModal(messageId, targetPubkey, baseNym);
-                        } else {
+                        } else if (!this._zapWithoutLightning(messageId, targetPubkey, baseNym)) {
                             this.displaySystemMessage(this.uiText(`@{baseNym} cannot receive zaps (no lightning address set)`, { baseNym }));
                         }
                     } catch (_) {
@@ -4817,7 +4817,7 @@ Object.assign(NYM.prototype, {
         const clone = blockquoteEl.cloneNode(true);
         // The author header and truncation toggle are chrome, not quoted text.
         clone.querySelectorAll('.quote-author, .read-more-btn').forEach(n => n.remove());
-        clone.querySelectorAll('[data-ln-invoice]').forEach(n => { n.textContent = n.getAttribute('data-ln-invoice'); });
+        clone.querySelectorAll('[data-ln-invoice], [data-ecash]').forEach(n => { n.textContent = n.getAttribute('data-ln-invoice') || n.getAttribute('data-ecash'); });
         const quotedText = (clone.textContent || '').trim().replace(/\s+/g, ' ');
         if (!quotedText) return null;
         const hostMsg = blockquoteEl.closest('.message');

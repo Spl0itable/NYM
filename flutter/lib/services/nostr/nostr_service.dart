@@ -19,6 +19,7 @@ import '../../core/crypto/keys.dart' as keys;
 import '../../core/crypto/nym_sync_builder.dart';
 import '../../core/crypto/pow.dart';
 import '../../core/crypto/pq.dart' as pq;
+import '../../core/crypto/pq_day.dart';
 import '../../features/calls/call_signaling.dart';
 import '../../features/groups/wrap_outbox.dart';
 import '../../features/identity/pq_registry.dart';
@@ -35,6 +36,7 @@ import '../api/api_client.dart';
 import '../api/api_config.dart';
 import '../api/server_clock.dart';
 import '../relay/relay_connection.dart';
+import '../relay/cover_traffic.dart';
 import '../relay/dm_outbox.dart';
 import '../relay/proxy_down_rule.dart';
 import '../relay/queued_sends.dart';
@@ -42,6 +44,7 @@ import '../relay/relay_message.dart';
 import 'event_provenance.dart';
 import '../../features/relays/relay_add.dart';
 import '../relay/publish_tap.dart';
+import '../relay/quiet_lane.dart';
 import '../relay/relay_pool.dart';
 import '../relay/relay_pool_proxy.dart';
 import '../relay/relay_stats.dart';
@@ -103,11 +106,14 @@ class GiftWrapUnwrapped {
     this.fromArchive = false,
     this.sealKind = EventKind.seal,
     this.sealBindsSender = false,
+    this.seal,
   });
 
   final int sealKind;
 
   final bool sealBindsSender;
+
+  final NostrEvent? seal;
 
   /// Arrived over the hybrid PQ transport; confidentiality, orthogonal to [senderVerified].
   final bool isPq;
@@ -283,13 +289,58 @@ class NostrService {
 
   bool Function()? pqSelfAllCapable;
 
-  ({Uint8List? kem, bool layered}) _pqTarget(String realPubkey) {
+  FsPublic? Function(String realPubkey)? fsPublicFor;
+
+  Future<void>? Function(List<String> realPubkeys)? fsFreshen;
+
+  List<FsDayKeys> Function(String content)? fsDayKeysFor;
+
+  bool Function(String content)? fsWaiting;
+
+  final LinkedHashMap<String, NostrEvent> _fsHeld =
+      LinkedHashMap<String, NostrEvent>();
+
+  @visibleForTesting
+  int get debugFsHeld => _fsHeld.length;
+
+  void _fsHold(NostrEvent wrap) {
+    if (wrap.id.isEmpty ||
+        !isPq3Payload(wrap.content) ||
+        !(fsWaiting?.call(wrap.content) ?? false)) {
+      return;
+    }
+    _fsHeld[wrap.id] = wrap;
+    while (_fsHeld.length > 500) {
+      _fsHeld.remove(_fsHeld.keys.first);
+    }
+  }
+
+  void fsKeysChanged() => _candidateGen++;
+
+  Future<void> retryFsHeld() async {
+    final held = _fsHeld.values.toList();
+    _fsHeld.clear();
+    for (final wrap in held) {
+      await _handleGiftWrap(wrap);
+    }
+  }
+
+  ({Uint8List? kem, bool layered, FsPublic? fs}) _pqTarget(String realPubkey) {
     if (realPubkey == identity.pubkey) {
       final kem = pqSelfKey?.call();
-      return (kem: kem, layered: kem != null && (pqSelfLayered?.call() ?? false));
+      final layered = kem != null && (pqSelfLayered?.call() ?? false);
+      return (
+        kem: kem,
+        layered: layered,
+        fs: layered ? fsPublicFor?.call(realPubkey) : null
+      );
     }
     final kem = pqPeerKey?.call(realPubkey);
-    return (kem: kem, layered: kem != null);
+    return (
+      kem: kem,
+      layered: kem != null,
+      fs: kem == null ? null : fsPublicFor?.call(realPubkey)
+    );
   }
 
   /// Wrap ids already unwrapped this process, so D1 replays skip the costly unwrap; bounded, oldest-first.
@@ -366,6 +417,8 @@ class NostrService {
     ApiClient? apiClient,
     RelayPool Function()? directPoolFactory,
     RelayPoolProxy Function()? proxyPoolFactory,
+    RelayPoolProxy Function(List<RelayShard> Function() layout)?
+        lanePoolFactory,
   })  : _apiClient = apiClient ?? ApiClient(),
         _relays = relays,
         _autoFallback = (pool == null && useProxy) ||
@@ -373,6 +426,12 @@ class NostrService {
         _userDirect = userDirect,
         _directPoolFactory = directPoolFactory,
         _proxyPoolFactory = proxyPoolFactory,
+        _lanePoolFactory = lanePoolFactory,
+        _laneEnabled = lanePoolFactory != null ||
+            (pool == null &&
+                useProxy &&
+                directPoolFactory == null &&
+                proxyPoolFactory == null),
         signer = signer ??
             (identity.privkey != null ? LocalSigner(identity.privkey!) : null),
         _pool = pool ??
@@ -396,6 +455,7 @@ class NostrService {
     }
     // Set here so a pool swapped in by fallback carries the geo gate too.
     _pool.geoOriginAllows = poolAdmitsEvent;
+    _wireQuiet(_pool);
   }
 
   /// Persistent /api counters kept on the service so they survive a pool swap.
@@ -481,6 +541,174 @@ class NostrService {
 
   bool get isProxyRetryInFlight => _bgRestoreInFlight;
 
+  final RelayPoolProxy Function(List<RelayShard> Function() layout)?
+      _lanePoolFactory;
+
+  final bool _laneEnabled;
+
+  RelayPoolProxy? _lane;
+
+  bool _laneOpen = false;
+
+  Set<String> Function()? quietPeers;
+
+  @visibleForTesting
+  RelayPoolProxy? get laneForTest => _lane;
+
+  List<RelayShard> _laneLayout() {
+    final relays = [
+      if (_pool is RelayPoolProxy)
+        ...{RelayConfig.appRelay, ...RelayConfig.defaultRelays}
+      else if (_userDirect)
+        RelayConfig.appRelay,
+    ];
+    final own = [
+      for (final u in relays)
+        if (u.startsWith('wss://') && !RelayBlock.isBlocked(_blockedRelays, u))
+          u
+    ];
+    return [
+      if (own.isNotEmpty)
+        RelayShard(
+            id: 'critical-0', role: 'critical', relays: own, dmRelays: own),
+    ];
+  }
+
+  void _syncLane() {
+    final wanted = _laneEnabled &&
+        _laneOpen &&
+        !_stopped &&
+        identity.pubkey.isNotEmpty &&
+        _laneLayout().isNotEmpty;
+    final cur = _lane;
+    if (!wanted) {
+      if (cur == null) return;
+      final left = cur.activeSubscriptions();
+      _lane = null;
+      cur.onShardLost = null;
+      cur.handOverHeld(_pool);
+      if (_pool is RelayPoolProxy) {
+        for (final e in left.values) {
+          _replayOnto(_pool, e.sub, e.filters);
+        }
+      }
+      unawaited(cur.disconnectSocketsOnly());
+      return;
+    }
+    final lane = cur ??
+        (_lanePoolFactory?.call(_laneLayout) ??
+            RelayPoolProxy(
+              relays: const [],
+              verify: _verifyOffThread,
+              layout: _laneLayout,
+            ));
+    lane.notesDms = _pool is RelayPoolProxy;
+    if (cur != null) {
+      lane.relayout();
+      return;
+    }
+    _lane = lane;
+    _wireRetract(lane);
+    _wireLiveness(lane);
+    _wireOutbox(lane);
+    lane.geoOriginAllows = poolAdmitsEvent;
+    lane.connectAll();
+    final p = _pool;
+    if (p is! RelayPool) return;
+    for (final e in p.activeSubscriptions().values) {
+      final theirs = _quietParts(e.filters).theirs;
+      if (theirs.isNotEmpty) lane.mirror(e.sub, theirs);
+    }
+  }
+
+  ({List<NostrFilter> mine, List<NostrFilter> theirs}) _quietParts(
+          List<NostrFilter> filters) =>
+      quietSplit(filters, identity.pubkey, quietPeers?.call() ?? const {});
+
+  bool _quietTakes(NostrEvent event) {
+    if (_lane == null) return false;
+    final to = quietRecipient(event);
+    return to.isNotEmpty && to != identity.pubkey;
+  }
+
+  void _wireQuiet(PoolTransport p) {
+    void closed(Subscription sub) => _lane?.unmirror(sub);
+    if (p is RelayPool) {
+      p.quietEvent = _quietTakes;
+      p.quietFilters = (filters) =>
+          _lane == null ? filters : _quietParts(filters).mine;
+      p.onSubClosed = closed;
+    }
+    if (p is RelayPoolProxy) p.onSubClosed = closed;
+  }
+
+  Subscription _subscribe(List<NostrFilter> filters) {
+    final lane = _lane;
+    final parts = _quietParts(filters);
+    if (lane == null || parts.theirs.isEmpty) return pool.subscribe(filters);
+    if (_pool is! RelayPoolProxy) {
+      final sub = pool.subscribe(filters);
+      lane.mirror(sub, parts.theirs);
+      return sub;
+    }
+    if (parts.mine.isEmpty) return lane.subscribe(filters);
+    final sub = pool.subscribe(parts.mine);
+    lane.mirror(sub, parts.theirs);
+    return sub;
+  }
+
+  void _replayOnto(
+      PoolTransport to, Subscription sub, List<NostrFilter> filters) {
+    final lane = _lane;
+    final parts = _quietParts(filters);
+    final split = lane != null && parts.theirs.isNotEmpty;
+    if (to is RelayPoolProxy) {
+      if (!split) {
+        to.replaySubscription(sub, filters);
+      } else if (parts.mine.isEmpty) {
+        lane.replaySubscription(sub, filters);
+      } else {
+        to.replaySubscription(sub, parts.mine);
+        lane.mirror(sub, parts.theirs);
+      }
+    } else if (to is RelayPool) {
+      to.replaySubscription(sub, filters);
+      if (split) lane.mirror(sub, parts.theirs);
+    }
+  }
+
+  Map<String, ({Subscription sub, List<NostrFilter> filters})> _allSubsOf(
+      PoolTransport p) {
+    final out = {..._activeSubsOf(p)};
+    if (p is! RelayPoolProxy) return out;
+    final lane = _lane?.activeSubscriptions() ?? const {};
+    for (final e in lane.entries) {
+      final own = out[e.key];
+      out[e.key] = (
+        sub: e.value.sub,
+        filters: [...?own?.filters, ...e.value.filters],
+      );
+    }
+    return out;
+  }
+
+  Future<int> _routeDm(NostrEvent e) async {
+    final lane = _lane;
+    if (_quietHeld || lane == null || !_quietTakes(e)) return pool.publishDm(e);
+    if (_pool is RelayPoolProxy) return lane.publishDm(e);
+    final beside = lane.publishDm(e);
+    final n = await pool.publishDm(e);
+    return n > 0 ? n : beside;
+  }
+
+  CoverSender? get coverSender {
+    final p = pool;
+    if (p is! CoverSender) return null;
+    return _pool is RelayPoolProxy
+        ? SplitCover(p as CoverSender, _lane)
+        : p as CoverSender;
+  }
+
   RelayPool _newDirectPool() => (_directPoolFactory?.call() ??
       RelayPool(
         relays: _relays ?? RelayConfig.defaultRelays,
@@ -519,6 +747,7 @@ class NostrService {
     } else if (p is RelayPool) {
       p.setBlockedRelays(_blockedRelays);
     }
+    _syncLane();
   }
 
   List<String> _addedRelays = const [];
@@ -582,8 +811,7 @@ class NostrService {
   late final DmOutbox _dmOutbox = DmOutbox(send: _sendDm);
 
   Future<int> _sendDm(NostrEvent e) async {
-    final via = pool;
-    final n = await via.publishDm(e);
+    final n = await _routeDm(e);
     if (n > 0) QueuedSends.instance.release(e.id);
     if (n > 0 && _pool is! RelayPoolProxy) _dmAccepted(e.id);
     return n;
@@ -612,7 +840,7 @@ class NostrService {
     final held = p is RelayPoolProxy
         ? p.heldEvents
         : (p is RelayPool ? p.heldEvents : const <NostrEvent>[]);
-    for (final e in held) {
+    for (final e in [...held, ...?_lane?.heldEvents]) {
       if (seen.add(e.id)) {
         out.add(UnsentEvent(e, tier: WrapTier.critical, dm: e.kind == 1059));
       }
@@ -634,6 +862,49 @@ class NostrService {
       PublishTap.offer?.call(event, tier);
     }
     _dmOutbox.push(event, tier: tier);
+  }
+
+  void publishDecoy(NostrEvent event) {
+    if (_quietHeld) return;
+    _dmOutbox.charge(1);
+    unawaited(_routeDm(event).catchError((_) => 0));
+  }
+
+  Future<NostrEvent?> decoySelfWrap(UnsignedEvent rumor, String form,
+      {int? expiration}) async {
+    final sk = identity.privkey;
+    if (sk == null || rumor.pubkey != identity.pubkey) return null;
+    final (:kem, :layered, :fs) = _pqTarget(identity.pubkey);
+    if (form !=
+        (kem == null
+            ? ''
+            : fs != null
+                ? 'pq3.${fs.day}.'
+                : (layered ? 'pq2.' : 'pq1.'))) {
+      return null;
+    }
+    if (kem == null) {
+      return giftwrap.nip59Wrap(
+          rumor: rumor,
+          senderPrivkey: sk,
+          recipientPubkey: rumor.pubkey,
+          expiration: expiration);
+    }
+    if (layered) {
+      return giftwrap.pq2Nip59Wrap(
+          rumor: rumor,
+          senderPrivkey: sk,
+          recipientPubkey: rumor.pubkey,
+          recipientKemPublicKey: kem,
+          expiration: expiration,
+          fs: fs);
+    }
+    return giftwrap.pqNip59Wrap(
+        rumor: rumor,
+        senderPrivkey: sk,
+        recipientPubkey: rumor.pubkey,
+        recipientKemPublicKey: kem,
+        expiration: expiration);
   }
 
   List<Uint8List>? _ephPubSource;
@@ -779,6 +1050,8 @@ class NostrService {
     _wireOutbox(_pool);
     _loadQuietList();
     pool.connectAll();
+    _laneOpen = true;
+    _syncLane();
 
     _openMainSubs();
     _syncPresenceSub();
@@ -860,7 +1133,7 @@ class NostrService {
 
   void _openMainSubs() {
     for (final filters in _mainFilterGroups()) {
-      final sub = pool.subscribe(filters);
+      final sub = _subscribe(filters);
       markLiveSubscription(sub);
       _mainSubs.add(sub);
       _eventSubs.add(sub.events.listen(_routeMain));
@@ -1114,7 +1387,10 @@ class NostrService {
 
   void _syncPresenceSub() {
     final cur = _presenceSub;
-    if (_handlers == null || !_channelMode || _presencePaused) {
+    if (_handlers == null ||
+        !_channelMode ||
+        _presencePaused ||
+        lowDataMode) {
       _presenceSub = null;
       if (cur != null) unawaited(cur.close());
       return;
@@ -1299,6 +1575,7 @@ class NostrService {
     if (_stopped || _switchHold) return;
     final p = _pool;
     if (p is RelayPoolProxy) p.wake(network: network);
+    _lane?.wake(network: network);
     _restoreProbe?.wake(network: network);
     if (_poolFallbackActive && !_userDirect) {
       _bgRestoreAttempts = 0;
@@ -1318,6 +1595,7 @@ class NostrService {
     _dropIncoming();
     final p = _pool;
     if (p is RelayPoolProxy) p.holdLiveness();
+    _lane?.holdLiveness();
     if (p is RelayPool) p.holdLiveness();
   }
 
@@ -1332,11 +1610,20 @@ class NostrService {
 
   bool _foreground = true;
   int _downTicks = 0;
+  int _laneDownTicks = 0;
 
   @visibleForTesting
   bool get inForeground => _foreground;
 
   void _watchdog() {
+    final lane = _lane;
+    if (lane != null && !lane.linked && _foreground && _networkUp &&
+        !_switchHold && ++_laneDownTicks >= watchdogTicks) {
+      _laneDownTicks = 0;
+      lane.retryDownShards();
+    } else if (lane == null || lane.linked) {
+      _laneDownTicks = 0;
+    }
     if (_stopped || _switchHold || relayLinked) {
       if (relayLinked) _networkUp = true;
       _downTicks = 0;
@@ -1382,7 +1669,7 @@ class NostrService {
     final filter =
         giftWrapCatchUpFilter([identity.pubkey, ...pubkeys], floorSec);
     if ((filter.tags['p'] ?? const []).isEmpty) return null;
-    final sub = pool.subscribe([filter]);
+    final sub = _subscribe([filter]);
     _wrapCatchUpSubs.add(sub);
     sub.events.listen((wrap) {
       if (wrap.kind != EventKind.giftWrap) return;
@@ -1449,7 +1736,7 @@ class NostrService {
       final old = _pool;
 
       // Snapshot every sub registered on the old pool and reuse the same objects so listeners keep receiving.
-      final live = _activeSubsOf(old);
+      final live = _allSubsOf(old);
 
       // Detach the old pool's sockets without closing the subscriptions.
       await _detachSockets(old).timeout(detachLimit, onTimeout: () {});
@@ -1458,6 +1745,8 @@ class NostrService {
       // Replay live subs on the direct pool, but rebuild the main REQ since its filters are mode-shaped.
       direct.setAddedRelays(_directAdded);
       _pool = direct;
+      _wireQuiet(direct);
+      _syncLane();
       _wireCount(direct);
       _wireLiveness(direct);
       direct.geoOriginAllows = poolAdmitsEvent;
@@ -1468,7 +1757,7 @@ class NostrService {
         if (_isRetiringMain(entry.sub)) continue;
         if (_isGeoChannelSub(entry.sub)) continue;
         final filters = _replayFilters(entry.sub, entry.filters);
-        if (filters != null) direct.replaySubscription(entry.sub, filters);
+        if (filters != null) _replayOnto(direct, entry.sub, filters);
       }
       _retireAllMain();
       resubscribeMain();
@@ -1654,10 +1943,12 @@ class NostrService {
     _incoming = restored;
     try {
       final old = _pool;
-      final live = _activeSubsOf(old);
+      final live = _allSubsOf(old);
       await _detachSockets(old).timeout(detachLimit, onTimeout: () {});
       if (!_takeIncoming(restored)) return;
       _pool = restored;
+      _wireQuiet(restored);
+      _syncLane();
       restored.goLive();
       _wireCount(restored);
       restored.geoOriginAllows = poolAdmitsEvent;
@@ -1671,7 +1962,7 @@ class NostrService {
         if (_isRetiringMain(entry.sub)) continue;
         if (_isGeoChannelSub(entry.sub)) continue;
         final filters = _replayFilters(entry.sub, entry.filters);
-        if (filters != null) restored.replaySubscription(entry.sub, filters);
+        if (filters != null) _replayOnto(restored, entry.sub, filters);
       }
       _retireAllMain();
       // Back on the proxy: rebuild the main REQ into its D1 shape.
@@ -1750,6 +2041,7 @@ class NostrService {
       final current = _pool;
       if (current is RelayPool) {
         current.setAddedRelays(_directAdded);
+        _syncLane();
         current.setAppRelayVia(ApiConfig.relayPoolUrl());
       }
       if (current is! RelayPoolProxy) {
@@ -1784,6 +2076,7 @@ class NostrService {
     if (current is RelayPool) {
       current.setAddedRelays(_directAdded);
       current.setAppRelayVia(null);
+      _syncLane();
     }
     return tapRetryProxy();
   }
@@ -1916,7 +2209,7 @@ class NostrService {
 
   Future<bool> fetchPqAnnouncement(String pubkey, {bool Function()? found}) async {
     if (!TrustGraph.isHex64(pubkey)) return true;
-    final sub = pool.subscribe([
+    final sub = _subscribe([
       NostrFilter(
         kinds: [EventKind.appData],
         authors: [pubkey],
@@ -1959,7 +2252,7 @@ class NostrService {
     int? limit,
     int? since,
   }) {
-    final sub = pool.subscribe([
+    final sub = _subscribe([
       NostrFilter(
         kinds: [EventKind.giftWrap],
         since: since,
@@ -2174,24 +2467,30 @@ class NostrService {
             sink: sink);
         return;
       }
+      if (sink == null && !fromArchive) _fsHold(wrap);
     }
 
     if (candidates.isEmpty) return;
     final remoteTried = sig != null && sig.isRemote && _isAddressedToSelf(wrap);
     final gen = _candidateGen;
+    final failKey = isPq3Payload(wrap.content) ? '${wrap.id}+' : wrap.id;
     if (sink == null &&
         !remoteTried &&
         wrap.id.isNotEmpty &&
-        _failedWraps[wrap.id] == gen) {
+        _failedWraps[failKey] == gen) {
       return;
     }
     debugUnwrapAttempts++;
     // Local-key unwrap runs in the crypto worker, falling back inline on web or failure.
-    final res = await _cryptoWorker.unwrap(wrap, candidates);
+    final res = await _cryptoWorker.unwrap(wrap, candidates,
+        days: isPq3Payload(wrap.content)
+            ? fsDayKeysFor?.call(wrap.content) ?? const []
+            : const []);
     if (res == null) {
+      if (sink == null && !fromArchive) _fsHold(wrap);
       if (sink == null && !remoteTried && wrap.id.isNotEmpty) {
-        _failedWraps.remove(wrap.id);
-        _failedWraps[wrap.id] = gen;
+        _failedWraps.remove(failKey);
+        _failedWraps[failKey] = gen;
         while (_failedWraps.length > 5000) {
           _failedWraps.remove(_failedWraps.keys.first);
         }
@@ -2226,6 +2525,12 @@ class NostrService {
       final recipPk = identity.pubkey;
       var usedPq = false;
       Future<String> strip(String content, String senderPk) async {
+        if (isPq3Payload(content)) {
+          final inner = await pq3OpenAny(content, senderPk, recipPk,
+              fsDayKeysFor?.call(content) ?? const []);
+          usedPq = true;
+          return inner;
+        }
         if (!pq.isPq2Payload(content)) return content;
         for (final k in selfKems) {
           try {
@@ -2266,6 +2571,7 @@ class NostrService {
     if (sink == null) _rememberProcessedWrap(wrap.id);
     final rumorPubkey = rumor['pubkey'] as String?;
     if (rumorPubkey == null || rumorPubkey.isEmpty) return;
+    if (rumor['kind'] == CoverTraffic.decoyKind) return;
 
     // NIP-59 sender auth: native seals must be signed by the claimed author.
     var senderVerified = true;
@@ -2298,6 +2604,7 @@ class NostrService {
       rawWrap: wrap.toJson(),
       fromArchive: fromArchive,
       sealKind: seal.kind,
+      seal: seal,
     );
     if (sink != null) {
       sink(out);
@@ -2313,7 +2620,7 @@ class NostrService {
   Future<Set<String>?> fetchProfiles(List<String> pubkeys,
       {Duration? everyRelay}) {
     if (pubkeys.isEmpty) return Future.value(null);
-    final sub = pool.subscribe([
+    final sub = _subscribe([
       NostrFilter(
           kinds: [EventKind.profile], authors: pubkeys, limit: pubkeys.length),
     ]);
@@ -2540,8 +2847,10 @@ class NostrService {
     required Uint8List? kemPublicKey,
     required int epoch,
     required List<PqDevice> devices,
+    String? sealedDevices,
     bool rootSeeded = false,
     bool legacyCapable = true,
+    FsPublic? fs,
   }) async {
     final sig = signer;
     if (sig == null) return null;
@@ -2567,8 +2876,10 @@ class NostrService {
           expiresAt: exp,
           epoch: epoch,
           devices: devices,
+          sealedDevices: sealedDevices,
           rootSeeded: rootSeeded,
           legacyCapable: legacyCapable,
+          fs: fs,
         ),
       ),
     );
@@ -2701,6 +3012,7 @@ class NostrService {
         expiration: expiration,
         recipientKemPublicKey: pq.kem,
         layered: pq.layered,
+        fs: pq.fs,
         tier: rumorTier(rumor, recipients.length),
         signerOverride: signerOverride,
       );
@@ -2744,6 +3056,7 @@ class NostrService {
     int? expiration,
     Uint8List? recipientKemPublicKey,
     bool layered = false,
+    FsPublic? fs,
     List<List<String>> extraTags = const [],
     EventSigner? signerOverride,
   }) async {
@@ -2757,6 +3070,7 @@ class NostrService {
         expiration: expiration,
         recipientKemPk: recipientKemPublicKey,
         layered: layered,
+        fs: fs,
         extraTags: extraTags,
       );
     }
@@ -2768,6 +3082,7 @@ class NostrService {
       expiration: expiration,
       recipientKemPublicKey: recipientKemPublicKey,
       layered: layered,
+      fs: fs,
       extraTags: extraTags,
     );
   }
@@ -2796,6 +3111,7 @@ class NostrService {
     int? expiration,
     Uint8List? recipientKemPublicKey,
     bool layered = false,
+    FsPublic? fs,
     List<List<String>> extraTags = const [],
     int? tier,
     String? queuedKey,
@@ -2805,6 +3121,7 @@ class NostrService {
         expiration: expiration,
         recipientKemPublicKey: recipientKemPublicKey,
         layered: layered,
+        fs: fs,
         extraTags: extraTags,
         signerOverride: signerOverride);
     if (wrap == null) return null;
@@ -2850,6 +3167,9 @@ class NostrService {
           expiration: expiration,
           recipientKemPublicKey: recipientKemPublicKey,
           layered: recipientLayered,
+          fs: recipientLayered && recipientKemPublicKey != null
+              ? fsPublicFor?.call(recipientPubkey)
+              : null,
           extraTags: wrapTags,
           queuedKey: queuedKey,
           signerOverride: signerOverride);
@@ -2861,6 +3181,9 @@ class NostrService {
           expiration: expiration,
           recipientKemPublicKey: selfKemPublicKey,
           layered: selfLayered,
+          fs: selfLayered && selfKemPublicKey != null
+              ? fsPublicFor?.call(self)
+              : null,
           extraTags: wrapTags,
           signerOverride: signerOverride);
       if (selfWrap != null) onWrap?.call(selfWrap);
@@ -2886,6 +3209,8 @@ class NostrService {
     final sig = signerOverride ?? signer;
     if (sig == null) return false;
     final self = sig.pubkey;
+    final freshen = onWrap == null ? null : fsFreshen?.call(recipients);
+    if (freshen != null) await freshen;
     final fresh = {
       for (final pk in newMembers)
         if (recipients.contains(pk)) pk
@@ -2916,6 +3241,7 @@ class NostrService {
       final kemByTarget = <String, Uint8List>{};
       // Keyed by encryption target, as wrapMany looks jobs up.
       final layeredTargets = <String>{};
+      final daysByTarget = <String, FsPublic>{};
       var pqCount = 0;
       var rootCount = 0;
       if (kemOf != null) {
@@ -2927,6 +3253,8 @@ class NostrService {
             if (rootSeededFor?.call(recipients[i]) ?? false) rootCount++;
             if (layeredOf(recipients[i])) {
               layeredTargets.add(targets[i]);
+              final fs = fsPublicFor?.call(recipients[i]);
+              if (fs != null) daysByTarget[targets[i]] = fs;
             }
           }
         }
@@ -2938,6 +3266,7 @@ class NostrService {
         expiration: expiration,
         recipientKemPks: kemByTarget.isEmpty ? null : kemByTarget,
         layeredPubkeys: layeredTargets.isEmpty ? null : layeredTargets,
+        dayKeys: daysByTarget.isEmpty ? null : daysByTarget,
       );
       var localReached = 0;
       for (var i = 0; i < wraps.length; i++) {
@@ -2972,6 +3301,7 @@ class NostrService {
             expiration: expiration,
             recipientKemPublicKey: kem,
             layered: kem != null && layeredOf(pk),
+            fs: kem != null && layeredOf(pk) ? fsPublicFor?.call(pk) : null,
             tier: tierFor(pk),
             queuedKey: queuedKey,
             signerOverride: signerOverride);
@@ -3013,6 +3343,7 @@ class NostrService {
     final wrap = await _wrapAndPublish(rumor, encryptToPubkey ?? recipientPubkey,
         recipientKemPublicKey: pq.kem,
         layered: pq.layered,
+        fs: pq.fs,
         signerOverride: signerOverride);
     return wrap != null;
   }
@@ -3035,6 +3366,7 @@ class NostrService {
     final wrap = await _wrapAndPublish(rumor, encryptToPubkey ?? recipientPubkey,
         recipientKemPublicKey: pq.kem,
         layered: pq.layered,
+        fs: pq.fs,
         signerOverride: signerOverride);
     return wrap != null;
   }
@@ -3073,6 +3405,7 @@ class NostrService {
       final wrap = await _wrapAndPublish(rumor, encryptTo?.call(pk) ?? pk,
           recipientKemPublicKey: pq.kem,
           layered: pq.layered,
+          fs: pq.fs,
           signerOverride: signerOverride);
       any = any || wrap != null;
     }
@@ -3229,7 +3562,7 @@ class NostrService {
     for (final pk in recipients) {
       final pq = _pqTarget(pk);
       final wrap = await _wrapAndPublish(rumor, pk,
-          recipientKemPublicKey: pq.kem, layered: pq.layered);
+          recipientKemPublicKey: pq.kem, layered: pq.layered, fs: pq.fs);
       any = any || wrap != null;
     }
     return any;
@@ -3400,6 +3733,8 @@ class NostrService {
   Future<void> setLowDataMode(bool enabled) async {
     if (lowDataMode == enabled) return;
     lowDataMode = enabled;
+    _syncPresenceSub();
+    _scheduleGeoChannelSub();
     if (enabled) {
       // Keep only the current channels' geo relays sharded.
       applyGeoRelays();
@@ -3673,7 +4008,10 @@ class NostrService {
   List<NostrFilter> _geoChannelFilters(List<String> geohashes, int since) => [
         for (final gh in geohashes)
           NostrFilter(
-            kinds: const [EventKind.geoChannel, EventKind.geoPresence],
+            kinds: [
+              EventKind.geoChannel,
+              if (!lowDataMode) EventKind.geoPresence,
+            ],
             since: since,
             limit: geoChannelLimit,
             tags: {
@@ -3705,7 +4043,7 @@ class NostrService {
         }
       }
     }
-    final key = jsonEncode(routes);
+    final key = jsonEncode([lowDataMode, routes]);
     final current = _geoChannelSub;
     if (!force &&
         key == _geoChannelKey &&
@@ -3947,6 +4285,9 @@ class NostrService {
     final presence = _presenceSub;
     _presenceSub = null;
     await presence?.close();
+    final lane = _lane;
+    _lane = null;
+    await lane?.disconnectAll();
     await pool.disconnectAll();
   }
 }

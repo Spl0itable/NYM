@@ -10,8 +10,7 @@ import '../../features/pms/pm_support_tokens.dart';
 import '../../features/shop/cosmetics.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
-import '../../state/settings_provider.dart';
-import '../chat/bitchat_user_color.dart';
+import '../chat/nick_tint.dart';
 import '../common/nym_avatar.dart';
 import '../common/nym_label.dart';
 import '../context_menu/profile_badges.dart';
@@ -64,11 +63,7 @@ class PMListItem extends ConsumerWidget {
               a.users[pubkey]?.nym,
               a.isFriend(pubkey),
             )));
-    final bitchatTheme =
-        ref.watch(settingsProvider.select((s) => s.theme)) == NymThemeKey.bitchat;
-    final hueColor = bitchatTheme
-        ? bitchatUserColor(pubkey, isLight: c.isLight, contrast: context.highContrast)
-        : null;
+    final hueColor = nickTint(context, ref, pubkey);
     final isDev = controller.isVerifiedDeveloper(pubkey);
     final isBot = controller.isVerifiedBot(pubkey);
     final isSupport = ref.watch(pmSupportPeersProvider).contains(pubkey);

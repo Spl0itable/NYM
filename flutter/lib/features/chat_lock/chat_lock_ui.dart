@@ -244,8 +244,9 @@ int chatLockUnread(WidgetRef ref, String lockKey) {
   return n;
 }
 
-Future<bool> openLockedChats(BuildContext context, WidgetRef ref) async {
-  final service = ref.read(chatLockProvider);
+Future<bool> openLockedChats(BuildContext context,
+    T Function<T>(ProviderListenable<T> provider) read) async {
+  final service = read(chatLockProvider);
   if (!service.unlocked) {
     service.showEmpty = false;
     if (!await service.authenticate()) {
@@ -273,10 +274,10 @@ Future<bool> openLockedChats(BuildContext context, WidgetRef ref) async {
   );
   service.revealed = false;
   if (opened != null) {
-    ref.read(appStateProvider.notifier).switchView(opened);
+    read(appStateProvider.notifier).switchView(opened);
     return true;
   }
-  final cur = ref.read(appStateProvider).view.storageKey;
+  final cur = read(appStateProvider).view.storageKey;
   if (!service.isConversationLocked(cur)) service.sessionEvent('leave');
   return true;
 }

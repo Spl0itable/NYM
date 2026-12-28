@@ -135,7 +135,7 @@
                         try {
                             const lnAddress = await this.fetchLightningAddressForUser(x.pubkey);
                             if (lnAddress) this.showZapModal(x.messageId, x.pubkey, x.baseNym);
-                            else this.displaySystemMessage(this.uiText(`@{baseNym} cannot receive zaps (no lightning address set)`, { baseNym: x.baseNym }));
+                            else if (!this._zapWithoutLightning(x.messageId, x.pubkey, x.baseNym)) this.displaySystemMessage(this.uiText(`@{baseNym} cannot receive zaps (no lightning address set)`, { baseNym: x.baseNym }));
                         } catch (_) {
                             this.displaySystemMessage(this.uiText(`Failed to check if @{baseNym} can receive zaps`, { baseNym: x.baseNym }));
                         }

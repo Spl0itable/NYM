@@ -366,6 +366,7 @@ class _FormInputState extends State<_FormInput> {
       child: TextField(
         controller: widget.controller,
         focusNode: _focus,
+        textCapitalization: TextCapitalization.sentences,
         maxLength: widget.maxLength,
         onChanged: widget.onChanged,
         style: TextStyle(color: c.inputText, fontSize: 15),

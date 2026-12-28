@@ -792,6 +792,9 @@ class _SetupModalState extends ConsumerState<SetupModal> {
       controller: controller,
       maxLength: maxLength,
       maxLines: maxLines,
+      textCapitalization: maxLines > 1
+          ? TextCapitalization.sentences
+          : TextCapitalization.none,
       obscureText: obscureText,
       onSubmitted: onSubmitted == null ? null : (_) => onSubmitted(),
       onChanged: showCounter ? (_) => setState(() {}) : null,

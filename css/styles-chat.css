@@ -871,17 +871,6 @@ body:not(.chat-bubbles) .author-clickable > .nym-sq {
     flex-shrink: 100000;
 }
 
-body:not(.chat-bubbles) .author-clickable > .supporter-badge {
-    min-width: 41px;
-}
-
-body:not(.chat-bubbles) .author-clickable .supporter-badge-text {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 .nym-suffix {
     opacity: 0.7;
     font-size: 0.9em;
@@ -1024,8 +1013,14 @@ body:not(.chat-bubbles) .author-clickable .supporter-badge-text {
 }
 
 .message-author.self,
-.ps-who.self {
-    color: var(--primary);
+.ps-who.self,
+.pm-name.bitchat-theme,
+.uh-title .bitchat-theme,
+.call-title-nym.bitchat-theme,
+.group-ctx-member-name.bitchat-theme,
+.user-item.bitchat-theme,
+.user-item > span.bitchat-theme:last-child {
+    color: var(--secondary);
 }
 
 .message-content {
@@ -1475,6 +1470,14 @@ body.chat-bubbles .read-more-btn {
     white-space: pre;
     overflow-x: auto;
     display: block;
+}
+
+.purchase-final-note {
+    margin: -12px 0 16px;
+    color: var(--text-dim);
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: center;
 }
 
 .bot-credit-pricing-note {
@@ -4690,6 +4693,62 @@ body.chat-bubbles .kept-indicator-irc {
     min-height: 0;
 }
 
+.bk-body {
+    overflow-y: auto;
+}
+
+.bk-body .form-group {
+    margin-bottom: 0;
+}
+
+.bk-status:empty {
+    display: none;
+}
+
+.bk-status {
+    color: var(--text);
+}
+
+.bk-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 6px;
+}
+
+.bk-parts {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.bk-part {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+
+.bk-part input {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 1px 0 0;
+    accent-color: var(--primary);
+}
+
+.bk-part-text {
+    min-width: 0;
+}
+
+.bk-part-title {
+    display: block;
+    color: var(--text);
+    font-size: 14px;
+}
+
 .ct-status {
     font-size: 12px;
     color: var(--text-dim);
@@ -5556,6 +5615,19 @@ body.chat-bubbles .kept-indicator-irc {
 
 .ln-card.expired .ln-card-pay {
     display: none;
+}
+
+.ec-card,
+.ec-chip {
+    --lightning: var(--primary);
+}
+
+.ec-card .ln-card-pay {
+    color: #021a0e;
+}
+
+body.light-mode .ec-card .ln-card-pay {
+    color: #fff;
 }
 
 .ln-pay-amount {

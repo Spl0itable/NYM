@@ -8,6 +8,7 @@ import 'bitchat.dart' as bitchat;
 import 'keys.dart';
 import 'nip44.dart' as nip44;
 import 'pq.dart' as pq;
+import 'pq_day.dart';
 import 'schnorr.dart';
 
 final Random _rng = Random.secure();
@@ -147,6 +148,7 @@ Future<NostrEvent> pq2Nip59Wrap({
   int? expiration,
   List<List<String>> extraTags = const [],
   int? at,
+  FsPublic? fs,
 }) async {
   final senderPub = getPublicKeyHex(senderPrivkey);
   final rumorMap = _buildRumorMap(rumor, senderPub);
@@ -169,14 +171,49 @@ Future<NostrEvent> pq2Nip59Wrap({
     ...extraTags,
     if (expiration != null && expiration != 0) ['expiration', '$expiration'],
   ];
+  final sealJson = jsonEncode(seal.toJson());
+  return _withSeal(
+      finalizeEvent(
+        UnsignedEvent(
+          pubkey: getPublicKeyHex(ephSk),
+          createdAt: randomNow(at),
+          kind: 1059,
+          tags: tags,
+          content: fs != null
+              ? await pq3Encrypt(sealJson, ephSk, recipientPubkey, fs)
+              : await pq.pq2Encrypt(
+                  sealJson, ephSk, recipientPubkey, recipientKemPublicKey),
+        ),
+        ephSk,
+      ),
+      seal);
+}
+
+final Expando<NostrEvent> _seals = Expando<NostrEvent>();
+
+NostrEvent _withSeal(NostrEvent wrap, NostrEvent seal) {
+  _seals[wrap] = seal;
+  return wrap;
+}
+
+NostrEvent? sealOf(NostrEvent wrap) => _seals[wrap];
+
+Future<NostrEvent> fsKeepWrap(
+    NostrEvent wrap, NostrEvent seal, Uint8List recipientKemPublicKey) async {
+  final to = wrap.tags.firstWhere((t) => t.length > 1 && t[0] == 'p')[1];
+  final ephSk = generatePrivateKey();
   return finalizeEvent(
     UnsignedEvent(
       pubkey: getPublicKeyHex(ephSk),
-      createdAt: randomNow(at),
+      createdAt: wrap.createdAt,
       kind: 1059,
-      tags: tags,
-      content: await pq.pq2Encrypt(jsonEncode(seal.toJson()), ephSk,
-          recipientPubkey, recipientKemPublicKey),
+      tags: [
+        for (final t in wrap.tags)
+          if (t.isEmpty || t[0] != 'o') t,
+        ['o', wrap.id],
+      ],
+      content: await pq.pq2Encrypt(
+          jsonEncode(seal.toJson()), ephSk, to, recipientKemPublicKey),
     ),
     ephSk,
   );
@@ -192,6 +229,7 @@ Future<NostrEvent> nip59WrapAsync({
   bool layered = false,
   List<List<String>> extraTags = const [],
   bool bitchatTime = false,
+  FsPublic? fs,
 }) async {
   final senderPub = senderSigner.pubkey;
   final rumorMap = _buildRumorMap(rumor, senderPub);
@@ -219,20 +257,24 @@ Future<NostrEvent> nip59WrapAsync({
   final sealJson = jsonEncode(seal.toJson());
   final content = recipientKemPublicKey == null
       ? nip44.encrypt(sealJson, nip44.getConversationKey(ephSk, recipientPubkey))
-      : layered
+      : layered && fs != null
+          ? await pq3Encrypt(sealJson, ephSk, recipientPubkey, fs)
+          : layered
           ? await pq.pq2Encrypt(
               sealJson, ephSk, recipientPubkey, recipientKemPublicKey)
           : pq.pqEncrypt(sealJson, ephSk, recipientPubkey, recipientKemPublicKey);
-  return finalizeEvent(
-    UnsignedEvent(
-      pubkey: getPublicKeyHex(ephSk),
-      createdAt: bitchatTime ? bitchatNow() : randomNow(),
-      kind: 1059,
-      tags: tags,
-      content: content,
-    ),
-    ephSk,
-  );
+  return _withSeal(
+      finalizeEvent(
+        UnsignedEvent(
+          pubkey: getPublicKeyHex(ephSk),
+          createdAt: bitchatTime ? bitchatNow() : randomNow(),
+          kind: 1059,
+          tags: tags,
+          content: content,
+        ),
+        ephSk,
+      ),
+      seal);
 }
 
 /// Signer-driven [bitchatWrap]; seal content still needs a local key.
@@ -337,7 +379,9 @@ Future<
       bool isBitchat,
       bool isPq
     })?> unwrapGiftWrap(
-    NostrEvent wrap, List<UnwrapCandidate> candidates) async {
+    NostrEvent wrap, List<UnwrapCandidate> candidates,
+    {List<FsDayKeys> days = const []}) async {
+  if (isPq3Payload(wrap.content)) return _unwrapDayKeyed(wrap, candidates, days);
   for (final cand in candidates) {
     final sk = cand.sk;
     try {
@@ -403,6 +447,54 @@ Future<
     } catch (_) {
       // Try the next candidate.
     }
+  }
+  return null;
+}
+
+Future<
+    ({
+      NostrEvent seal,
+      Map<String, dynamic> rumor,
+      bool isBitchat,
+      bool isPq
+    })?> _unwrapDayKeyed(NostrEvent wrap, List<UnwrapCandidate> candidates,
+        List<FsDayKeys> days) async {
+  if (days.isEmpty) return null;
+  final tried = <String>{};
+  for (final cand in candidates) {
+    final sk = cand.sk;
+    final self = getPublicKeyHex(sk);
+    if (!tried.add(self)) continue;
+    try {
+      final inner = await pq3OpenAny(wrap.content, wrap.pubkey, self, days);
+      final seal = NostrEvent.fromJson(jsonDecode(nip44.decrypt(
+              inner, nip44.getConversationKey(sk, wrap.pubkey)))
+          as Map<String, dynamic>);
+      String? rumorJson;
+      if (pq.isPq2Payload(seal.content)) {
+        for (final c in candidates) {
+          final kemSk = c.kemSk, kemPk = c.kemPk;
+          if (kemSk == null || kemPk == null) continue;
+          if (getPublicKeyHex(c.sk) != self) continue;
+          try {
+            rumorJson = await pq.pq2Decrypt(
+                seal.content,
+                seal.pubkey,
+                pq.PqIdentity(
+                    privkey: sk, kemSecretKey: kemSk, kemPublicKey: kemPk));
+            break;
+          } catch (_) {}
+        }
+      }
+      rumorJson ??= nip44.decrypt(
+          seal.content, nip44.getConversationKey(sk, seal.pubkey));
+      return (
+        seal: seal,
+        rumor: jsonDecode(rumorJson) as Map<String, dynamic>,
+        isBitchat: false,
+        isPq: true
+      );
+    } catch (_) {}
   }
   return null;
 }

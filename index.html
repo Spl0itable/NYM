@@ -379,6 +379,20 @@
         <input type="file" id="grpBannerFileInput" accept="image/*" class="nm-hidden">
     </div>
 
+    <div class="context-menu-overlay" id="channelContextMenuOverlay" data-action="closeChannelContextMenu"></div>
+    <div class="context-menu" id="channelContextMenu">
+        <button class="context-menu-close" id="chCtxCloseBtn" data-action="closeChannelContextMenu" aria-label="Close" data-tip="">&#x2715;</button>
+        <div class="context-menu-avatar-header">
+            <div class="group-ctx-icon" id="chCtxIcon"></div>
+            <div class="context-menu-avatar-nym" id="chCtxName" data-no-i18n></div>
+            <div class="ctx-status-row" id="chCtxPlace"></div>
+            <div class="ctx-status-row" id="chCtxCount"></div>
+        </div>
+        <div class="context-menu-actions" id="chCtxActions"></div>
+        <div class="group-ctx-members" id="chCtxPeople"></div>
+        <div class="ch-ctx-none nm-hidden" id="chCtxNone"></div>
+    </div>
+
     <!-- PM / Group Modal -->
     <div class="modal" id="newPMModal">
         <div class="modal-content nm-h-1">
@@ -525,11 +539,16 @@
                 </div>
             </div>
 
-            <button type="button" class="us-open" id="unifiedSearchBtn" data-action="openUnifiedSearchAndCloseSidebar" aria-label="Search messages, channels and nyms" aria-keyshortcuts="Control+K Meta+K">
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.35-4.35"></path></svg>
-                <span class="us-open-label">Search messages, channels and nyms</span>
-                <kbd class="us-open-kbd" aria-hidden="true">Ctrl K</kbd>
-            </button>
+            <div class="us-bar">
+                <button type="button" class="us-open" id="unifiedSearchBtn" data-action="openUnifiedSearchAndCloseSidebar" aria-label="Search messages, channels and nyms" aria-keyshortcuts="Control+K Meta+K">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.35-4.35"></path></svg>
+                    <span class="us-open-label">Search messages, channels and nyms</span>
+                    <kbd class="us-open-kbd" aria-hidden="true">Ctrl K</kbd>
+                </button>
+                <button type="button" class="us-viewed" id="viewedChatsBtn" data-action="openViewedChats" aria-label="Recently viewed" aria-haspopup="dialog" data-tip="">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                </button>
+            </div>
 
             <div class="sidebar-actions" role="group" aria-label="Main menu">
                 <div class="menu-grid">
@@ -546,6 +565,10 @@
                         <svg data-call-link-icon width="16" height="16"></svg>
                         <span class="btn-label">Calls</span>
                         <span class="notification-count-badge nm-hidden" id="callsBadgeSidebar">0</span>
+                    </button>
+                    <button class="icon-btn menu-tile" data-menu-item="wallet" data-action="openWalletAndCloseSidebar" aria-label="Wallet" data-tip="">
+                        <svg viewBox="0.5 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"></path><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"></path><path d="M18 12a2 2 0 0 0 0 4h4v-4z"></path></svg>
+                        <span class="btn-label">Wallet</span>
                     </button>
                     <button class="icon-btn menu-tile" data-menu-item="shop" data-action="openShopAndCloseSidebar" aria-label="Shop" data-tip="">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"></path><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"></path><path d="M2 7h20"></path><path d="M22 7v3a2 2 0 0 1-2 2 2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12a2 2 0 0 1-2-2V7"></path></svg>
@@ -582,12 +605,6 @@
                                 fill="none" stroke-width="2" />
                         </svg>
                     </button>
-                    <button type="button" class="search-icon section-icon-btn" data-action="toggleSearch" data-search-target="channelSearch" aria-label="Search channels" data-tip="">
-                        <svg viewBox="0 0 24 24">
-                            <circle cx="11" cy="11" r="8"></circle>
-                            <path d="m21 21-4.35-4.35"></path>
-                        </svg>
-                    </button>
                     <button type="button" class="collapse-icon section-icon-btn" data-action="toggleSectionCollapse" data-section-target="channels" aria-expanded="true" aria-label="Collapse section" data-tip="">
                         <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
                     </button>
@@ -596,13 +613,6 @@
                     <button type="button" class="ps-mode-opt" role="radio" data-action="setPublicMode" data-ps-mode="list" aria-checked="true" tabindex="0">List</button>
                     <button type="button" class="ps-mode-opt" role="radio" data-action="setPublicMode" data-ps-mode="stream" aria-checked="false" tabindex="-1">Stream</button>
                 </div>
-                <div class="search-input-wrapper" id="channelSearchWrapper">
-                    <input type="text" class="search-input" id="channelSearch" placeholder="Search channels..."
-                        data-on-input="channelSearchInput"
-                        data-on-keyup="channelSearchKeyup">
-                    <span class="search-clear" data-action="clearSearch" data-search-target="channelSearch">✕</span>
-                </div>
-                <div id="channelSearchResults"></div>
                 <div class="channel-list" id="channelList">
                     <div class="channel-item list-item active" data-channel="nymchat" data-geohash="nymchat" role="button" tabindex="0">
                         <span class="channel-name">#nymchat<span class="channel-sub"><span class="loc-city">Public channel</span></span></span>
@@ -642,20 +652,9 @@
                             <line x1="5" y1="12" x2="19" y2="12"></line>
                         </svg>
                     </button>
-                    <button type="button" class="search-icon section-icon-btn" data-action="toggleSearch" data-search-target="pmSearch" aria-label="Search PMs" data-tip="">
-                        <svg viewBox="0 0 24 24">
-                            <circle cx="11" cy="11" r="8"></circle>
-                            <path d="m21 21-4.35-4.35"></path>
-                        </svg>
-                    </button>
                     <button type="button" class="collapse-icon section-icon-btn" data-action="toggleSectionCollapse" data-section-target="pms" aria-expanded="true" aria-label="Collapse section" data-tip="">
                         <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
                     </button>
-                </div>
-                <div class="search-input-wrapper" id="pmSearchWrapper">
-                    <input type="text" class="search-input" id="pmSearch" placeholder="Search PMs..."
-                        data-on-keyup="filterPMs">
-                    <span class="search-clear" data-action="clearSearch" data-search-target="pmSearch">✕</span>
                 </div>
                 <button type="button" class="gi-row" id="groupInvitesRow" hidden aria-label="Group invites, 0 waiting">
                     <span class="gi-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5.5" r="2.5"/><path d="M2 14c0-3 2-4.5 4-4.5s4 1.5 4 4.5"/><path d="M12 4v4M10 6h4"/></svg></span>
@@ -681,20 +680,9 @@
                         </button>
                     </span>
                     <span class="nav-title-text">Online Nyms</span>
-                    <button type="button" class="search-icon section-icon-btn" data-action="toggleSearch" data-search-target="userSearch" aria-label="Search nyms" data-tip="">
-                        <svg viewBox="0 0 24 24">
-                            <circle cx="11" cy="11" r="8"></circle>
-                            <path d="m21 21-4.35-4.35"></path>
-                        </svg>
-                    </button>
                     <button type="button" class="collapse-icon section-icon-btn" data-action="toggleSectionCollapse" data-section-target="nyms" aria-expanded="true" aria-label="Collapse section" data-tip="">
                         <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
                     </button>
-                </div>
-                <div class="search-input-wrapper" id="userSearchWrapper">
-                    <input type="text" class="search-input" id="userSearch" placeholder="Search nyms..."
-                        data-on-keyup="filterUsers">
-                    <span class="search-clear" data-action="clearSearch" data-search-target="userSearch">✕</span>
                 </div>
                 <div id="userListContent">
                     <div class="sidebar-skeleton ssk-nym ssk-w3" aria-hidden="true"><span class="sk-avatar"></span><span class="sk-bar"></span></div>
@@ -775,6 +763,10 @@
                     </div>
                 </div>
                 <div class="channel-action-buttons uh-actions">
+                    <button class="channel-people-btn nm-hidden" id="channelPeopleBtn" data-action="toggleInfoPanel"
+                                    aria-label="People in this channel" aria-pressed="false">
+                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+                                </button>
                     <button class="share-channel-btn" id="shareChannelBtn" data-action="shareChannel"
                                     aria-label="Share channel URL">
                         <span data-share-icon-slot="shareNodes" data-size="18"></span>
@@ -837,6 +829,9 @@
                         </div>
                 <div class="header-actions" role="group" aria-label="Main menu">
                     <div class="header-actions-row header-actions-primary">
+                        <button class="icon-btn header-icon-btn" data-menu-item="wallet" data-action="openWallet" aria-label="Wallet" data-tip="">
+                            <svg viewBox="0.5 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"></path><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"></path><path d="M18 12a2 2 0 0 0 0 4h4v-4z"></path></svg>
+                        </button>
                         <button class="icon-btn header-icon-btn" data-menu-item="shop" data-action="openShop" aria-label="Shop" data-tip="">
                             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"></path><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"></path><path d="M2 7h20"></path><path d="M22 7v3a2 2 0 0 1-2 2 2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12a2 2 0 0 1-2-2V7"></path></svg>
                         </button>
@@ -1050,6 +1045,10 @@
                         <button type="button" class="composer-menu-item nm-hidden" id="gtLocationBtn" data-attach-item="location" data-action="gtOpenLocation" role="menuitem">
                             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12z"></path><circle cx="12" cy="9" r="2.5"></circle></svg>
                             <span class="composer-menu-text"><span class="composer-menu-label">Location</span><span class="composer-menu-reason"></span></span>
+                        </button>
+                        <button type="button" class="composer-menu-item" id="ecashAttachBtn" data-attach-item="ecash" data-action="ecashSendHere" role="menuitem">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="6"></circle><path d="M15.6 8.2a6 6 0 1 1-7.4 7.4"></path><path d="M9 6.5v5"></path></svg>
+                            <span class="composer-menu-text"><span class="composer-menu-label">Ecash</span><span class="composer-menu-reason"></span></span>
                         </button>
                         <button type="button" class="composer-menu-item media-round-btn" id="videoNoteBtn" data-attach-item="videoNote" role="menuitem">
                             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"></circle><rect x="7" y="9" width="7" height="6" rx="1.2"></rect><path d="m14 11.2 3-1.7v5l-3-1.7"></path></svg>
@@ -1446,7 +1445,8 @@
                     <div class="relay-stats-low-data-text">
                         <div class="relay-stats-low-data-title">Using too much data?</div>
                         <div class="relay-stats-low-data-hint">Enable Low Data Mode to connect only to the default
-                            relays and load geo relays only for the channels you open.</div>
+                            relays, load geo relays only for the channels you open, and count people
+                            online by their recent messages.</div>
                     </div>
                     <label class="nym-switch" title="Toggle Low Data Mode">
                         <input type="checkbox" id="rsLowDataToggle" role="switch" aria-checked="false" aria-label="Low Data Mode" data-on-change="toggleLowDataModeFromStats">
@@ -1617,6 +1617,15 @@
                         </div>
                         <div class="form-hint">Create a passkey that holds an encrypted backup. Only the passkey can unlock it, and your passkey provider syncs it to your other devices. Restore it with Continue with a passkey.</div>
                     </div>
+                </div>
+
+                <div class="form-group" id="nickEditBackupFile">
+                    <label class="form-label">Backup File</label>
+                    <div class="nm-kb-actions">
+                        <button type="button" class="icon-btn" data-action="backupExport">Export backup</button>
+                        <button type="button" class="icon-btn" data-action="backupImport">Import backup</button>
+                    </div>
+                    <div class="form-hint">One password-protected file with your profile, friends, settings, channels, folders and saved messages. Import it under any key, in a browser or in the app. Your private key and your messages are not in it.</div>
                 </div>
             </div>
             <div class="modal-actions">
@@ -2101,6 +2110,18 @@
                         <div class="form-hint">A second PIN that opens a decoy identity instead of yours, in case someone makes you unlock Nymchat. It can also erase your real identities from this device.</div>
                     </div>
 
+                    <div class="form-group" id="deadSwitchGroup">
+                        <label class="form-label">Dead man's switch</label>
+                        <button type="button" class="form-select nm-vault-settings-btn" id="deadSwitchBtn" data-action="openDeadSwitchSettings">Dead man's switch settings…</button>
+                        <div class="form-hint">If you don't open Nymchat for a time you choose, it can send messages you wrote in advance, delete your data from our server, or erase this identity from your devices.</div>
+                    </div>
+
+                    <div class="form-group" id="ecashGroup">
+                        <label class="form-label">Wallet</label>
+                        <button type="button" class="form-select nm-vault-settings-btn" id="ecashBtn" data-action="openWallet">Open wallet…</button>
+                        <div class="form-hint">Link your own Lightning wallet to pay in one tap, and keep a small ecash pocket: digital cash you can send in private chats and groups, even over the mesh.</div>
+                    </div>
+
                     <div class="form-group" id="torGroup">
                         <span class="form-label">Tor</span>
                         <div class="form-hint" id="torStatus" role="status" hidden></div>
@@ -2112,7 +2133,7 @@
                             <span class="form-label" id="coverTrafficLabel">Decoy Traffic</span>
                             <span class="nym-switch"><input type="checkbox" role="switch" id="coverTrafficToggle" data-setting-key="coverTraffic" aria-labelledby="coverTrafficLabel" aria-describedby="coverTrafficHint" data-on-change="onCoverTrafficChange"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
                         </label>
-                        <div class="form-hint" id="coverTrafficHint">Sends fake private and group messages at random times, so your internet provider or Wi-Fi owner can't tell when you are really writing. They are never stored. Uses more data and battery.</div>
+                        <div class="form-hint" id="coverTrafficHint">Sends fake private and group messages at random times, and some of them go to the relays. This makes it much harder for anyone watching your connection or the relays to tell when you are really writing. They never reach your contacts. Uses more data and battery.</div>
                     </div>
 
                     <div class="form-group" id="aiConsentGroup">
@@ -2166,10 +2187,10 @@
 
                     <div class="form-group" id="rememberSearchesGroup">
                         <label class="setting-toggle-row">
-                            <span class="form-label" id="rememberSearchesLabel">Remember searches</span>
+                            <span class="form-label" id="rememberSearchesLabel">Remember searches and viewed chats</span>
                             <span class="nym-switch"><input type="checkbox" role="switch" id="rememberSearchesToggle" data-setting-key="rememberSearches" aria-labelledby="rememberSearchesLabel" aria-describedby="rememberSearchesHint" data-on-change="onRememberSearchesChange" checked><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
                         </label>
-                        <div class="form-hint" id="rememberSearchesHint">Keep a list of your recent searches on this device so they can be suggested again. The list stays on this device, is separate for each identity, and is never sent anywhere. Turning this off clears it.</div>
+                        <div class="form-hint" id="rememberSearchesHint">Keep a list of your recent searches and the chats you open on this device, so you can get back to them. The lists stay on this device, are separate for each identity, and are never sent anywhere. Turning this off clears them.</div>
                     </div>
 
                     <div class="form-group">
@@ -2280,8 +2301,21 @@
                     </div>
 
                     <div class="form-group">
+                        <span class="form-label">Forward Secrecy</span>
+                        <div class="form-hint" id="fsStatus"></div>
+                    </div>
+
+                    <div class="form-group">
                         <label class="setting-toggle-row">
-                            <span class="form-label" id="dmForwardSecrecyLabel">Disappearing PM (forward secrecy)</span>
+                            <span class="form-label" id="strictForwardSecrecyLabel">Strict Forward Secrecy</span>
+                            <span class="nym-switch"><input type="checkbox" role="switch" id="strictForwardSecrecyToggle" data-setting-key="strictForwardSecrecy" data-on-change="onStrictForwardSecrecyChange" aria-labelledby="strictForwardSecrecyLabel" aria-describedby="strictForwardSecrecyHint"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
+                        </label>
+                        <div class="form-hint" id="strictForwardSecrecyHint">Deletes each key after two days instead of two weeks, on every device you use, and keeps no message history on Nymchat's server. A message that takes more than two days to reach you may not open.</div>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="setting-toggle-row">
+                            <span class="form-label" id="dmForwardSecrecyLabel">Disappearing PMs</span>
                             <span class="nym-switch"><input type="checkbox" role="switch" id="dmForwardSecrecyToggle" data-setting-key="dmForwardSecrecyEnabled" data-on-change="onSettingPillChange" aria-labelledby="dmForwardSecrecyLabel" aria-describedby="dmForwardSecrecyHint"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
                         </label>
                         <div class="form-hint" id="dmForwardSecrecyHint">
@@ -2300,6 +2334,14 @@
                             <option value="604800">7 days</option>
                         </select>
                         <div class="form-hint">This sets the "expiration" timestamp on each outgoing gift‑wrapped PM.</div>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="setting-toggle-row">
+                            <span class="form-label" id="keepServerHistoryLabel">Keep Message History On Server</span>
+                            <span class="nym-switch"><input type="checkbox" role="switch" id="keepServerHistoryToggle" data-setting-key="keepServerHistory" data-on-change="onKeepServerHistoryChange" aria-labelledby="keepServerHistoryLabel" aria-describedby="keepServerHistoryHint" checked><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
+                        </label>
+                        <div class="form-hint" id="keepServerHistoryHint">Lets a new device load your old messages. Turn this off to keep them only on the devices that already have them, so someone who steals your keys can't read them from the server.</div>
                     </div>
 
                     <div class="form-group">
@@ -2764,7 +2806,7 @@
                             <span class="form-label" id="lowDataModeLabel">Low Data Mode</span>
                             <span class="nym-switch"><input type="checkbox" role="switch" id="lowDataModeToggle" data-setting-key="lowDataMode" data-on-change="onSettingPillChange" aria-labelledby="lowDataModeLabel" aria-describedby="lowDataModeHint"><span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span></span>
                         </label>
-                        <div class="form-hint" id="lowDataModeHint">Reduces bandwidth by connecting only to the default relays and loading geo relays only for the channels you open</div>
+                        <div class="form-hint" id="lowDataModeHint">Reduces bandwidth by connecting only to the default relays, loading geo relays only for the channels you open, and counting people online by their recent messages</div>
                     </div>
 
                     <div class="form-group">
@@ -2792,6 +2834,15 @@
                         <div id="pendingSettingsTransfers" class="nm-h-71">
                             <div class="nm-dim12">No pending transfers</div>
                         </div>
+                    </div>
+
+                    <div class="form-group" id="settingsBackupFile">
+                        <label class="form-label">Backup File</label>
+                        <div class="nm-kb-actions">
+                            <button type="button" class="icon-btn" data-action="backupExport">Export backup</button>
+                            <button type="button" class="icon-btn" data-action="backupImport">Import backup</button>
+                        </div>
+                        <div class="form-hint">One password-protected file with your profile, friends, settings, channels, folders and saved messages. Import it under any key, in a browser or in the app. Your private key and your messages are not in it.</div>
                     </div>
 
                     <div class="settings-destructive">
@@ -2839,6 +2890,7 @@
             <div class="modal-body">
                 <div id="zapRecipientInfo" class="nm-h-75">
                 </div>
+                <div id="zapFinalNote" class="purchase-final-note" hidden>Purchases are final and non-refundable.</div>
 
                 <div id="zapAmountSection">
                     <div class="form-group">
@@ -2881,6 +2933,7 @@
                         <label class="form-label" for="zapComment">Comment <span class="nm-h-2">(optional)</span></label>
                         <input type="text" class="form-input" id="zapComment" placeholder="Add a comment to your zap">
                     </div>
+                    <button type="button" class="ec-link zap-link-btn nm-hidden" id="zapEcashBtn" data-action="zapWithEcash">Zap with ecash instead</button>
                 </div>
 
                 <div id="zapInvoiceSection" class="nm-hidden">
@@ -2889,12 +2942,20 @@
                     </div>
 
                     <div id="zapInvoiceDisplay" class="nm-hidden">
+                        <div class="zap-pay" id="zapPay">
+                            <button type="button" class="send-btn zap-pay-btn nm-hidden" id="zapNwcBtn" data-action="nwcPayInvoice"></button>
+                            <button type="button" class="icon-btn zap-pay-btn nm-hidden" id="zapPocketBtn" data-action="ecashPayInvoice"></button>
+                            <button type="button" class="ec-link nm-hidden" id="zapQrBtn" data-action="zapShowQr">Pay with another wallet</button>
+                        </div>
+                        <div id="zapOther">
                         <div class="zap-invoice-qr" id="zapQRCode"></div>
                         <div class="zap-invoice" id="zapInvoice"></div>
                         <div class="zap-invoice-actions">
                             <button class="icon-btn nm-flex1" data-action="copyZapInvoice">Copy
                                 Invoice</button>
                             <button class="icon-btn nm-flex1" data-action="openInWallet">Open Wallet</button>
+                        </div>
+                        <button type="button" class="ec-link zap-link-btn nm-hidden" id="zapLinkBtn" data-action="nwcLinkHere">Link your wallet to pay without the code</button>
                         </div>
                     </div>
                 </div>
@@ -3118,10 +3179,21 @@
     <script defer src="js/nym-crypto.js"></script>
     <script defer src="js/modules/crypto-pool.js"></script>
     <script defer src="js/modules/pq.js"></script>
+    <script defer src="js/modules/forward-secrecy.js"></script>
     <script defer src="js/modules/persistence.js"></script>
     <script defer src="js/modules/key-vault.js"></script>
+    <script defer src="js/modules/decoy-chats.js"></script>
     <script defer src="js/modules/duress.js"></script>
+    <script defer src="js/modules/dead-switch.js"></script>
+    <script defer src="js/modules/dead-switch-ui.js"></script>
+    <script defer src="js/modules/bip39-words.js"></script>
+    <script defer src="js/modules/cashu.js"></script>
+    <script defer src="js/modules/ecash.js"></script>
+    <script defer src="js/modules/nwc.js"></script>
+    <script defer src="js/modules/ecash-ui.js"></script>
+    <script defer src="js/modules/wallet-ui.js"></script>
     <script defer src="js/modules/cover-traffic.js"></script>
+    <script defer src="js/modules/quiet-lane.js"></script>
     <script defer src="js/modules/panic.js"></script>
     <script defer src="js/modules/remote-panic.js"></script>
     <script defer src="js/modules/remote-panic-ui.js"></script>
@@ -3158,7 +3230,9 @@
     <script defer src="js/modules/channels.js"></script>
     <script defer src="js/modules/syntax-highlight.js"></script>
     <script defer src="js/modules/media-notes.js"></script>
+    <script defer src="js/modules/media-strip.js"></script>
     <script defer src="js/modules/chat-tools.js"></script>
+    <script defer src="js/modules/backup-file.js"></script>
     <script defer src="js/modules/group-tools.js"></script>
     <script defer src="js/modules/share-links.js"></script>
     <script defer src="js/modules/share-qr.js"></script>
@@ -3171,6 +3245,7 @@
     <script defer src="js/modules/anon-nymbot-model.js"></script>
     <script defer src="js/modules/chat-lock.js"></script>
     <script defer src="js/modules/ln-invoice.js"></script>
+    <script defer src="js/modules/cashu-token.js"></script>
     <script defer src="js/modules/message-format.js"></script>
     <script defer src="js/modules/bitchat-actions.js"></script>
     <script defer src="js/modules/message-actions.js"></script>
@@ -3208,6 +3283,7 @@
     <script defer src="js/modules/share-app.js"></script>
     <script defer src="js/modules/share-nearby.js"></script>
     <script defer src="js/modules/mesh/mesh-ui.js"></script>
+    <script defer src="js/modules/mesh/mesh-faces.js"></script>
     <script defer src="js/modules/mesh/mesh-offline-ui.js"></script>
     <script defer src="js/modules/mesh/mesh-outbox.js"></script>
     <script defer src="js/modules/init.js"></script>
@@ -3227,7 +3303,9 @@
     <script defer src="js/modules/rich-compose.js"></script>
     <script defer src="js/modules/media-ui.js"></script>
     <script defer src="js/modules/chat-tools-ui.js"></script>
+    <script defer src="js/modules/backup-ui.js"></script>
     <script defer src="js/modules/message-sheet.js"></script>
+    <script defer src="js/modules/channel-people.js"></script>
     <script defer src="js/modules/forward-recents.js"></script>
     <script defer src="js/modules/forward-ui.js"></script>
     <script defer src="js/modules/phone-pages.js"></script>
@@ -3260,6 +3338,8 @@
     <script defer src="js/modules/unified-search-ui.js"></script>
     <script defer src="js/modules/search-history.js"></script>
     <script defer src="js/modules/search-history-ui.js"></script>
+    <script defer src="js/modules/viewed-chats.js"></script>
+    <script defer src="js/modules/viewed-chats-ui.js"></script>
     <script defer src="js/modules/sidebar-more.js"></script>
     <script defer src="js/modules/public-stream.js"></script>
     <script defer src="js/modules/public-stream-ui.js"></script>

@@ -1527,7 +1527,7 @@
         async sendFileOverMesh(file) {
             const M = NM();
             if (!file) return false;
-            const bytes = new Uint8Array(await file.arrayBuffer());
+            const bytes = new Uint8Array(await (await this._cleanMedia(file)).arrayBuffer());
             if (!M.meshSizeCheck(bytes.length).ok) {
                 this._mediaNotice(this._mt(M.REASONS.meshTooLarge, { size: M.formatBytes(bytes.length) }));
                 return false;
@@ -1659,7 +1659,7 @@
                 err.status = 415;
                 throw err;
             }
-            const file = await this.attachmentVariant(rec);
+            const file = await this._cleanMedia(await this.attachmentVariant(rec));
             const once = !!this._composerOnce && this.mediaFeatureState('once').state !== 'off';
             rec.wantOnce = once;
             rec.wantHd = !!this._composerHd;
@@ -1776,6 +1776,7 @@
                 if (/^image\//.test(f.type) && !/gif/.test(f.type) && !hd) {
                     file = (await this._compressImage(f, M.LIMITS.meshPhotoMaxDimension, M.LIMITS.meshPhotoQuality)) || f;
                 }
+                file = await this._cleanMedia(file);
                 const bytes = new Uint8Array(await file.arrayBuffer());
                 const check = M.meshSizeCheck(bytes.length);
                 if (!check.ok) {

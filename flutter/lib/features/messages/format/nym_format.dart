@@ -8,6 +8,8 @@ import '../../../models/channel.dart' show isValidGeohash;
 import '../../group_tools/group_tools.dart' show GroupTools;
 import '../../media_notes/media_notes.dart';
 import '../../i18n/i18n.dart';
+import '../../ecash/cashu_token.dart';
+import '../../ecash/ecash_service.dart';
 import '../../zaps/ln_invoice.dart';
 import '../bitchat_verify.dart';
 import 'discord_timestamp.dart';
@@ -45,7 +47,7 @@ final RegExp _rxHttpUrl = RegExp(r'^https?://.', caseSensitive: false);
 
 final RegExp _rxBracketedUrl = RegExp('\\[(https?://[^\\s\\[\\]<>"\x01]+)\\](?!\\()');
 
-final RegExp _rxBlockSlot = RegExp('\x01[FMVIJ]\\d+\x01');
+final RegExp _rxBlockSlot = RegExp('\x01[FMVIJGH]\\d+\x01');
 final RegExp _rxMentionSlot = RegExp('\x01N(\\d+)\x01');
 
 final RegExp _rxAngledUrl = RegExp('<(https?://[^\\s<>"\x01]+)>');
@@ -289,6 +291,11 @@ class InvoiceBlock extends FormatBlock {
   final LnInvoiceInfo invoice;
 }
 
+class EcashBlock extends FormatBlock {
+  const EcashBlock(this.token);
+  final CashuToken token;
+}
+
 /// Adjacent media items collapsed into a gallery.
 class MediaBlock extends FormatBlock {
   const MediaBlock(this.items);
@@ -457,6 +464,12 @@ class GroupInviteChip extends InlineNode {
 class LnInvoiceNode extends InlineNode {
   const LnInvoiceNode(this.invoice, {this.card = false});
   final LnInvoiceInfo invoice;
+  final bool card;
+}
+
+class EcashNode extends InlineNode {
+  const EcashNode(this.token, {this.card = false});
+  final CashuToken token;
   final bool card;
 }
 
@@ -629,9 +642,9 @@ class NymFormat {
     return _mapOutsideCode(
         text,
         (part) => _outsideMentions(
-                    labelLnInvoices(
+                    labelEcash(labelLnInvoices(
                         labelBitchatVerifyLinks(part, tr(kBitchatVerifyLabel)),
-                        locale: locale),
+                        locale: locale)),
                     (p) => p.replaceAll(_rxSpoiler, kSpoilerMask))
                 .replaceAllMapped(_rxTimestamp, (m) {
               final seconds = parseTimestampSeconds(m[1]!);
@@ -710,7 +723,8 @@ class NymFormat {
     if (!_rxTriggers.hasMatch(content) &&
         !_rxNostrTrigger.hasMatch(content) &&
         !_rxBlockTrigger.hasMatch(content) &&
-        !rxLnInvoiceTrigger.hasMatch(content)) {
+        !rxLnInvoiceTrigger.hasMatch(content) &&
+        !rxCashuTrigger.hasMatch(content)) {
       return _plainParagraphs(content);
     }
 
@@ -843,6 +857,11 @@ class NymFormat {
       final idx = inlineCode.length;
       inlineCode.add(raw);
       return '\x01${inQuote ? 'J' : 'I'}$idx\x01';
+    });
+    s = replaceCashuTokens(s, (token, raw) {
+      final idx = inlineCode.length;
+      inlineCode.add(raw);
+      return '\x01${inQuote ? 'H' : 'G'}$idx\x01';
     });
     s = s.replaceAllMapped(_rxTimestamp, (m) {
       final seconds = parseTimestampSeconds(m[1]!);
@@ -1016,19 +1035,22 @@ class NymFormat {
 
     for (var node in inlines) {
       if (blocks.isNotEmpty &&
-          blocks.last is InvoiceBlock &&
+          (blocks.last is InvoiceBlock || blocks.last is EcashBlock) &&
           runInlines.isEmpty &&
           node is TextSpanNode) {
         node = TextSpanNode(node.text.trimLeft());
       }
-      if (node is LnInvoiceNode && node.card) {
+      if ((node is LnInvoiceNode && node.card) ||
+          (node is EcashNode && node.card)) {
         flushMedia();
         if (runInlines.isNotEmpty && runInlines.last is TextSpanNode) {
           final text = (runInlines.removeLast() as TextSpanNode).text;
           runInlines.add(TextSpanNode(text.trimRight()));
         }
         flushInlines();
-        blocks.add(InvoiceBlock(node.invoice));
+        blocks.add(node is LnInvoiceNode
+            ? InvoiceBlock(node.invoice)
+            : EcashBlock((node as EcashNode).token));
       } else if (node is AudioInlineNode) {
         // Its own block, never folded into a gallery.
         flushMedia();
@@ -1390,6 +1412,14 @@ class NymFormat {
       return invoice == null
           ? _RawTok(raw)
           : _NodeTok(LnInvoiceNode(invoice, card: m[1] == 'I'));
+    });
+
+    tokens = _splitByRegex(tokens, RegExp('\x01([GH])(\\d+)\x01'), (m) {
+      final raw = inlineCode[int.parse(m[2]!)];
+      final token = decodeCashuToken(raw);
+      return token == null
+          ? _RawTok(raw)
+          : _NodeTok(EcashNode(token, card: m[1] == 'G'));
     });
 
     tokens = _splitByRegex(tokens, RegExp('\x01V(\\d+)\x01'),

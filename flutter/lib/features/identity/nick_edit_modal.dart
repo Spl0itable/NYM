@@ -29,11 +29,14 @@ import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/nym_icons.dart';
 import '../share/share_sheet.dart';
 import '../../widgets/common/nym_sheet.dart';
+import '../ecash/ecash_service.dart';
 import '../i18n/i18n.dart';
 import '../accounts/account_host.dart';
 import '../accounts/account_logic.dart' show AccountLogic;
 import '../accounts/account_switcher.dart'
     show accountKeyText, accountLandingText, accountRemoveText;
+import '../backup/backup_ui.dart';
+import '../settings/settings_widgets.dart' show FormGroup;
 import 'dev_nsec_modal.dart';
 import 'key_backup/key_backup_actions.dart';
 import 'modal_chrome.dart';
@@ -734,6 +737,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
         _label(c, tr('Bio')),
         TextField(
           controller: _bio,
+          textCapitalization: TextCapitalization.sentences,
           focusNode: _bioFocus,
           maxLength: 150,
           maxLines: 3,
@@ -1195,6 +1199,12 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
         _lightningGroup(c),
         const SizedBox(height: 18),
         _privkeyGroup(c),
+        const SizedBox(height: 18),
+        FormGroup(
+          label: tr('Backup File'),
+          hint: backupHint(),
+          child: const BackupFileActions(key: ValueKey('nickBackupFile')),
+        ),
       ];
 
   Widget _embeddedForm(NymColors c) => Column(
@@ -1259,10 +1269,13 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     final index = accounts?.changes.value;
     final current = index?.activeAccount;
     final self = controller.identity;
+    final pocket = await ref.read(ecashProvider).leaveLine();
+    if (!mounted) return;
     final ok = index != null && current != null
         ? await showAppConfirm(
             context,
-            accountRemoveText(current, accountLandingText(index, current.id)),
+            accountRemoveText(current, accountLandingText(index, current.id),
+                pocket: pocket),
             title: tr('Log out'),
             okLabel: tr('Log out'),
             danger: true,
@@ -1277,6 +1290,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
               }),
               accountKeyText(AccountLogic.methodFromStorage(
                   ref.read(keyValueStoreProvider).getString)),
+              if (pocket.isNotEmpty) pocket,
               tr('You will return to the welcome screen.'),
             ].join('\n\n'),
             okLabel: tr('Sign out'),

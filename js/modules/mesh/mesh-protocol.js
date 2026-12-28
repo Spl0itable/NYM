@@ -738,14 +738,16 @@
     }
 
     const PM_TLV_ID = 0x00, PM_TLV_CONTENT = 0x01, PM_TLV_EXTENDED = 0x02;
-    const PM_MAX_CONTENT_BYTES = 255;
+    const PM_MAX_CONTENT_BYTES = 255, PM_MAX_LONG_BYTES = 16384;
 
-    function encodePrivateMessage(messageID, content) {
+    function encodePrivateMessage(messageID, content, long) {
         const id = utf8.encode(messageID), body = utf8.encode(content);
-        if (id.length > 255 || body.length > 255) return null;
-        const w = new Writer(id.length + body.length + 4);
+        if (id.length > 255 || body.length > (long ? PM_MAX_LONG_BYTES : PM_MAX_CONTENT_BYTES)) return null;
+        const w = new Writer(id.length + body.length + 5);
         w.u8(PM_TLV_ID); w.u8(id.length); w.bytes(id);
-        w.u8(PM_TLV_CONTENT); w.u8(body.length); w.bytes(body);
+        if (body.length > PM_MAX_CONTENT_BYTES) { w.u8(PM_TLV_EXTENDED); w.u8(body.length >> 8); w.u8(body.length & 255); }
+        else { w.u8(PM_TLV_CONTENT); w.u8(body.length); }
+        w.bytes(body);
         return w.toBytes();
     }
 
@@ -835,7 +837,7 @@
         encodeFragment, decodeFragment, fragmentPacket, FragmentReassembler,
         SeenPackets,
         encodeNoisePayload, decodeNoisePayload,
-        encodePrivateMessage, decodePrivateMessage, PM_MAX_CONTENT_BYTES,
+        encodePrivateMessage, decodePrivateMessage, PM_MAX_CONTENT_BYTES, PM_MAX_LONG_BYTES,
         encodeFilePacket, decodeFilePacket,
     };
 })();

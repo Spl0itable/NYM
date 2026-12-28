@@ -3,6 +3,8 @@
 // `NYM` is read as the lexical global from app.js (loaded first), never `window.NYM`, which is always undefined.
 (function () {
     const MESH_CHANNEL = '~mesh';
+    const MESH_LIST_FIRST = 5;
+    const MESH_LIST_STEP = 20;
     const LEGACY_MESH = 'mesh';
     const MESH_SPLIT_FLAG = 'nym_meshsplit_v1';
     const MESH_SPLIT_MSGS_FLAG = 'nym_meshsplit_msgs_v1';
@@ -722,8 +724,10 @@
                     this._meshFailoverAck(r);
                     if (typeof this.onMeshReceipt === 'function') this.onMeshReceipt(r);
                 },
+                ownFace: (kind) => this._meshOwnFace(kind),
+                onFace: (f) => this._onMeshFace(f).catch(() => { }),
                 onFile: (f) => { if (typeof this.onMeshFile === 'function') this.onMeshFile(f); },
-                onPeersChanged: () => { this._meshFailoverPeers(); if (typeof this._meshGatewayTick === 'function') this._meshGatewayTick(); this._renderMeshPanel(); this._renderMeshStatusRow(); this._meshRefreshGlyphs(); },
+                onPeersChanged: () => { this._meshFailoverPeers(); if (typeof this._meshGatewayTick === 'function') this._meshGatewayTick(); if (typeof this._meshAskFaces === 'function') this._meshAskFaces(); this._renderMeshPanel(); this._renderMeshStatusRow(); this._meshRefreshGlyphs(); },
                 onGhostChanged: () => { this._renderMeshPanel(); this._renderMeshStatusRow(); },
             });
             // Persisted so the backlog survives reloads and partition hops.
@@ -1404,6 +1408,72 @@
                 ? peer.nostrPubkey.toLowerCase() : null;
         },
 
+        meshOpenGroup(name) {
+            if (!name || !this._meshGroupSet().has(name)) return;
+            this.closeMeshPage();
+            this.addChannel(name, name);
+            this.switchChannel(name, name);
+        },
+
+        _meshUnread(chatKeys) {
+            if (!this.unreadCounts) return 0;
+            if (typeof this.isConversationLocked === 'function' && this.isConversationLocked(chatKeys[0])) return 0;
+            return Math.max(0, ...chatKeys.map((k) => this.unreadCounts.get(k) || 0));
+        },
+
+        _meshPeerUnread(pk) {
+            return pk && typeof this.getPMConversationKey === 'function' ? this._meshUnread([this.getPMConversationKey(pk)]) : 0;
+        },
+
+        _meshChatList() {
+            const out = [];
+            for (const g of this._meshGroupSet()) {
+                if (g === MESH_CHANNEL) continue;
+                if (typeof this.isConversationLocked === 'function' && this.isConversationLocked('#' + g)) continue;
+                if (typeof this.isChannelBlocked === 'function' && this.isChannelBlocked(g, g)) continue;
+                out.push({ name: g, unread: this._meshUnread(['#' + g, g]) });
+            }
+            return out.sort((a, b) => (b.unread > 0) - (a.unread > 0) || (a.name < b.name ? -1 : 1));
+        },
+
+        _meshSortPeople(peers) {
+            const rank = (p) => {
+                if ((p.nymCaps || 0) & 8) return 5;
+                const pk = this._meshLinkedKey(p);
+                if (this._meshPeerUnread(pk)) return 0;
+                if (pk && typeof this.isFriend === 'function' && this.isFriend(pk)) return 1;
+                if (pk && this.pmMessages && this.pmMessages.has(this.getPMConversationKey(pk))) return 2;
+                return p.isDirectLink ? 3 : 4;
+            };
+            return peers.map((p) => ({ p, r: rank(p), h: p.hops || 9, n: String(p.nickname || '~' + p.peerID).toLowerCase() }))
+                .sort((a, b) => a.r - b.r || a.h - b.h || (a.n < b.n ? -1 : a.n > b.n ? 1 : 0)).map((x) => x.p);
+        },
+
+        _meshWindow(kind, total) {
+            const shown = Math.max(MESH_LIST_FIRST, (this._meshShown || {})[kind] || 0);
+            const visible = Math.min(shown, total);
+            const left = total - visible;
+            if (total <= MESH_LIST_FIRST) return { visible, html: '' };
+            const btn = (go, label) => `<button type="button" class="view-more-btn" data-action="meshMore" data-kind="${kind}" data-go="${go}">${this.escapeHtml(label)}</button>`;
+            const n = Math.min(MESH_LIST_STEP, left);
+            return {
+                visible,
+                html: '<div class="ps-more-row">' +
+                    (left ? btn('more', this.uiText(shown === MESH_LIST_FIRST ? 'View {n} more...' : 'Show {n} more...', { n })) : '') +
+                    (shown > MESH_LIST_FIRST ? btn('less', this.uiText('Show less')) : '') + '</div>',
+            };
+        },
+
+        meshMore(kind, go) {
+            if (!this._meshShown) this._meshShown = {};
+            this._meshShown[kind] = go === 'more' ? Math.max(MESH_LIST_FIRST, this._meshShown[kind] || 0) + MESH_LIST_STEP : 0;
+            this._renderMeshPanel();
+            const sec = document.getElementById(kind === 'chats' ? 'meshChats' : 'meshPeople');
+            if (go !== 'more' && sec) sec.scrollIntoView({ block: 'nearest' });
+            const btn = sec && (sec.querySelector(`.view-more-btn[data-go="${go}"]`) || sec.querySelector('.view-more-btn'));
+            if (btn) btn.focus({ preventScroll: true });
+        },
+
         meshOpenPeer(peerID) {
             const mesh = this._mesh;
             const peer = mesh && mesh.peerList ? mesh.peerList.find((p) => p.peerID === peerID) : null;
@@ -1477,14 +1547,14 @@
             const mesh = this._mesh;
             const running = !!(mesh && mesh.running);
             const links = running ? (mesh.linkList || []) : [];
-            const peers = (running ? (mesh.peerList || []) : []).filter((p) => !this._meshPeerHidden(p));
+            const peers = this._meshSortPeople((running ? (mesh.peerList || []) : []).filter((p) => !this._meshPeerHidden(p)));
             const esc = (s) => this.escapeHtml(String(s == null ? '' : s));
             const u = (s) => esc(this.uiText(s));
             const icon = (inner) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
             const RADAR = icon('<circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="4.75"></circle><path d="M12 12 L18.36 5.64"></path>');
             const CLOSE = icon('<path d="M18 6 6 18M6 6l12 12"></path>');
             const PLUS = '<svg class="channel-glyph" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>';
-            const GEAR = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
+            const GEAR = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
             const short = running && mesh.peerID ? String(mesh.peerID).slice(0, 8) : '';
             const onLine = esc(this.uiText('On · your mesh ID {id}', { id: '\u0000' })).split('\u0000');
             const powerSub = !running
@@ -1494,7 +1564,9 @@
             const section = (title) => `<div class="nav-title mesh-sec"><span class="nav-title-text">${esc(title)}</span></div>`;
             const row = (cls, attrs, lead, name, sub, trail) => `<div class="mesh-row${cls}" ${attrs}>${lead}<span class="mesh-row-text"><span class="mesh-row-name">${name}</span><span class="mesh-row-sub">${sub}</span></span>${trail || ''}</div>`;
 
-            const peerRows = peers.map((p) => {
+            const badge = (n) => n > 0 ? `<span class="unread-badge">${n > 99 ? '99+' : n}</span>` : '';
+            const people = this._meshWindow('people', peers.length);
+            const peerRows = peers.slice(0, people.visible).map((p) => {
                 const pk = this._meshLinkedKey(p);
                 const display = p.nickname ? p.nickname : String(p.peerID).slice(0, 8);
                 const suffix = pk || p.nickname ? '#' + this.getPubkeySuffix(pk || 'mesh:' + String(p.peerID).toLowerCase()) : '';
@@ -1505,7 +1577,7 @@
                 const held = this._meshPings && this._meshPings.get(p.peerID);
                 const waiting = !!(held && held.state === 'waiting');
                 const ping = `<button type="button" class="mesh-icon-btn" data-action="meshPingPeer" data-peer-id="${esc(p.peerID)}" aria-label="${u('Ping')}" data-tip=""${waiting ? ' disabled' : ''}>${RADAR}</button>`;
-                return row(' mesh-peer' + (pk ? ' mesh-tappable' : ''), attrs, avatar, name, esc(this._meshPeerLine(p)), ping);
+                return row(' mesh-peer' + (pk ? ' mesh-tappable' : ''), attrs, avatar, name, esc(this._meshPeerLine(p)), badge(this._meshPeerUnread(pk)) + ping);
             }).join('');
 
             const linkRows = links.map((l) => row(
@@ -1520,7 +1592,12 @@
             let peersBlock;
             if (!running) peersBlock = empty('Turn the mesh on to find people nearby.');
             else if (!peers.length) peersBlock = empty('No one in range yet. Peers show up when another Nymchat device is nearby.');
-            else peersBlock = peerRows;
+            else peersBlock = peerRows + people.html;
+
+            const groups = this._meshChatList();
+            const chats = this._meshWindow('chats', groups.length);
+            const groupRows = groups.slice(0, chats.visible).map((g) => row(' mesh-tappable mesh-group', `role="button" tabindex="0" data-action="meshOpenGroup" data-name="${esc(g.name)}"`, `<span class="channel-tile" aria-hidden="true">${G.NymMeshChannel.glyphSvg(10)}</span>`, esc('#' + g.name), u('Mesh group'), badge(g.unread))).join('');
+            const nearby = running && peers.length ? this.uiText('People nearby ({count})', { count: peers.length }) : this.uiText('People nearby');
 
             const off = this._meshOfflineHtml(peers, running);
             body.innerHTML = `
@@ -1529,25 +1606,37 @@
                         <div class="mesh-power-title">${u('Mesh')}</div>
                         <div class="mesh-power-sub">${powerSub}</div>
                     </div>
+                    <button type="button" class="mesh-icon-btn mesh-gear" id="meshSettingsBtn" data-action="meshOpenSettings" aria-label="${u('Mesh settings')}" data-tip="">${GEAR}</button>
                     <label class="nym-switch" title="${u('Bluetooth mesh')}">
                         <input type="checkbox" role="switch" id="meshPowerSwitch" data-on-change="meshToggle" aria-label="${u('Bluetooth mesh')}"${running ? ' checked' : ''}>
                         <span class="nym-switch-track" aria-hidden="true"><span class="nym-switch-thumb"></span></span>
                     </label>
                 </div>
-                ${row(' mesh-tappable', 'id="meshSettingsRow" role="button" tabindex="0" data-action="meshOpenSettings"', `<span class="channel-tile" aria-hidden="true">${GEAR}</span>`, u('Mesh settings'), u('Sending, sharing and decoy traffic'))}
-                ${off.notices}
-                ${section(this.uiText('Channels'))}
-                ${row(' mesh-tappable', 'id="meshChannelRow" role="button" tabindex="0" data-action="meshOpenChannel"', `<span class="channel-tile" aria-hidden="true">${G.NymMeshChannel.glyphSvg(10)}</span>`, '#mesh', u('Public · everyone in range'))}
-                ${row(' mesh-tappable', 'id="meshJoinRow" role="button" tabindex="0" data-action="meshOpenJoin"', `<span class="channel-tile" aria-hidden="true">${PLUS}</span>`, u('Join or create a mesh group'), u('Named room · optional password'))}
-                ${section(running && peers.length ? this.uiText('Peers nearby ({count})', { count: peers.length }) : this.uiText('Peers nearby'))}
-                ${peersBlock}
-                ${off.map}
-                ${off.carry}
-                ${section(this.uiText('Paired devices'))}
-                ${off.link}
-                ${running && links.length ? linkRows : empty('No devices paired yet.')}
-                <p class="mesh-hint">${window.NymMeshTransport.isSupported() ? u("Browsers can't advertise, so this tab connects out to nearby phones and relays through them. Pick each device once; it reconnects by itself.") : u('This browser has no Bluetooth. Link phones by code instead.')}</p>
+                ${off.urgent}
+                <div class="mesh-cols">
+                    <div class="mesh-col">
+                        <section id="meshChats">
+                            ${section(this.uiText('Chats'))}
+                            ${row(' mesh-tappable', 'id="meshChannelRow" role="button" tabindex="0" data-action="meshOpenChannel"', `<span class="channel-tile" aria-hidden="true">${G.NymMeshChannel.glyphSvg(10)}</span>`, '#mesh', u('Public · everyone in range'), badge(this._meshUnread(['#' + MESH_CHANNEL, MESH_CHANNEL])))}
+                            ${groupRows}${chats.html}
+                            ${row(' mesh-tappable', 'id="meshJoinRow" role="button" tabindex="0" data-action="meshOpenJoin"', `<span class="channel-tile" aria-hidden="true">${PLUS}</span>`, u('Join or create a mesh group'), u('Named room · optional password'))}
+                        </section>
+                        <section id="meshPeople">
+                            ${section(nearby)}
+                            ${peersBlock}
+                            ${off.link}
+                        </section>
+                    </div>
+                    <div class="mesh-col">
+                        ${off.acts}
+                        ${off.notices}
+                        ${off.map}
+                        ${running && links.length ? section(this.uiText('Paired devices')) + linkRows : ''}
+                        <p class="mesh-hint">${window.NymMeshTransport.isSupported() ? u("Browsers can't advertise, so this tab connects out to nearby phones and relays through them. Pick each device once; it reconnects by itself.") : u('This browser has no Bluetooth. Link phones by code instead.')}</p>
+                    </div>
+                </div>
             `;
+            this._meshMapMotion(body);
         },
 
         meshToggleDiag() {

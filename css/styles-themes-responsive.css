@@ -201,7 +201,8 @@ body.light-mode .verified-badge::after {
         display: none;
     }
 
-    #groupContextMenu:not(.in-sheet) {
+    #groupContextMenu:not(.in-sheet),
+    #channelContextMenu:not(.in-sheet) {
         width: 100%;
         max-width: 100%;
         border-left: none;
@@ -221,7 +222,7 @@ body.light-mode .verified-badge::after {
     }
 
     .sidebar-actions .menu-grid {
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-template-columns: repeat(6, minmax(0, 1fr));
     }
 
     .sidebar-actions {
@@ -590,7 +591,6 @@ select,
 .form-input,
 .form-select,
 .form-textarea,
-.search-input,
 .message-input,
 div.message-input,
 .nm-h-37 {
@@ -603,7 +603,6 @@ body.light-mode select,
 body.light-mode .form-input,
 body.light-mode .form-select,
 body.light-mode .form-textarea,
-body.light-mode .search-input,
 body.light-mode .message-input,
 body.light-mode div.message-input,
 body.light-mode .nm-h-37 {
@@ -1060,16 +1059,7 @@ body.light-mode .message-content.cosmetic-redacted-message * {
     color: transparent !important;
 }
 
-body.light-mode .supporter-badge {
-    background: linear-gradient(135deg, rgba(180, 140, 0, 0.15), rgba(180, 140, 0, 0.08));
-    border-color: #b8960a;
-}
-
-body.light-mode .supporter-badge-text {
-    color: #7a5c00;
-}
-
-body.light-mode .supporter-badge-icon,
+body.light-mode .supporter-badge,
 body.light-mode .uh-badges .supporter-mark {
     color: #9a7800;
 }
@@ -1161,7 +1151,6 @@ body.light-mode .geohash-control-btn:hover {
     box-shadow: none;
 }
 
-body.light-mode .search-input,
 body.light-mode .message-input,
 body.light-mode .emoji-search-input,
 body.light-mode .gif-search-input {
@@ -1183,7 +1172,6 @@ body.light-mode .edit-preview {
     border-color: rgba(0, 0, 0, 0.08);
 }
 
-body.light-mode .search-input:focus,
 body.light-mode .form-input:focus,
 body.light-mode .form-select:focus,
 body.light-mode .form-textarea:focus,

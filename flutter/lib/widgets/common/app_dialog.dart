@@ -362,6 +362,15 @@ class _AppDialogState extends State<_AppDialog> {
     );
   }
 
+  bool _secretShown = false;
+
+  ButtonStyle _rowButtonStyle(NymColors c) => TextButton.styleFrom(
+        foregroundColor: c.secondary,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      );
+
   Widget _copyRow(NymColors c) {
     final value = widget.copyValue ?? '';
     final row = Padding(
@@ -379,7 +388,7 @@ class _AppDialogState extends State<_AppDialog> {
               ),
               child: widget.secret
                   ? Text(
-                      value,
+                      _secretShown ? value : '•' * 24,
                       key: const Key('appDialogSecretValue'),
                       style: TextStyle(
                         color: c.primary,
@@ -398,6 +407,14 @@ class _AppDialogState extends State<_AppDialog> {
             ),
           ),
           const SizedBox(width: 8),
+          if (widget.secret)
+            TextButton(
+              key: const Key('appDialogSecretEye'),
+              onPressed: () => setState(() => _secretShown = !_secretShown),
+              style: _rowButtonStyle(c),
+              child: Text(_secretShown ? tr('Hide') : tr('Show'),
+                  style: const TextStyle(fontSize: 12)),
+            ),
           TextButton(
             onPressed: () {
               if (widget.secret) {
@@ -410,19 +427,17 @@ class _AppDialogState extends State<_AppDialog> {
                 showToast(msg);
               }
             },
-            style: TextButton.styleFrom(
-              foregroundColor: c.secondary,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
+            style: _rowButtonStyle(c),
             child: Text(widget.copyLabel ?? tr('Copy'),
                 style: const TextStyle(fontSize: 12)),
           ),
         ],
       ),
     );
-    return widget.secret ? SecretGuard(child: row) : row;
+    if (!widget.secret) return row;
+    return Column(
+      children: [row, if (_secretShown) const SecretGuard()],
+    );
   }
 
   Widget _checkboxRow(NymColors c) {
@@ -491,6 +506,9 @@ class _AppDialogState extends State<_AppDialog> {
                 controller: _input,
                 focusNode: _inputFocus,
                 autofocus: true,
+                textCapitalization: widget.multiline
+                    ? TextCapitalization.sentences
+                    : TextCapitalization.none,
                 maxLength: points ? null : max,
                 inputFormatters: points && max != null ? [_CodePointLimit(max)] : null,
                 maxLines: widget.multiline ? null : 1,

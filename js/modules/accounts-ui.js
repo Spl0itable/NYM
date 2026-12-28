@@ -331,7 +331,7 @@
             try { res = await A.apply(r, A.read()); } catch (e) { res = { ok: false, error: A.isQuota(e) ? 'quota' : 'storage' }; }
             if (!res || !res.ok) { this._acctFail(res); return false; }
             for (const name of res.dbs) { try { indexedDB.deleteDatabase(name); } catch (_) { } }
-            if (wipes.length) { try { await caches.delete(MEDIA_CACHE); } catch (_) { } this._meshForgetStores?.(); }
+            if (wipes.length) { try { await caches.delete(MEDIA_CACHE); } catch (_) { } }
             this._acctSyncWatchers();
             this._acctRenderButton();
             if (document.getElementById('accountSwitcherModal')?.classList.contains('active')) this.openAccountSwitcher();
@@ -456,7 +456,8 @@
 
         _acctRemoveMessage(a, landing) {
             const head = this._ac('Remove {nym} from this device? Its messages, settings and caches on this device are deleted.', { nym: this._acctName(a) });
-            return [head, this._acctKeyLine(a.method), landing].filter(Boolean).join('\n\n');
+            const pocket = a.pubkey === this.pubkey && typeof this._ecashLeaveLine === 'function' ? this._ecashLeaveLine() : '';
+            return [head, this._acctKeyLine(a.method), pocket, landing].filter(Boolean).join('\n\n');
         },
 
         async acctRemove(id) {
@@ -509,7 +510,7 @@
             const welcome = this._ac('You will return to the welcome screen.');
             const msg = n === 1
                 ? this._acctRemoveMessage(all[0], welcome)
-                : [this._ac('Log out of all {n} identities? Every identity and its data on this device is deleted. Back up any nsec you need first.', { n }), all.map((a) => this._acctName(a)).join('\n'), welcome].filter(Boolean).join('\n\n');
+                : [this._ac('Log out of all {n} identities? Every identity and its data on this device is deleted. Back up any nsec you need first.', { n }), all.map((a) => this._acctName(a)).join('\n'), typeof this._ecashLeaveLine === 'function' ? this._ecashLeaveLine() : '', welcome].filter(Boolean).join('\n\n');
             const ok = await window.showAppConfirm(msg, { title: this._ac('Log out of all identities'), okLabel: this._ac('Log out of all identities'), danger: true });
             if (!ok) return;
             await this._acctGo(A.plan(A.read(), { type: 'logoutAll' }));
@@ -612,7 +613,7 @@
             if (!a || !wrap || !A || typeof A.stashKeys !== 'function' || !SA || !F || !C) return false;
             const names = SA.secretNames(a.method);
             const keys = ['nym_blocked', 'nym_blocked_keywords', 'nym_friends', 'nym_notify_friends_only', 'nym_accept_pms',
-                'nym_filter_packs', 'nym_blocked_channels', 'nym_spam_filter_enabled', 'nym_spam_filter_aggressive', 'nym_pq_root', 'nym_pq_epoch'];
+                'nym_filter_packs', 'nym_blocked_channels', 'nym_spam_filter_enabled', 'nym_spam_filter_aggressive', 'nym_pq_root', 'nym_pq_epoch', 'nym_fs_chain'];
             let vals = null;
             try { vals = await A.stashKeys(a.id, keys.concat(names)); } catch (_) { vals = null; }
             if (!vals) return false;
@@ -638,12 +639,14 @@
                 ? this._sendAsKeyFor(a, (k) => (vals[k] == null ? null : String(vals[k]))) : null;
             if (!sk) return userFilters ? 'locked' : false;
             const content0 = typeof wrap.content === 'string' ? wrap.content : '';
-            const wantPq = (typeof C.isPq2Payload === 'function' && C.isPq2Payload(content0))
+            const wantPq = (typeof C.isPq3Payload === 'function' && C.isPq3Payload(content0))
+                || (typeof C.isPq2Payload === 'function' && C.isPq2Payload(content0))
                 || (typeof C.isPqPayload === 'function' && C.isPqPayload(content0));
-            const cands = this._acctUnwrapCandidates(a, sk, wantPq ? vals : null);
+            const cands = this._acctUnwrapCandidates(a, sk, wantPq ? vals : null, content0);
             try {
                 const res = C.unwrapGiftWrap(wrap, cands);
                 if (!res || !res.seal || !res.rumor) return userFilters;
+                if (window.NymCoverTraffic && res.rumor.kind === window.NymCoverTraffic.DECOY_KIND) return true;
                 if (typeof nymbotStandaloneRunWrap === 'function'
                     && nymbotStandaloneRunWrap(res.seal, res.rumor, a.pubkey, this.verifiedBot && this.verifiedBot.pubkey)) return true;
                 if (typeof this._pmBlockedRumor === 'function' && typeof this._pmBlockState === 'function') {
@@ -792,12 +795,22 @@
             return has(groupsKey) || has(pendingKey);
         },
 
-        _acctUnwrapCandidates(a, sk, vals) {
+        _acctDayKeys(a, vals, content) {
+            const C = window.NymCrypto;
+            if (!C.isPq3Payload || !C.isPq3Payload(content)) return null;
+            try {
+                const e = JSON.parse(String(vals.nym_fs_chain || '{}'))[a.pubkey];
+                return e.chains.filter((c) => C.fsIsChain(c)).map((c) => C.fsDayKeys(c, C.pq3Day(content))).filter(Boolean);
+            } catch (_) { return []; }
+        },
+
+        _acctUnwrapCandidates(a, sk, vals, content) {
             const C = window.NymCrypto;
             const out = [];
             if (vals && C && typeof C.pqAvailable === 'function' && C.pqAvailable()) {
                 const epoch = Math.max(0, parseInt(String(vals.nym_pq_epoch == null ? '0' : vals.nym_pq_epoch), 10) || 0);
                 const floor = Math.max(0, epoch - 3);
+                const fs = this._acctDayKeys(a, vals, content);
                 let root = null;
                 try {
                     const raw = String(vals.nym_pq_root == null ? '' : vals.nym_pq_root).trim();
@@ -811,7 +824,7 @@
                     for (let e = epoch; e >= floor; e--) {
                         try {
                             const k = derive(e);
-                            out.push({ sk, bitchat: false, kemSk: k.secretKey, kemPk: k.publicKey });
+                            out.push({ sk, bitchat: false, kemSk: k.secretKey, kemPk: k.publicKey, ...(fs ? { fs } : {}) });
                         } catch (_) { }
                     }
                 };

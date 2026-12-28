@@ -15,10 +15,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/theme/nym_colors.dart';
 import '../../core/utils/haptics.dart';
+import '../../core/utils/media_strip.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/theme/nym_theme_swap.dart';
 import '../../core/utils/nick_parse.dart';
 import '../../core/utils/nym_utils.dart';
+import '../../core/constants/app_distribution.dart';
+import '../../features/ecash/ecash_service.dart';
+import '../../features/ecash/ecash_sheet.dart';
 import '../../features/layout/layout_model.dart';
 import '../../features/toasts/toast_center.dart';
 import '../../features/toasts/toast_model.dart';
@@ -858,6 +862,7 @@ class _ComposerState extends ConsumerState<Composer>
                 {'nym': isolateNymParts(baseNym, getPubkeySuffix(pubkey))}));
         final lnAddr = await controller.resolveLightningAddressForZap(pubkey);
         if (lnAddr == null || lnAddr.isEmpty) {
+          if (mounted && EcashSheet.openZap(context, pubkey)) return;
           _onSystemMessage(tr(
               '@{nym} cannot receive zaps (no lightning address set)',
               {'nym': isolateNymParts(baseNym, getPubkeySuffix(pubkey))}));
@@ -1798,7 +1803,7 @@ class _ComposerState extends ConsumerState<Composer>
     a.compressedSize = a.compressed?.length ?? original.length;
     final hd = _composerHd;
     final useCompressed = !a.isVideo && !hd && a.compressed != null;
-    final body = useCompressed ? a.compressed! : original;
+    final body = await cleanMedia(useCompressed ? a.compressed! : original);
     final mime = useCompressed ? 'image/jpeg' : baseMime(a.contentType);
     if (!_wantOnce) {
       return (
@@ -2834,6 +2839,7 @@ class _ComposerState extends ConsumerState<Composer>
       enableIMEPersonalizedLearning: incog.imeLearning,
       autocorrect: incog.autocorrect,
       enableSuggestions: incog.suggestions,
+      textCapitalization: TextCapitalization.sentences,
       // Taps outside both the field and its dropdown close the dropdown.
       groupId: _acGroupId,
       onTapOutside: (_) {
@@ -3422,6 +3428,8 @@ class _ComposerState extends ConsumerState<Composer>
       route: _currentMediaRoute(view),
       round: RoundState(round.state, round.reason),
       bot: _isBotDm(view),
+      ecash: kEcashOn,
+      ecashOff: ecashBlockedIn(ref.read, view),
     );
   }
 
@@ -3488,6 +3496,8 @@ class _ComposerState extends ConsumerState<Composer>
         if (view.kind == ViewKind.channel) return;
         showGtShareLocation(context,
             view.kind == ViewKind.group ? GtChat.group(view.id) : GtChat.dm(view.id));
+      case 'ecash':
+        unawaited(EcashSheet.openSend(context));
       case 'videoNote':
         unawaited(_openVideoNote());
       case 'poll':

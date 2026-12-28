@@ -582,8 +582,9 @@ class _RelayStatsModalState extends ConsumerState<RelayStatsModal> {
                       title: tr('Using too much data?'),
                       semanticLabel: tr('Low Data Mode'),
                       hint: tr('Enable Low Data Mode to connect only to '
-                          'the default relays and load geo relays only '
-                          'for the channels you open.'),
+                          'the default relays, load geo relays only for '
+                          'the channels you open, and count people online '
+                          'by their recent messages.'),
                       enabled: lowData,
                       onToggle: (v) => ref
                           .read(settingsProvider.notifier)
@@ -2352,12 +2353,16 @@ class _ApiActionDetail extends StatelessWidget {
     'pm-cover': 'Decoy traffic',
     'pm-deposit': 'Message delivery',
     'pm-delete': 'Message cleanup',
+    'pm-forget': 'Message cleanup',
+    'pm-keep': 'Message backup',
     'profile-get': 'Profiles',
     'profile-set': 'Profile updates',
     'emoji-get': 'Emoji',
     'settings-get': 'Settings',
     'settings-set': 'Settings sync',
     'settings-delete': 'Settings cleanup',
+    'settings-fs-get': 'Settings sync',
+    'settings-fs-set': 'Settings sync',
     'shop-status': 'Shop status',
     'filter-get': 'Filters',
     'call-ice': 'Call relays',

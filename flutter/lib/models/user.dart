@@ -20,6 +20,10 @@ const int kActiveThresholdMs = kLastSeenActiveMs;
 
 /// A seen user merged with kind-0 profile data.
 class User {
+  static String? shownSelf;
+
+  bool get isShownSelf => pubkey == shownSelf;
+
   User({
     required this.pubkey,
     this.nym = '',
@@ -90,12 +94,15 @@ class User {
     if ((awayMessage != null && awayMessage!.isNotEmpty) ||
         status == UserStatus.away) {
       return ownAway ||
+              isShownSelf ||
               lastSeenIsActive(lastSeen, now) ||
               lastSeenIsActive(awayAt, now)
           ? UserStatus.away
           : UserStatus.offline;
     }
-    if (lastSeenIsActive(lastSeen, now)) return UserStatus.online;
+    if (isShownSelf || lastSeenIsActive(lastSeen, now)) {
+      return UserStatus.online;
+    }
     return UserStatus.offline;
   }
 }

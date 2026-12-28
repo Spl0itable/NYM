@@ -170,30 +170,29 @@
             this.tombstones = new Map();
         }
 
-        _tombKey(n) { return P().toHex(n.id) + P().toHex(n.authorKey); }
+        _key(n) { return P().toHex(n.id) + P().toHex(n.authorKey); }
 
         async ingest(notice, packet) {
             if (!notice) return 'rejected';
             const now = this.now();
             this.prune();
-            const key = P().toHex(notice.id);
+            const key = this._key(notice);
             if (notice.kind === KIND_TOMBSTONE) {
-                if (this.tombstones.has(this._tombKey(notice))) return 'duplicate';
+                if (this.tombstones.has(key)) return 'duplicate';
                 const held = this.posts.get(key);
-                if (held && P().toHex(held.notice.authorKey) !== P().toHex(notice.authorKey)) return 'rejected';
                 const cap = Math.min(notice.deletedAt + MAX_LIFETIME_MS, now + MAX_LIFETIME_MS + CLOCK_SKEW_MS);
                 const until = held ? held.notice.expiresAt : cap;
                 if (until <= now) return 'rejected';
                 if (!(await this.verify(notice))) return 'rejected';
                 this.posts.delete(key);
-                this.tombstones.set(this._tombKey(notice), { notice, packet, until, orphan: !held });
+                this.tombstones.set(key, { notice, packet, until, orphan: !held });
                 if (!held) this._capOrphans(P().toHex(notice.authorKey));
                 return 'accepted';
             }
             if (this.posts.has(key)) return 'duplicate';
             if (notice.expiresAt <= now) return 'rejected';
             if (notice.createdAt > now + CLOCK_SKEW_MS || notice.expiresAt > now + MAX_LIFETIME_MS + CLOCK_SKEW_MS) return 'rejected';
-            if (this.tombstones.has(this._tombKey(notice))) return 'rejected';
+            if (this.tombstones.has(key)) return 'rejected';
             if (!(await this.verify(notice))) return 'rejected';
             this.posts.set(key, { notice, packet });
             const author = P().toHex(notice.authorKey);

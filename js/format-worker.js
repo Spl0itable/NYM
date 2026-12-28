@@ -4,6 +4,7 @@ importScripts('/js/modules/call-link-icon.js');
 importScripts('/js/modules/bitchat-verify.js');
 importScripts('/js/modules/nick-parse.js');
 importScripts('/js/modules/ln-invoice.js');
+importScripts('/js/modules/cashu-token.js');
 importScripts('/js/modules/message-format.js');
 
 let emojiMap = null;

@@ -19,14 +19,34 @@ Each released version corresponds to a tag on
 - SOS alerts with your location, and notices that stay up for people nearby
   for up to 7 days.
 - Mail packs: save sealed messages to a file and hand it over any way you like.
-- A mesh map that shows who hears whom.
+- A mesh map that shows who hears whom. People light up as the beam passes.
+- Profile pictures and banners reach people nearby with no internet, as small
+  copies.
 - Drop boxes: leave an old phone somewhere as a mailbox. It keeps sealed
   messages for up to 6 days for people who pass by. There is also an
   experimental box for a Raspberry Pi with a LoRa radio.
 - Duress PIN: a second PIN that opens a decoy identity instead of yours. It can
-  also erase your real identities from the device.
+  also erase your real identities from the device. The decoy opens with a few
+  made-up private chats and groups, so it doesn't look empty.
+- Dead man's switch, off by default: if you don't open the app for a time you
+  choose, it can send messages you wrote in advance, delete your data from our
+  server, or erase the identity from your devices. You get reminders first.
+- Ecash pocket: hold up to 100,000 sats and send them in private chats and
+  groups, even over the mesh with no internet. Top it up and cash it out over
+  Lightning. You choose the mint that holds the money, and 12 words bring the
+  pocket back on a new device.
+- Backup file: export your profile, friends, settings, channels, folders and
+  saved messages to one password-protected file, and import it under any key, in
+  the app or in a browser.
+- Link your own Lightning wallet with Nostr Wallet Connect, then zap and pay
+  invoices in one tap, with no code to scan. The link reaches your other
+  devices, encrypted.
+- Zap with ecash: a private zap that nobody else sees. It also works for people
+  without a Lightning address, and over the mesh.
+- A Wallet button in the main menu for both.
 - Decoy Traffic: sends fake messages at random times, online and on the mesh,
-  so it's harder to tell when you are really writing. Off by default.
+  so it's harder to tell when you are really writing. Some of the online ones
+  go to the relays, like real private messages. Off by default.
 - Use Tor: sends the app's connections through Tor, with the proxy or with
   direct relays. Off by default. Needs Android 8 or iOS 16. Calls and direct
   file transfers are turned off while Tor is on.
@@ -36,10 +56,32 @@ Each released version corresponds to a tag on
 - Hold the phone to your ear during a voice call: the screen turns off, and you
   hear the ringing in the earpiece.
 - Put a call aside in a small bar and keep using the app.
+- Forward secrecy: private and group messages between Nymchat users are locked
+  with a new key every day, and each key is deleted after two weeks. After that,
+  a copy someone saved can't be opened, even with your keys. It turns on by
+  itself once all your devices are up to date.
+- Strict Forward Secrecy, off by default: deletes each key after two days instead
+  of two weeks and keeps no message history on our server. It applies to every
+  device you use.
+- Recently viewed: the clock next to the search in the sidebar lists the channels,
+  private messages and groups you opened last. The list never leaves your device.
+- A people button at the top of every public channel lists who is there now, with
+  your friends first. Tap someone to open their profile.
+- Keep Message History On Server, on by default: turn it off to delete your old
+  private messages and saved group history from our server and keep them only on
+  the devices that already have them.
 - A Lightning invoice in a message shows as a payment card with the amount, the
   note and when it expires. Tap Pay for the QR code or to open your wallet.
 
 ### Changed
+- The payment screens for shop items and Nymbot credits say that purchases are
+  final and non-refundable.
+- One search at the top of the sidebar finds channels, people and messages, so
+  the separate searches in each section are gone.
+- Low Data Mode no longer downloads live presence, which used a lot of data.
+  Online counts then show people who have written in the channel and were active
+  in the last 5 minutes.
+- The supporter badge is now just the gold trophy.
 - The emoji and GIF pickers slide up like the app's other sheets.
 - In columns view, profiles and group details open over the columns.
 - People nearby show their nym suffix in the mesh list.
@@ -63,6 +105,9 @@ Each released version corresponds to a tag on
 - Typing dots and read signals are shown only when they come from a Nymchat
   app, so other software can't flood you with fake ones. Polls, statuses and
   direct file transfers follow in February 2027.
+- The mesh screen shows your chats first, then people nearby, with "View more"
+  when there are many. SOS, notices and mail packs sit in one short row, wide
+  screens use two columns, and the mesh map has a new look.
 - The mesh switches moved from the mesh screen to a Mesh section in Settings.
 - Nymbot and the Nymchat developer carry the Nymchat icon with a small blue
   check next to their name.
@@ -74,7 +119,24 @@ Each released version corresponds to a tag on
 - Replies in channels and on the mesh show as real quotes in the Bitchat app,
   Nymbot's answers included.
 
+- Private and group messages to other people go out over a separate connection
+  that never says which account is yours, so our server doesn't learn who sent
+  them. The copies it keeps for people who are offline don't name you either.
+- The list of your devices, with their versions and when you last used them, is
+  now encrypted. Only your own devices can read it.
+- Lightning zaps in private chats and groups, and direct file transfers there,
+  no longer publish anything that names you or the other person.
+- You count in the online number and the people list of the channel you have
+  open, unless you hide your status or turned off channel counts.
+- Your own nickname uses the same colour in messages as in the sidebar, in every
+  theme. The columns picker shows channels and people in their own colours.
+
 ### Fixed
+- A shop item you paid for unlocks even if you close the payment window before
+  the payment is noticed. It used to wait for the app to restart.
+- Photos and videos no longer carry hidden details such as where they were
+  taken, the camera model or the time. The app removes them before anything is
+  sent, in HD and as a file too. The picture itself does not change.
 - Unread counts for private messages, groups, channels, threads and the bell now
   agree between your devices, and read items no longer come back as unread
   after a restart. "Mark all as read" clears the sidebar counts too.
@@ -88,6 +150,28 @@ Each released version corresponds to a tag on
   mesh, or from finding each other again after Bluetooth was turned off and on.
 - Settings, recent emoji and read chats reach your other devices again when you
   are in many groups or one saved item can't be opened.
+- Nymchat shows its logo while it loads instead of a blank screen, and says what
+  went wrong, with a Try again button, if it cannot start.
+- The recovery code in a pop-up starts hidden, with a button to show it.
+  Screenshots and screen recordings are blocked only while it is showing, so the
+  pop-up no longer looks like a black screen on a mirrored or recorded phone.
+- Deleting an identity on one device sticks: another device still signed in to
+  it can no longer save its settings back to our server, and is wiped as soon
+  as it tries. Signing in with the same key again works as before.
+- Messages about group tools and call links no longer say that groups and calls
+  can't use the mesh.
+- Someone's shop items (styles, flair, rings, supporter badge) could show on one
+  of your devices and not on another. Opening a profile now checks for their
+  latest items, and a check that fails is tried again.
+- The message box starts each sentence with a capital letter, and so do other
+  places where you write text, such as bios and descriptions.
+- Security fixes in the new features: someone nearby can no longer block an SOS
+  or notice by copying its number, a link code can only point to phones on the
+  same local network, one device can't take up all the Wi-Fi links, and the
+  ecash pocket refuses a mint that asks for more than the invoice says or
+  copies another mint's keys.
+- Nobody nearby can show a different picture or name for someone else on the
+  mesh, and a panic wipe also removes pictures received over the mesh.
 
 ## [3.75.543] - 2026-08-26
 

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/utils/media_strip.dart';
 import '../../models/message.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
@@ -205,7 +206,8 @@ class MediaNoteSender {
       OnceSecret? secret;
       if (once) {
         secret = newOnceSecret();
-        body = await encryptOnce(bytes, secret.key, secret.nonce);
+        body = await encryptOnce(
+            await cleanMedia(bytes), secret.key, secret.nonce);
       }
       sending.value =
           tr(desc.kind == 'round' ? kSendingVideoNote : kSendingVoice);

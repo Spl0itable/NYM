@@ -802,7 +802,6 @@ class NYM {
         this.commonGeohashes = ['nymchat', '9q', 'w2', 'dr5r', '9q8y', 'u4pr', 'gcpv', 'f2m6', 'xn77', 'tjm5'];
         this.userJoinedChannels = new Set(this.loadUserJoinedChannels());
         this.inPMMode = false;
-        this.userSearchTerm = '';
         this.geohashRegex = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/;
         defineLazy('pinnedChannels', lazyStoredSet('nym_pinned_channels'));
         defineLazy('hiddenChannels', lazyStoredSet('nym_hidden_channels'));
@@ -2332,45 +2331,9 @@ function toggleSidebar() {
     nym.toggleSidebar();
 }
 
-function toggleSearch(inputId) {
-    const wrapper = document.getElementById(inputId + 'Wrapper');
-    const search = document.getElementById(inputId);
-    if (wrapper) {
-        wrapper.classList.toggle('active');
-        if (wrapper.classList.contains('active')) {
-            search.focus();
-        } else {
-            clearSearch(inputId);
-        }
-    } else {
-        search.classList.toggle('active');
-        if (search.classList.contains('active')) {
-            search.focus();
-        }
-    }
-}
-
 function toggleSectionCollapse(sectionId) {
     if (nym && typeof nym.toggleSidebarSectionCollapse === 'function') {
         nym.toggleSidebarSectionCollapse(sectionId);
-    }
-}
-
-function clearSearch(inputId) {
-    const search = document.getElementById(inputId);
-    const wrapper = document.getElementById(inputId + 'Wrapper');
-    if (search) {
-        search.value = '';
-        if (wrapper) {
-            wrapper.classList.remove('has-value', 'active');
-        }
-        if (inputId === 'pmSearch') {
-            nym.filterPMs('');
-        } else if (inputId === 'channelSearch') {
-            nym.handleChannelSearch('');
-        } else if (inputId === 'userSearch') {
-            nym.filterUsers('');
-        }
     }
 }
 
@@ -2671,6 +2634,7 @@ const SETTING_FIELDS = {
         const on = el && el.type === 'checkbox' ? !!el.checked : v !== 'false';
         nym.settings.channelCounts = on;
         localStorage.setItem('nym_channel_counts', String(on));
+        if (typeof nym.updateUserList === 'function') nym.updateUserList();
         if (typeof nym._syncGeoPresenceSend === 'function') nym._syncGeoPresenceSend();
     },
     readReceiptsScope(v) { settingIndicatorScope('readReceipts', v); },
@@ -3177,6 +3141,8 @@ function hostNickEditForm(where) {
     const modalBody = document.querySelector('#nickEditModal .modal-body');
     if (!modalBody) return false;
     parts.forEach((p) => { p.style.display = ''; modalBody.appendChild(p); });
+    const backupFile = document.getElementById('nickEditBackupFile');
+    if (backupFile) modalBody.appendChild(backupFile);
     return true;
 }
 
@@ -4528,6 +4494,8 @@ async function showSettings() {
         }
     }
 
+    if (typeof nym.fsRenderToggles === 'function') nym.fsRenderToggles();
+
     const dmEnabledSel = document.getElementById('dmForwardSecrecyToggle');
     const dmTtlSel = document.getElementById('dmTTLSelect');
     const dmTtlGroup = document.getElementById('dmTTLGroup');
@@ -4796,6 +4764,8 @@ async function deleteAccountAndWipe() {
     parts.push(ui("Public relays: posts and messages you sent to Nostr relays are kept by the relay operators and can't be deleted by us."));
     parts.push(ui('Key backups you saved to iCloud or Google Drive stay there. Delete them in that service if you no longer want them.'));
     parts.push(ui('Any remaining Nymbot credits will be lost.'));
+    const pocket = typeof nym._ecashLeaveLine === 'function' ? nym._ecashLeaveLine() : '';
+    if (pocket) parts.push(pocket);
     parts.push(ui('This cannot be undone.'));
     const ok = await window.showAppConfirm(parts.join('\n\n'), {
         title: ui('Delete account data and wipe device?'),
@@ -5024,7 +4994,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1186;
+const NYMCHAT_BUILD = 1187;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -5455,6 +5425,7 @@ async function checkSavedConnection() {
 
             nym._loadGroupConversations();
             nym._loadEphemeralKeys();
+            if (typeof nym.duressChats === 'function') nym.duressChats().catch(() => { });
             if (typeof nym._sfLoad === 'function') nym._sfLoad(); if (typeof nym._shLoad === 'function') nym._shLoad(); if (typeof nym._giReady === 'function') nym._giReady();
             nym._loadBotAnonState();
             nym._loadLastPMSyncTime();
@@ -5639,6 +5610,7 @@ async function initializeNym() {
 
         nym._loadGroupConversations();
         nym._loadEphemeralKeys();
+        if (typeof nym.duressChats === 'function') nym.duressChats().catch(() => { });
         if (typeof nym._sfLoad === 'function') nym._sfLoad(); if (typeof nym._shLoad === 'function') nym._shLoad(); if (typeof nym._giReady === 'function') nym._giReady();
         nym._loadBotAnonState();
         nym._loadLastPMSyncTime();
@@ -6636,6 +6608,7 @@ function applyNostrLogin(pubkey, secretKey, method) {
     // Restore groups and ephemeral keys before relay history arrives.
     nym._loadGroupConversations();
     nym._loadEphemeralKeys();
+    if (typeof nym.duressChats === 'function') nym.duressChats().catch(() => { });
     if (typeof nym._sfLoad === 'function') nym._sfLoad(); if (typeof nym._shLoad === 'function') nym._shLoad(); if (typeof nym._giReady === 'function') nym._giReady();
     nym._loadBotAnonState();
     nym._loadLastPMSyncTime();
@@ -7203,6 +7176,12 @@ async function applyNostrSettings(s, opts) {
     }
     if (typeof s.streetDetail === 'boolean' && typeof nym._applySyncedStreetDetail === 'function') {
         try { nym._applySyncedStreetDetail(s.streetDetail); } catch (_) { }
+    }
+    if (typeof s.strictForwardSecrecy === 'boolean' && typeof nym.setStrictForwardSecrecy === 'function') {
+        try { nym.setStrictForwardSecrecy(s.strictForwardSecrecy, true); } catch (_) { }
+    }
+    if (typeof s.keepServerHistory === 'boolean' && typeof nym.setKeepsServerHistory === 'function') {
+        try { nym.setKeepsServerHistory(s.keepServerHistory, true); } catch (_) { }
     }
     if (typeof s.coverTraffic === 'boolean' && typeof nym.setCoverTraffic === 'function') {
         try { nym.setCoverTraffic(s.coverTraffic, true); } catch (_) { }
@@ -7984,7 +7963,8 @@ async function signOut() {
     const keys = nym && typeof nym._acctKeyLine === 'function'
         ? nym._acctKeyLine(nym._acctLiveMethod())
         : uiVars('Its key is stored only on this device: back up the nsec first or you lose this identity.');
-    const ask = [uiVars('Sign out of {nym} and disconnect from Nymchat?', { nym: who }), keys, uiVars('You will return to the welcome screen.')].join('\n\n');
+    const pocket = nym && typeof nym._ecashLeaveLine === 'function' ? nym._ecashLeaveLine() : '';
+    const ask = [uiVars('Sign out of {nym} and disconnect from Nymchat?', { nym: who }), keys, pocket, uiVars('You will return to the welcome screen.')].filter(Boolean).join('\n\n');
     if (!(await window.showAppConfirm(ask, { okLabel: uiVars('Sign out'), danger: true }))) return;
     if (nym && typeof nym._stopAllAnonPresence === 'function') nym._stopAllAnonPresence();
     if (nym && typeof nym._notifOwnerReset === 'function') await Promise.race([nym._notifOwnerReset(), new Promise((r) => setTimeout(r, 1000))]);
@@ -8898,10 +8878,10 @@ function rsRenderRelayDetail(row, url, stats) {
             'channel-get': 'Channel history', 'channel-activity': 'Channel activity',
             'channel-active': 'Active channels', 'channel-delete': 'Channel cleanup',
             'pm-get': 'Private messages', 'pm-get:inbox': 'Group messages', 'pm-put': 'Message backup',
-            'pm-cover': 'Decoy traffic', 'pm-deposit': 'Message delivery', 'pm-delete': 'Message cleanup',
+            'pm-cover': 'Decoy traffic', 'pm-deposit': 'Message delivery', 'pm-delete': 'Message cleanup', 'pm-forget': 'Message cleanup', 'pm-keep': 'Message backup',
             'profile-get': 'Profiles', 'profile-set': 'Profile updates',
             'emoji-get': 'Emoji', 'settings-get': 'Settings', 'settings-set': 'Settings sync',
-            'settings-delete': 'Settings cleanup',
+            'settings-delete': 'Settings cleanup', 'settings-fs-get': 'Settings sync', 'settings-fs-set': 'Settings sync',
             'shop-status': 'Shop status', 'filter-get': 'Filters', 'call-ice': 'Call relays',
             'auth': 'Sign-in', 'other': 'Other'
         };
@@ -9471,7 +9451,7 @@ function renderRelayList(pool, stats) {
         ordered.push({ url: '__empty__', isEmpty: true });
     }
     if (apiHasData) {
-        const apiOpen = !!(nym._apiSock && nym._apiSock.ws && nym._apiSock.ws.readyState === WebSocket.OPEN);
+        const apiOpen = [nym._apiSock, nym._apiOpenSock].some((s) => !!(s && s.ws && s.ws.readyState === WebSocket.OPEN));
         ordered.push({ url: '__apihdr__', isHeader: true, label: 'App data' });
         ordered.push({
             url: '__api__', isApi: true, open: apiOpen, latency: null, events: 0,

@@ -325,6 +325,8 @@ class StorageSync {
       'botProModel',
       'reportedTargets',
       'coverTraffic',
+      'keepServerHistory',
+      'strictForwardSecrecy',
       'meshPrefer',
       'meshGateway',
       'meshCover',
@@ -544,6 +546,10 @@ class StorageSync {
       flat[ReportRecord.syncField] = _reportedTargetsForSync(kv);
       flat['streetDetail'] = kv.getString(StorageKeys.streetDetail) != '0';
       flat['coverTraffic'] = kv.getBool(StorageKeys.coverTraffic);
+      flat['keepServerHistory'] =
+          kv.getBool(StorageKeys.keepServerHistory, defaultValue: true);
+      flat['strictForwardSecrecy'] =
+          kv.getBool(StorageKeys.strictForwardSecrecy);
       flat['meshPrefer'] = kv.getBool(StorageKeys.meshPrefer, defaultValue: true);
       flat['meshGateway'] = !kv.getBool(StorageKeys.meshGatewayOff);
       flat['meshCover'] = kv.getBool(StorageKeys.meshCover);
@@ -1083,6 +1089,7 @@ class StorageSync {
     Map<String, dynamic> payload,
     String dTag, {
     bool Function(Map<String, dynamic> p)? trim,
+    bool serverOnly = false,
   }) async {
     _lastRowResult = _rowSame;
     _lastRowOversize = false;
@@ -1128,7 +1135,10 @@ class StorageSync {
 
     // The relay wrap is best-effort; D1 is what restores read back.
     final wrapPublisher = _syncWrapPublisher;
-    if (wrapPublisher != null && relay) {
+    if (wrapPublisher != null &&
+        relay &&
+        !serverOnly &&
+        (rowPlan?.call(dTag) ?? '').isEmpty) {
       try {
         await wrapPublisher(payload, dTag);
       } catch (_) {
@@ -1268,6 +1278,7 @@ class StorageSync {
     int? notificationLastReadTime,
   }) async {
     const dTag = 'nymchat-notifications';
+    if (rowPlan?.call(dTag) == 'skip') return false;
     final inbound = _lastInboundNotifications;
     final history = List<dynamic>.of(notificationHistory ??
         (inbound?['notificationHistory'] is List
@@ -1683,6 +1694,25 @@ class StorageSync {
     return false;
   }
 
+  Map<String, dynamic>? get inboundWallet {
+    final row = _lastInboundSections[walletDTag]?['wallet'];
+    return row is Map ? row.cast<String, dynamic>() : null;
+  }
+
+  static const String walletDTag = 'nymchat-wallet';
+
+  Future<void> walletSyncSet(Map<String, dynamic> row) async {
+    try {
+      if (await _publishCategoryWrap(
+        {'wallet': row},
+        walletDTag,
+        serverOnly: true,
+      )) {
+        await publishSettingsChangedPing(const ['wallet']);
+      }
+    } catch (_) {}
+  }
+
   Future<bool?> botAnonSyncSet(Map<String, dynamic> payload) async {
     try {
       final changed =
@@ -1771,6 +1801,7 @@ class StorageSync {
 
     // History shards: raw JSON may use 0.628 of the rumor ceiling, leaving room for escaping (PQ lowers the ceiling).
     final shardBudget = (_maxRumorBytes * 0.628).floor();
+    if (rowPlan?.call('nymchat-history-') == 'skip') return;
     for (final e in historyByConvKey.entries) {
       final convKey = e.key;
       final msgs = e.value;
@@ -2483,6 +2514,7 @@ class StorageSync {
     Map<String, dynamic>? callHistory;
     Map<String, dynamic>? groupTools;
     Object? awayStatus;
+    Map<String, dynamic>? wallet;
     final groupEphemeralKeys = <String, dynamic>{};
     final groupMessageHistory = <String, List<dynamic>>{};
     for (final d in decoded) {
@@ -2534,6 +2566,9 @@ class StorageSync {
         if (gt is Map) groupTools = gt.cast<String, dynamic>();
       } else if (c == AwaySync.dTag) {
         awayStatus = d.payload[AwaySync.payloadKey];
+      } else if (c == walletDTag) {
+        final row = d.payload['wallet'];
+        if (row is Map) wallet = row.cast<String, dynamic>();
       } else if (c == 'nymchat-botanon') {
         final anon = d.payload['botAnon'];
         if (anon is Map) botAnon = anon.cast<String, dynamic>();
@@ -2568,6 +2603,7 @@ class StorageSync {
         groupEphemeralKeys.isNotEmpty ||
         groupMessageHistory.isNotEmpty ||
         botAnon != null ||
+        wallet != null ||
         savedMessages != null ||
         pinnedChats != null ||
         sidebarFolders != null ||
@@ -2594,6 +2630,7 @@ class StorageSync {
               groupEphemeralKeys: groupEphemeralKeys,
               groupMessageHistory: groupMessageHistory,
               botAnon: botAnon,
+              wallet: wallet,
               savedMessages: savedMessages,
               pinnedChats: pinnedChats,
               sidebarFolders: sidebarFolders,
@@ -2622,6 +2659,7 @@ class StorageSync {
       groupEphemeralKeys: groupEphemeralKeys,
       groupMessageHistory: groupMessageHistory,
       botAnon: botAnon,
+      wallet: wallet,
       savedMessages: savedMessages,
       pinnedChats: pinnedChats,
       sidebarFolders: sidebarFolders,
@@ -2902,9 +2940,8 @@ class StorageSync {
             force: true)
         .state;
     try {
-      await _signedWrite({
+      await _api.storageAction({
         'action': 'pm-deposit',
-        'pubkey': _pubkey,
         'events': [for (final e in sent) e.wrap],
       });
       _depositFailStreak = 0;
@@ -3133,9 +3170,8 @@ class StorageSync {
     _depositQueue.removeWhere(sending.contains);
     _depositInflight = batch;
     try {
-      await _signedWrite({
+      await _api.storageAction({
         'action': 'pm-deposit',
-        'pubkey': _pubkey,
         'events': [for (final e in batch) e.wrap],
       });
       _depositInflight = null;
@@ -3227,8 +3263,9 @@ class StorageSync {
     var rows = 0;
     var oldest = 0;
     final events = <Map<String, dynamic>>[];
-    for (final item in stream.items) {
-      if (item is! Map) continue;
+    for (final raw in stream.items) {
+      if (raw is! Map) continue;
+      final item = keptAsOriginal(raw);
       final id = item['id'];
       if (id is! String || id.isEmpty) continue;
       rows++;
@@ -3268,8 +3305,9 @@ class StorageSync {
         'limit': D1Cursor.pageLimit,
         'auth': await _auth('pm-get'),
       });
-      for (final item in stream.items) {
-        if (item is! Map) continue;
+      for (final raw in stream.items) {
+        if (raw is! Map) continue;
+        final item = keptAsOriginal(raw);
         final id = item['id'];
         if (id is! String || id.isEmpty) continue;
         if (_archivedIds.contains(id)) continue;
@@ -3315,8 +3353,69 @@ class StorageSync {
     });
     return [
       for (final item in stream.items)
-        if (item is Map && item['id'] is String) Map<String, dynamic>.from(item),
+        if (item is Map && item['id'] is String)
+          Map<String, dynamic>.from(keys == null ? keptAsOriginal(item) : item),
     ];
+  }
+
+  static final RegExp _hexId = RegExp(r'^[0-9a-f]{64}$');
+
+  static Map keptAsOriginal(Map item) {
+    final tags = item['tags'];
+    if (tags is! List) return item;
+    for (final t in tags) {
+      if (t is List &&
+          t.length > 1 &&
+          t[0] == 'o' &&
+          t[1] is String &&
+          _hexId.hasMatch(t[1] as String)) {
+        return {...item, 'id': t[1]};
+      }
+    }
+    return item;
+  }
+
+  String Function(String dTag)? rowPlan;
+
+  Future<Map<String, dynamic>> fsRequest(
+      String action, Map<String, dynamic> body) async {
+    final req = {'action': action, 'pubkey': _pubkey, ...body};
+    if (action == 'settings-fs-get') {
+      return _api.storageAction({...req, 'auth': await _auth(action)});
+    }
+    return _signedWrite(req);
+  }
+
+  Future<String?> fsSeal(String plaintext) async {
+    final kems = await _pqSelfKeyCandidates();
+    if (kems.isEmpty) return null;
+    try {
+      return await pq.pq2Seal(await _signer.nip44Encrypt(_pubkey, plaintext),
+          _pubkey, _pubkey, kems.first.kemPk);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> fsOpen(String blob) => _decryptFromSelf(blob);
+
+  Future<void> forgetHistoryRows() async {
+    final rows = {
+      ...(await _settingsHaveLoad()).keys,
+      d1Category('nymchat-notifications'),
+    };
+    for (final category in rows) {
+      if (rowPlan?.call('nymchat-notifications') != 'skip') return;
+      await _signedWrite({
+        'action': 'settings-delete',
+        'pubkey': _pubkey,
+        'category': category,
+      });
+      _rows.forgetRow(category);
+    }
+    _publishedSectionJson.removeWhere((dTag, _) =>
+        dTag.startsWith('nymchat-history-') || dTag == 'nymchat-notifications');
+    _settingsHaveCommit({});
   }
 
   static const String pmCursorKey = 'pmD1Cursor';
@@ -3452,7 +3551,7 @@ class StorageSync {
         _pmMissed = true;
         break;
       }
-      final events = _freshWraps(stream.items);
+      final events = _freshWraps(stream.items, own: true);
       final step = D1Cursor.step(page, after, stream.headers['x-cursor'],
           stream.headers['x-has-more']);
       if (!step.serverOk) {
@@ -3515,10 +3614,12 @@ class StorageSync {
     _pmCursorCommitNow();
   }
 
-  List<Map<String, dynamic>> _freshWraps(List<dynamic> items) {
+  List<Map<String, dynamic>> _freshWraps(List<dynamic> items,
+      {bool own = false}) {
     final out = <Map<String, dynamic>>[];
-    for (final item in items) {
-      if (item is! Map) continue;
+    for (final raw in items) {
+      if (raw is! Map) continue;
+      final item = own ? keptAsOriginal(raw) : raw;
       final id = item['id'];
       if (id is! String || id.isEmpty) continue;
       _archivedIds.add(id);
@@ -4522,9 +4623,35 @@ class StorageSync {
     return builder(action, Nip98Auth.payloadHashHex(body));
   }
 
+  Future<bool> Function()? onDeletedRefusal;
+  int? Function()? loginAt;
+
+  static const Set<String> _stamped = {
+    'settings-set',
+    'profile-set',
+    'settings-fs-set',
+    'pm-put',
+    'pm-keep',
+    'schedule-add',
+    'switch-set',
+    'switch-checkin',
+  };
+
   Future<Map<String, dynamic>> _signedWrite(Map<String, dynamic> body) async {
+    try {
+      return await _signedSend(body);
+    } on ApiException catch (e) {
+      final ask = onDeletedRefusal;
+      if (e.code != 'deleted' || ask == null || !await ask()) rethrow;
+      return _signedSend(body);
+    }
+  }
+
+  Future<Map<String, dynamic>> _signedSend(Map<String, dynamic> body) async {
     final action = body['action'] as String;
     final unsigned = Map<String, dynamic>.of(body)..remove('auth');
+    final since = _stamped.contains(action) ? loginAt?.call() : null;
+    if (since != null) unsigned['loginAt'] = since;
     final signed = <String, dynamic>{
       ...unsigned,
       'auth': await _writeAuth(action, unsigned),
@@ -4779,6 +4906,7 @@ class SettingsLoadResult {
     this.groupEphemeralKeys = const {},
     this.groupMessageHistory = const {},
     this.botAnon,
+    this.wallet,
     this.savedMessages,
     this.pinnedChats,
     this.sidebarFolders,
@@ -4811,6 +4939,8 @@ class SettingsLoadResult {
   final Map<String, List<dynamic>> groupMessageHistory;
 
   final Map<String, dynamic>? botAnon;
+
+  final Map<String, dynamic>? wallet;
 
   final Map<String, dynamic>? savedMessages;
 

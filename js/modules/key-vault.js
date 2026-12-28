@@ -15,10 +15,10 @@ Object.assign(NYM.prototype, {
 
   // `nym_pq_root` seeds the ML-KEM identity key, so it is protected and reset exactly like the nsec (spec §5.3).
   _VAULT_KEYS: ['nym_session_nsec', 'nym_dev_nsec', 'nym_nostr_login_nsec', 'nym_nip46_client_secret',
-    'nym_pq_root', 'nym_botpm_git', 'nym_login_resume'],
+    'nym_pq_root', 'nym_fs_chain', 'nym_botpm_git', 'nym_login_resume'],
 
   // Prefixes of extra secrets encrypted alongside the identity keys (per-pubkey group ephemeral keys).
-  _VAULT_EXTRA_PREFIXES: ['nym_ephemeral_keys_', 'nym_sidebar_folders:', 'nym_search_history:', 'nym_forward_recents:', 'nym_group_invites_'],
+  _VAULT_EXTRA_PREFIXES: ['nym_ephemeral_keys_', 'nym_sidebar_folders:', 'nym_search_history:', 'nym_forward_recents:', 'nym_viewed_chats:', 'nym_group_invites_'],
 
   _VAULT_SEALED_ONLY: ['nym_mesh_group_pw'],
 
@@ -27,7 +27,7 @@ Object.assign(NYM.prototype, {
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const name = localStorage.key(i);
-        if (name && (this._VAULT_EXTRA_PREFIXES.some(p => name.startsWith(p)) || /^nym_botanon_[0-9a-f]{64}$/.test(name))) names.push(name);
+        if (name && (this._VAULT_EXTRA_PREFIXES.some(p => name.startsWith(p)) || /^nym_(botanon|ecash|nwc)_[0-9a-f]{64}$/.test(name))) names.push(name);
       }
     } catch (e) {}
     return names;
@@ -696,7 +696,7 @@ Object.assign(NYM.prototype, {
     return 'Password or PIN';
   },
 
-  _vaultManage(o) {
+  _vaultManage(o, opts) {
     const webauthn = this._vaultIsWebAuthn(this.vaultMethod());
     const view = document.createElement('div');
     view.className = 'nm-vault-view';
@@ -804,29 +804,33 @@ Object.assign(NYM.prototype, {
         }
         o.close();
         if (typeof this.duressTidy === 'function') await this.duressTidy().catch(() => {});
+        if (opts && opts.forDuress) { this.openVaultSettings(opts); return; }
         this._vaultAlert(this._vt('Encryption turned off.'));
       };
       view.querySelector('#nymVCancel').onclick = o.close;
       view.querySelector('#nymVOffGo').onclick = go;
       if (pw) { pw.onkeydown = (e) => { if (e.key === 'Enter') go(); }; pw.focus(); }
     };
-    main();
+    if (opts && opts.forDuress && webauthn) off();
+    else main();
   },
 
-  async openVaultSettings() {
+  async openVaultSettings(opts) {
+    const forDuress = !!(opts && opts.forDuress);
     const enabled = this.vaultEnabled();
-    const bio = (await this.biometricAvailable()) && !this._biometricRedundantWithPasskey();
-    const passkey = this.webauthnAvailable();
+    const bio = !forDuress && (await this.biometricAvailable()) && !this._biometricRedundantWithPasskey();
+    const passkey = !forDuress && this.webauthnAvailable();
     const o = this._vaultOverlay();
     o.box.parentNode.setAttribute('data-sheet', '');
     if (enabled) {
-      this._vaultManage(o);
+      this._vaultManage(o, opts);
       return;
     }
     o.box.innerHTML =
       '<div class="modal-header">Encrypt identity key</div>' +
       '<div class="modal-body">' +
       '<p class="form-hint nm-vault-text">Protect your saved identity so it can\'t be read from this device without unlocking.</p>' +
+      (forDuress ? '<p class="form-hint nm-vault-text" id="nymVStep">Step 1 of 2: choose your real PIN or password. Next, you choose the duress PIN.</p>' : '') +
       '<div class="form-group">' +
       '<label class="form-label">Method</label>' +
       '<select id="nymVMethod" class="form-select">' +
@@ -839,14 +843,15 @@ Object.assign(NYM.prototype, {
       '<div class="form-group"><label class="form-label" id="nymVPwLabel" for="nymVPw">Choose a password</label><input id="nymVPw" type="password" inputmode="text" autocomplete="new-password" class="form-input"></div>' +
       '<div class="form-group"><label class="form-label" for="nymVPw2">Confirm</label><input id="nymVPw2" type="password" autocomplete="new-password" class="form-input"></div>' +
       '<p id="nymVWaHint" class="form-hint nm-hidden">You\'ll be prompted to create/select a passkey. It must support the WebAuthn PRF extension; if it doesn\'t, pick a password or PIN instead.</p>' +
-      (passkey ? '' : '<p class="form-hint">Passkey/biometric unlock isn\'t available in this browser/app, so password or PIN is used.</p>') +
+      (passkey || forDuress ? '' : '<p class="form-hint">Passkey/biometric unlock isn\'t available in this browser/app, so password or PIN is used.</p>') +
       '<p id="nymVStatus" class="form-hint nm-vault-status" role="status"></p>' +
       '</div>' +
       '<div class="modal-actions">' +
       '<button id="nymVCancel" class="icon-btn" data-sheet-close>Cancel</button>' +
-      '<button id="nymVEnable" class="send-btn">Enable</button>' +
+      '<button id="nymVEnable" class="send-btn">' + (forDuress ? 'Next' : 'Enable') + '</button>' +
       '</div>';
     const methodSel = o.box.querySelector('#nymVMethod');
+    if (forDuress) methodSel.value = 'pin';
     const pw = o.box.querySelector('#nymVPw');
     const pw2 = o.box.querySelector('#nymVPw2');
     const waHint = o.box.querySelector('#nymVWaHint');
@@ -891,6 +896,7 @@ Object.assign(NYM.prototype, {
           }
         }
         o.close();
+        if (forDuress) { this.openDuressSettings({ step: 2 }); return; }
         this._vaultAlert('Identity encryption enabled and verified. You\'ll be asked to unlock on next launch.');
       } catch (e) { status(e && e.vaultText ? e.vaultText : 'Could not enable encryption.'); }
     };

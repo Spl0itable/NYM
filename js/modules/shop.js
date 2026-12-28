@@ -2,6 +2,10 @@
 
 const SHOP_STATUS_FRESH_MS = 30 * 60 * 1000;
 const SHOP_STATUS_BATCH_MS = 2000;
+const SHOP_STATUS_BATCH_MAX = 100;
+const SHOP_STATUS_PROFILE_MS = 60 * 1000;
+const SHOP_STATUS_RETRY_MS = 5000;
+const SHOP_STATUS_RETRIES = 6;
 
 Object.assign(NYM.prototype, {
 
@@ -11,42 +15,43 @@ Object.assign(NYM.prototype, {
     },
 
     // One persistent authenticated WebSocket for D1 storage ops avoids an HTTP request and auth event per call.
-    _ensureApiSocket() {
-        const needAuth = !!this.pubkey;
+    _ensureApiSocket(open) {
+        const K = open ? '_apiOpen' : '_api';
+        const needAuth = !open && !!this.pubkey;
         const forPubkey = needAuth ? this.pubkey : null;
-        const s = this._apiSock;
+        const s = this[K + 'Sock'];
         const bound = s && (needAuth ? (s.authed && s.pubkey === forPubkey) : !s.authed);
         if (s && s.ws && s.ws.readyState === WebSocket.OPEN && bound) return Promise.resolve(s);
-        if (this._apiSockPromise && this._apiSockPromiseFor === forPubkey) return this._apiSockPromise;
+        if (this[K + 'SockPromise'] && this[K + 'SockPromiseFor'] === forPubkey) return this[K + 'SockPromise'];
 
         // After a failure, skip the socket for a cooldown so a broken endpoint doesn't delay every call.
-        if (this._apiSockFailedUntil && Date.now() < this._apiSockFailedUntil) {
+        if (this[K + 'SockFailedUntil'] && Date.now() < this[K + 'SockFailedUntil']) {
             return Promise.reject(new Error('api socket cooling down'));
         }
 
         const url = this._apiWsUrl();
         if (!url) return Promise.reject(new Error('api socket unavailable'));
 
-        this._apiSockPromiseFor = forPubkey;
-        this._apiSockPromise = (async () => {
+        this[K + 'SockPromiseFor'] = forPubkey;
+        this[K + 'SockPromise'] = (async () => {
             // Logged-out sockets are unauthenticated and usable for public reads.
             const auth = needAuth ? await this._signBotAuth('api-ws', 'WS') : null;
-            try { if (this._apiSock && this._apiSock.ws) this._apiSock.ws.close(); } catch (_) { }
-            this._apiSock = null;
+            try { if (this[K + 'Sock'] && this[K + 'Sock'].ws) this[K + 'Sock'].ws.close(); } catch (_) { }
+            this[K + 'Sock'] = null;
             return await new Promise((resolve, reject) => {
                 let ws;
-                try { ws = new WebSocket(url); } catch (e) { this._apiSockPromise = null; return reject(e); }
+                try { ws = new WebSocket(url); } catch (e) { this[K + 'SockPromise'] = null; return reject(e); }
                 const sock = { ws, authed: false, ready: false, pending: new Map(), nextId: 1, pubkey: forPubkey };
                 let settled = false;
                 const fail = (err) => {
                     for (const [, p] of sock.pending) { try { p.reject(err); } catch (_) { } }
                     sock.pending.clear();
-                    if (this._apiSock === sock) this._apiSock = null;
+                    if (this[K + 'Sock'] === sock) this[K + 'Sock'] = null;
                     // Cool down only on connect/auth failures, not a clean post-ready drop.
-                    if (!sock.ready) this._apiSockFailedUntil = Date.now() + 5000;
+                    if (!sock.ready) this[K + 'SockFailedUntil'] = Date.now() + 5000;
                     if (!settled) {
                         settled = true;
-                        if (this._apiSockPromiseFor === forPubkey) this._apiSockPromise = null;
+                        if (this[K + 'SockPromiseFor'] === forPubkey) this[K + 'SockPromise'] = null;
                         reject(err);
                     }
                 };
@@ -54,17 +59,17 @@ Object.assign(NYM.prototype, {
                 const markReady = () => {
                     clearTimeout(timer);
                     sock.ready = true;
-                    const wanted = this.pubkey || null;
+                    const wanted = open ? null : (this.pubkey || null);
                     if (sock.pubkey !== wanted) {
                         try { ws.close(); } catch (_) { }
-                        if (this._apiSockPromiseFor === forPubkey) this._apiSockPromise = null;
+                        if (this[K + 'SockPromiseFor'] === forPubkey) this[K + 'SockPromise'] = null;
                         settled = true;
                         reject(new Error('api socket identity changed'));
                         return;
                     }
-                    this._apiSock = sock;
-                    this._apiSockPromise = null;
-                    this._apiSockFailedUntil = 0;
+                    this[K + 'Sock'] = sock;
+                    this[K + 'SockPromise'] = null;
+                    this[K + 'SockFailedUntil'] = 0;
                     settled = true;
                     resolve(sock);
                 };
@@ -120,7 +125,7 @@ Object.assign(NYM.prototype, {
                 ws.onerror = () => { clearTimeout(timer); fail(new Error('api socket error')); };
             });
         })();
-        return this._apiSockPromise;
+        return this[K + 'SockPromise'];
     },
 
     _trackApiData(action, sent, recv) {
@@ -140,7 +145,7 @@ Object.assign(NYM.prototype, {
     // opts.stream collects ndjson items; opts.raw resolves { status, data } instead of rejecting.
     _apiSocketSend(action, extra, opts) {
         opts = opts || {};
-        const sock = this._apiSock;
+        const sock = opts.open ? this._apiOpenSock : this._apiSock;
         if (!sock || !sock.ws || sock.ws.readyState !== WebSocket.OPEN) {
             return Promise.reject(new Error('api socket not ready'));
         }
@@ -221,15 +226,26 @@ Object.assign(NYM.prototype, {
     },
 
     async _storageApiRequest(action, extra, withAuth = true) {
+        const own = withAuth && typeof this.remotePanicStamp === 'function';
+        const send = () => this._storageApiSend(action, own ? this.remotePanicStamp(action, extra) : extra, withAuth);
+        try {
+            return await send();
+        } catch (e) {
+            const again = e && e.code === 'deleted' && typeof this.remotePanicRefused === 'function' && await this.remotePanicRefused();
+            if (!again) throw e;
+            return send();
+        }
+    },
+
+    async _storageApiSend(action, extra, withAuth) {
         const apiHost = this._getApiHost();
         if (!apiHost) throw new Error('Storage is unavailable on this host.');
-        // Public reads (withAuth === false) ride the api socket even logged out.
         if (this.pubkey || !withAuth) {
             try {
-                await this._ensureApiSocket();
-                return await this._apiSocketSend(action, extra);
+                await this._ensureApiSocket(!withAuth);
+                return await this._apiSocketSend(action, extra, { open: !withAuth });
             } catch (e) {
-                if (e && e.status === 429) throw e;
+                if (e && (e.status === 429 || e.code === 'deleted')) throw e;
             }
         }
         const body = Object.assign({ action }, extra || {});
@@ -259,11 +275,10 @@ Object.assign(NYM.prototype, {
         const apiHost = this._getApiHost();
         if (!apiHost) throw new Error('Storage is unavailable on this host.');
         const noIdentity = !withAuth && !!(opts && opts.noIdentity);
-        // Public reads (withAuth === false) ride the api socket even logged out.
         if (!noIdentity && (this.pubkey || !withAuth)) {
             try {
-                await this._ensureApiSocket();
-                return await this._apiSocketSend(action, extra, { stream: true, statsAction: opts && opts.statsAction });
+                await this._ensureApiSocket(!withAuth);
+                return await this._apiSocketSend(action, extra, { stream: true, open: !withAuth, statsAction: opts && opts.statsAction });
             } catch (_) { /* fall back to HTTP */ }
         }
         const body = Object.assign({ action }, extra || {});
@@ -592,6 +607,20 @@ Object.assign(NYM.prototype, {
         this._shopStatusTimer = setTimeout(() => this._flushShopStatusQueue(), SHOP_STATUS_BATCH_MS);
     },
 
+    refreshShopStatusForProfile(pubkey) {
+        if (!pubkey || pubkey === this.pubkey || !/^[0-9a-f]{64}$/.test(pubkey) || this._shopLookupBarred(pubkey)) return;
+        if (this._shopStatusInFlight && this._shopStatusInFlight.has(pubkey)) return;
+        if (this._shopStatusForceFresh && this._shopStatusForceFresh.has(pubkey)) return;
+        const at = this._shopStatusAskedAt ? this._shopStatusAskedAt.get(pubkey) || 0 : 0;
+        if (Date.now() - at < SHOP_STATUS_PROFILE_MS) return;
+        if (!this._shopStatusForceFresh) this._shopStatusForceFresh = new Set();
+        this._shopStatusForceFresh.add(pubkey);
+        if (!this._shopStatusQueue) this._shopStatusQueue = new Set();
+        this._shopStatusQueue.add(pubkey);
+        if (this._shopStatusTimer) clearTimeout(this._shopStatusTimer);
+        this._shopStatusTimer = setTimeout(() => this._flushShopStatusQueue(), 0);
+    },
+
     _shopLookupBarred(pubkey) {
         if (typeof this._ownOtherKey === 'function' && this._ownOtherKey(pubkey)) return true;
         return typeof this.isBotAnonPubkey === 'function' && this.isBotAnonPubkey(pubkey);
@@ -599,9 +628,13 @@ Object.assign(NYM.prototype, {
 
     async _flushShopStatusQueue() {
         this._shopStatusTimer = null;
-        const pubkeys = Array.from(this._shopStatusQueue || []).filter((pk) => !this._shopLookupBarred(pk));
-        this._shopStatusQueue = new Set();
+        const waiting = Array.from(this._shopStatusQueue || []).filter((pk) => !this._shopLookupBarred(pk));
+        const first = this._shopStatusForceFresh || new Set();
+        waiting.sort((a, b) => first.has(b) - first.has(a));
+        const pubkeys = waiting.slice(0, SHOP_STATUS_BATCH_MAX);
+        this._shopStatusQueue = new Set(waiting.slice(SHOP_STATUS_BATCH_MAX));
         if (!pubkeys.length) return;
+        let ok = false;
         if (!this._shopStatusInFlight) this._shopStatusInFlight = new Set();
         pubkeys.forEach(pk => this._shopStatusInFlight.add(pk));
         let fresh = [];
@@ -610,9 +643,13 @@ Object.assign(NYM.prototype, {
         }
         try {
             const data = await this._shopApiRequest('shop-status', fresh.length ? { pubkeys, fresh } : { pubkeys }, false);
-            const statuses = (data && data.statuses) || {};
+            if (!data || !data.statuses) throw new Error('no statuses');
+            const statuses = data.statuses;
+            ok = true;
             if (!this._shopStatusMissAt) this._shopStatusMissAt = new Map();
             const at = Date.now();
+            if (!this._shopStatusAskedAt || this._shopStatusAskedAt.size > 5000) this._shopStatusAskedAt = new Map();
+            for (const pk of pubkeys) this._shopStatusAskedAt.set(pk, at);
             for (const pk of pubkeys) {
                 if (Object.prototype.hasOwnProperty.call(statuses, pk)) this._shopStatusMissAt.delete(pk);
                 else this._shopStatusMissAt.set(pk, at);
@@ -631,7 +668,7 @@ Object.assign(NYM.prototype, {
                 const prev = this.shopItemsCache.get(pk);
                 const updatedAt = (st && st.updatedAt) || 0;
                 if (prev && prev.updatedAt === updatedAt && prev.items && Object.prototype.hasOwnProperty.call(prev.items, 'ring')) {
-                    this.shopItemsCache.set(pk, { items: prev.items, timestamp: Date.now(), updatedAt });
+                    this.cacheShopActiveItems(pk, prev.items, updatedAt);
                     return;
                 }
                 this.otherUsersShopItems.set(pk, items);
@@ -641,6 +678,16 @@ Object.assign(NYM.prototype, {
         } catch (e) {}
         finally {
             pubkeys.forEach(pk => this._shopStatusInFlight.delete(pk));
+            this._shopStatusFails = ok ? 0 : (this._shopStatusFails || 0) + 1;
+            let wait = SHOP_STATUS_BATCH_MS;
+            if (this._shopStatusFails > SHOP_STATUS_RETRIES) this._shopStatusFails = 0;
+            else if (!ok) {
+                pubkeys.forEach(pk => this._shopStatusQueue.add(pk));
+                fresh.forEach(pk => this._shopStatusForceFresh.add(pk));
+                wait = Math.min(SHOP_STATUS_RETRY_MS * 2 ** (this._shopStatusFails - 1), 60000);
+                if (this._shopStatusTimer) { clearTimeout(this._shopStatusTimer); this._shopStatusTimer = null; }
+            }
+            if (this._shopStatusQueue.size && !this._shopStatusTimer) this._shopStatusTimer = setTimeout(() => this._flushShopStatusQueue(), wait);
         }
     },
 
@@ -686,9 +733,9 @@ Object.assign(NYM.prototype, {
         const existingSupporter = authorEl.querySelector('.supporter-badge');
         if (existingSupporter) existingSupporter.remove();
         if (supporter) {
-            const badge = document.createElement('span');
-            badge.className = 'supporter-badge';
-            badge.innerHTML = `<span class="supporter-badge-icon">${this.getSupporterTrophyIcon()}</span><span class="supporter-badge-text">Supporter</span>`;
+            const holder = document.createElement('span');
+            holder.innerHTML = this._supporterBadgeMarkup();
+            const badge = holder.firstElementChild;
             const clickable = authorEl.querySelector('.author-clickable');
             if (clickable) {
                 const friendBadge = clickable.querySelector('.friend-badge');
@@ -720,6 +767,7 @@ Object.assign(NYM.prototype, {
         if (this.inPMMode && !this.currentGroup && this.currentPM === pubkey && typeof this._renderPMHeaderForPubkey === 'function') {
             this._renderPMHeaderForPubkey(pubkey);
         }
+        if (typeof this.updateRenderedProfileCard === 'function') this.updateRenderedProfileCard(pubkey);
         this._queueRingPatch(pubkey);
     },
 
@@ -1004,7 +1052,7 @@ Object.assign(NYM.prototype, {
             return `<div class="shop-msg-demo"><div class="message"><div class="message-content cosmetic-redacted-message">${text}</div></div></div>`;
         }
         if (item.type === 'supporter') {
-            const badge = `<span class="supporter-badge"><span class="supporter-badge-icon">${this.getSupporterTrophyIcon()}</span><span class="supporter-badge-text">Supporter</span></span>`;
+            const badge = this._supporterBadgeMarkup();
             return `<div class="shop-item-preview"><span><strong>Your_Nick</strong> ${badge}</span></div><div class="shop-msg-demo"><div class="message supporter-style"><div class="message-content">${text}</div></div></div>`;
         }
         const cls = item.cssClass || '';
@@ -1176,7 +1224,7 @@ Object.assign(NYM.prototype, {
         const editions = this._ownEditions();
         const flairHtml = flairs.map(f => `<span class="flair-badge ${f.id}">${this._flairIconHtml(f.id, editions[f.id])}</span>`).join('');
         const supporterBadge = supporterActive
-            ? `<span class="supporter-badge"><span class="supporter-badge-icon">${this.getSupporterTrophyIcon()}</span><span class="supporter-badge-text">Supporter</span></span>`
+            ? this._supporterBadgeMarkup()
             : '';
         const ringAvatar = ring
             ? `<img src="${this.escapeHtml(this.getAvatarUrl(this.pubkey))}" class="avatar-message shop-ring shop-ring-${this._shopRingSlug(ring)}" alt="" decoding="async">`
@@ -1286,7 +1334,7 @@ ${isOn ? 'DEACTIVATE' : 'ACTIVATE'}
 </button>`;
             } else if (item.type === 'supporter') {
                 const isActive = this.supporterBadgeActive !== false;
-                html += `<div class="shop-item-preview"><span class="supporter-badge"><span class="supporter-badge-icon">${this.getSupporterTrophyIcon()}</span><span class="supporter-badge-text">Supporter</span></span></div>`;
+                html += `<div class="shop-item-preview">${this._supporterBadgeMarkup()}</div>`;
                 html += `
 <button class="shop-buy-btn nm-shop-5" data-action="activateSupporter">
 ${isActive ? 'DEACTIVATE' : 'ACTIVATE'}
@@ -1331,20 +1379,18 @@ TRANSFER TO PUBKEY
         return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" role="img" aria-label="Trophy"><title>Trophy</title><path d="M7 4h10v6a5 5 0 0 1-10 0V4z"/><path d="M7 6H4.5a2.5 2.5 0 0 0 2.5 2.5"/><path d="M17 6h2.5a2.5 2.5 0 0 1-2.5 2.5"/><path d="M12 15v3"/><path d="M9 21h6"/><path d="M10 18h4l.5 3h-5z"/></svg>';
     },
 
-    // Canonical supporter-badge markup so the badge never changes shape when an author re-renders.
-    _supporterBadgeMarkup() {
-        return `<span class="supporter-badge"><span class="supporter-badge-icon">${this.getSupporterTrophyIcon()}</span><span class="supporter-badge-text">Supporter</span></span>`;
-    },
-
-    _supporterMarkFor(pubkey) {
-        const items = this.getUserShopItems(pubkey);
-        if (!items || !items.supporter) return '';
+    _supporterBadgeMarkup(cls = 'supporter-badge') {
         const label = this.escapeHtml(typeof this.uiText === 'function' ? this.uiText('Supporter') : 'Supporter');
         const glyph = this.getSupporterTrophyIcon()
             .replace(/<title>[^<]*<\/title>/g, '')
             .replace(/\srole="[^"]*"/, '')
             .replace(/\saria-label="[^"]*"/, ' aria-hidden="true" focusable="false"');
-        return `<span class="supporter-mark" role="img" aria-label="${label}" data-tip="">${glyph}</span>`;
+        return `<span class="${cls}" role="img" aria-label="${label}" data-tip="">${glyph}</span>`;
+    },
+
+    _supporterMarkFor(pubkey) {
+        const items = this.getUserShopItems(pubkey);
+        return items && items.supporter ? this._supporterBadgeMarkup('supporter-mark') : '';
     },
 
     getSupporterBadgeHtml(pubkey) {
@@ -1476,6 +1522,7 @@ TRANSFER TO PUBKEY
         const sendBtn = document.getElementById('zapSendBtn');
         if (sendBtn) sendBtn.style.display = 'none';
 
+        this._showPurchaseFinalNote(true);
         zapModal.classList.add('active');
         this.generateShopPaymentInvoice();
     },
@@ -1853,6 +1900,7 @@ TRANSFER TO PUBKEY
     },
 
     _renderShopSuccess(item, isGift, code, data) {
+        this._showPurchaseFinalNote(false);
         const zapStatus = document.getElementById('zapStatus');
         data = data || {};
         const edition = data.edition && data.edition.n

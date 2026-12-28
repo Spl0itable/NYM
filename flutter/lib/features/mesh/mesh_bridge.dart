@@ -21,6 +21,7 @@ import '../../services/mesh/noise/noise_crypto.dart';
 import '../../services/mesh/protocol/mesh_profile.dart';
 import '../../services/mesh/protocol/route_exchange.dart';
 import '../../core/constants/storage_keys.dart';
+import '../../core/utils/media_strip.dart';
 import '../../core/utils/nick_parse.dart' show lineQuote;
 import '../../core/utils/nym_utils.dart' show isPlaceholderNym;
 import '../../state/settings_provider.dart';
@@ -809,6 +810,8 @@ class MeshBridge implements CallMesh {
   /// Radio peerID for an outgoing DM to [pubkey].
   String? peerIdForPubkey(String pubkey) =>
       _peerIdByPubkey[pubkey.toLowerCase()];
+
+  bool takesLongText(String peerID) => _service.takesLongText(peerID);
 
   /// Opens a mesh DM with [peer] and returns the pubkey to switch to.
   String openPeerDm(MeshPeer peer) {
@@ -1796,8 +1799,9 @@ class MeshBridge implements CallMesh {
     ChatView view,
     String fileName,
     String mimeTypeIn,
-    Uint8List bytes,
+    Uint8List original,
   ) async {
+    final bytes = await cleanMedia(original);
     final mimeType = _sniffMime(bytes, mimeTypeIn);
     if (groupLocked(view)) return false;
     if (!meshSizeCheck(bytes.length).ok || !fileFits(view, fileName, mimeType, bytes)) {

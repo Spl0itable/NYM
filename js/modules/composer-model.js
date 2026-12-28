@@ -4,18 +4,19 @@
     const STRINGS = Object.freeze({
         meshOff: 'Not available over mesh',
         meshPhoto: 'Up to 100 KB over mesh',
+        ecashMesh: "This person's app can't receive ecash over the mesh.",
         pollMesh: "Polls need the internet. They can't be created over the Bluetooth mesh.",
         sendLater: 'Send later',
         notSent: 'Not sent',
     });
 
-    const ATTACH_ORDER = Object.freeze(['photo', 'file', 'location', 'videoNote', 'poll', 'event']);
+    const ATTACH_ORDER = Object.freeze(['photo', 'file', 'location', 'ecash', 'videoNote', 'poll', 'event']);
 
     const SHEET_MAX_WIDTH = 1024;
 
     const MAIN_MENU = Object.freeze({
         primary: Object.freeze(['notifications', 'saved', 'calls']),
-        secondary: Object.freeze(['shop', 'settings', 'about']),
+        secondary: Object.freeze(['wallet', 'shop', 'settings', 'about']),
     });
 
     function item(id, extra) {
@@ -35,6 +36,7 @@
         out.push(item('photo', mesh ? { warn: STRINGS.meshPhoto } : null));
         out.push(item('file', mesh ? { warn: STRINGS.meshPhoto } : null));
         if (surface !== 'channel') out.push(item('location'));
+        if (surface !== 'channel' && !(surface === 'dm' && c.bot)) out.push(item('ecash', c.ecashOff ? off(STRINGS.meshOff, STRINGS.ecashMesh) : null));
         if (round.state === 'off') out.push(item('videoNote', off(mesh ? STRINGS.meshOff : round.reason, round.reason)));
         else out.push(item('videoNote', round.state === 'warn' ? { warn: round.reason } : null));
         if (!(surface === 'dm' && c.bot)) out.push(item('poll', mesh ? off(STRINGS.meshOff, STRINGS.pollMesh) : null));

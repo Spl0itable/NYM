@@ -1,4 +1,7 @@
 import { runScheduled } from "./_schedule.js";
+import { runSwitches } from "./_switch.js";
+import { runInactiveCleanup } from "./_inactive.js";
+import { sendSwitchReminder } from "./storage.js";
 
 const SECRET_HEADER = "X-Nymchat-Proxy-Secret";
 
@@ -32,7 +35,16 @@ export async function onRequestPost(context) {
       if (body && Number.isSafeInteger(body.now)) now = body.now;
     } catch { }
   }
-  const summary = await runScheduled(env, { now, context, proxyHost: proxyHostOf(request, env) });
+  const proxyHost = proxyHostOf(request, env);
+  let switches = null;
+  try {
+    switches = await runSwitches(env, { now, remind: (pubkey, text) => sendSwitchReminder(env, pubkey, text, proxyHost) });
+  } catch (e) { console.error("switch run error:", (e && e.message) || e); }
+  const summary = await runScheduled(env, { now, context, proxyHost });
+  if (switches) summary.switches = switches;
+  try {
+    summary.inactive = await runInactiveCleanup(env, { now });
+  } catch (e) { console.error("inactive clean-up error:", (e && e.message) || e); }
   return new Response(JSON.stringify(summary), {
     status: 200,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }

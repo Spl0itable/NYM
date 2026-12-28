@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import '../wallet/pay_panel.dart';
 import '../../widgets/common/keyboard_inset_dialog.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1256,7 +1257,7 @@ class _ActiveItemsPreview extends ConsumerWidget {
     // Flair and supporter sit inside the brackets (hidden in bubbles); self color; Genesis bolds; redacted dims.
     final authorColor = redacted
         ? (c.isLight ? const Color(0xBF1A1A1A) : const Color(0xCCFFFFFF))
-        : c.primary;
+        : c.secondary;
     final selfPk = id?.pubkey;
     final author = Row(
       mainAxisSize: MainAxisSize.min,
@@ -1651,6 +1652,10 @@ class _RecipientPubkeyDialogState extends State<_RecipientPubkeyDialog> {
   }
 }
 
+@visibleForTesting
+Widget shopInvoiceDialogForTest(ShopItem item, ShopIdentity identity) =>
+    _InvoiceDialog(item: item, identity: identity);
+
 /// Real bolt11 invoice with QR, copy and wallet; detects payment and claims; never grants client-side.
 class _InvoiceDialog extends ConsumerStatefulWidget {
   const _InvoiceDialog({
@@ -1687,9 +1692,14 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
   /// Per-component recovery codes for a bundle: (name, code).
   List<({String name, String code})> _bundleCodes = const [];
 
+  late final NostrController _nostr;
+  late final ShopController _ctrl;
+
   @override
   void initState() {
     super.initState();
+    _nostr = ref.read(nostrControllerProvider);
+    _ctrl = ref.read(shopControllerProvider.notifier);
     _generate();
   }
 
@@ -1697,14 +1707,12 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
   void dispose() {
     _pollTimer?.cancel();
     // Close any pending NIP-57 receipt subscription.
-    ref.read(nostrControllerProvider).clearShopReceiptWait();
+    _nostr.clearShopReceiptWait();
     // Release the invoice to reconciliation, which claims late payments on the next foreground.
-    ref.read(shopControllerProvider.notifier).activeInvoiceId = null;
+    _ctrl.activeInvoiceId = null;
     _api.dispose();
     super.dispose();
   }
-
-  ShopController get _ctrl => ref.read(shopControllerProvider.notifier);
 
   Future<void> _generate() async {
     final identity = widget.identity;
@@ -1983,6 +1991,15 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
                     {'price': shopSats(widget.item.price)}),
             style: TextStyle(color: c.warning, fontSize: 12),
           ),
+          if (_phase == _BuyPhase.generating ||
+              _phase == _BuyPhase.invoice) ...[
+            const SizedBox(height: 8),
+            Text(
+              tr(kPurchasesFinalNote),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: c.textDim, fontSize: 12, height: 1.45),
+            ),
+          ],
           const SizedBox(height: 16),
           ..._phaseBody(c),
         ],
@@ -2103,15 +2120,21 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
       case _BuyPhase.invoice:
         final pr = _invoice!.pr;
         return [
+          PayPanel(
+            pr: pr,
+            confirms: true,
+            onPaid: () {},
+            byHand: [
           const SizedBox(height: 16),
-          Container(
+          Center(child: Container(
             padding: const EdgeInsets.all(12),
             color: Colors.white,
             child:
                 QrImageView(data: pr, size: 200, backgroundColor: Colors.white),
-          ),
+          )),
           const SizedBox(height: 12),
           Text(tr('Scan with a Lightning wallet to pay.'),
+              textAlign: TextAlign.center,
               style: TextStyle(color: c.textDim, fontSize: 12)),
           const SizedBox(height: 16),
           Row(
@@ -2132,13 +2155,14 @@ class _InvoiceDialogState extends ConsumerState<_InvoiceDialog> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          DialogActions(
-            children: [
-              _cancelButton(c),
-              if (_invoice!.invoiceId.isNotEmpty)
-                DialogButton(label: tr("I've paid"), onTap: _manualCheck),
             ],
+            actions: (byHand) => DialogActions(
+              children: [
+                _cancelButton(c),
+                if (byHand && _invoice!.invoiceId.isNotEmpty)
+                  DialogButton(label: tr("I've paid"), onTap: _manualCheck),
+              ],
+            ),
           ),
         ];
     }

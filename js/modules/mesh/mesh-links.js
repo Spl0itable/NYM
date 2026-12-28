@@ -40,6 +40,12 @@
         return out;
     }
 
+    function isLocalIp(b) {
+        if (b.length === 16) return (b[0] & 0xFE) === 0xFC || (b[0] === 0xFE && (b[1] & 0xC0) === 0x80);
+        return b[0] === 10 || (b[0] === 172 && (b[1] & 0xF0) === 16) || (b[0] === 192 && b[1] === 168)
+            || (b[0] === 169 && b[1] === 254) || (b[0] === 100 && (b[1] & 0xC0) === 64);
+    }
+
     function ipText(bytes) {
         if (bytes.length === 4) return [...bytes].join('.');
         const w = [];
@@ -55,7 +61,7 @@
             if (!m) continue;
             const ip = ipBytes(m[1]);
             const mdns = !ip && /^[0-9a-f-]{36}\.local$/i.test(m[1]);
-            if (!ip && !mdns) continue;
+            if (ip ? !isLocalIp(ip) : !mdns) continue;
             const bytes = ip || Uint8Array.from(m[1].slice(0, 36).replace(/-/g, '').match(/../g), (h) => parseInt(h, 16));
             const key = m[1] + m[2];
             if (seen.has(key)) continue;
@@ -101,12 +107,15 @@
                 const bytes = take(k === 4 ? 4 : 16);
                 const port = take(2);
                 let address;
-                if (k === 4 || k === 6) address = ipText(bytes);
+                if (k === 4 || k === 6) {
+                    if (!isLocalIp(bytes)) continue;
+                    address = ipText(bytes);
+                }
                 else if (k === 7) address = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') + '.local';
                 else return null;
                 candidates.push({ address, port: (port[0] << 8) | port[1] });
             }
-            if (o !== d.length) return null;
+            if (o !== d.length || !candidates.length) return null;
             return { kind, ufrag, pwd, fingerprint: [...fp].map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(':'), candidates };
         } catch (_) { return null; }
     }

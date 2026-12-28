@@ -657,6 +657,7 @@
                             rec.pq2 ? 1 : 0,
                             // Announcement time, weighed by the send plan against the peer's last Bitchat-format message.
                             rec.at || 0,
+                            rec.fs ? [rec.fs.d, window.NymCrypto._b64uEncode(rec.fs.k), rec.fs.x] : 0,
                         ]);
                     }
                     if (entries.length) this._cachePut('meta', { key: META_PQ_KEYS, entries });
@@ -722,7 +723,7 @@
                 if (!m || m.key !== META_PQ_KEYS || !Array.isArray(m.entries)) continue;
                 for (const e of m.entries) {
                     if (!Array.isArray(e) || e.length < 3) continue;
-                    const [pubkey, pkB64, exp, epoch, root, pq1, pq2, at] = e;
+                    const [pubkey, pkB64, exp, epoch, root, pq1, pq2, at, fs] = e;
                     if (typeof pubkey !== 'string' || typeof exp !== 'number') continue;
                     if (exp <= nowSec) continue;
                     let pk = null;
@@ -738,7 +739,8 @@
                         pq1: pq1 === undefined ? true : pq1 === 1,
                         pq2: pq2 === 1,
                         // Every publish stamps `exp = now + TTL`, so the expiry implies the signing time.
-                        at: at || (exp - PQ_KEY_TTL_SEC)
+                        at: at || (exp - PQ_KEY_TTL_SEC),
+                        fs: Array.isArray(fs) && window.NymForwardSecrecy ? window.NymForwardSecrecy.readPublic({ d: fs[0], k: fs[1], x: fs[2] }) : null
                     });
                 }
             }
@@ -1097,6 +1099,7 @@
                     }
                     for (const k of migrateKeys) this.persistPMMessages(k);
                     if (!pmSkipped && !(pmVaultOn && !this._vaultKey)) this._pmCacheHydrated = true;
+                    if (typeof this.duressChats === 'function') { try { await this.duressChats(); } catch (_) { } }
                     if (typeof this._cvScheduleReconcile === 'function') this._cvScheduleReconcile();
                     // Rebuild peer-format sets; relay copies are dedup-dropped so they never repopulate after a reload.
                     for (const msgs of this.pmMessages.values()) {

@@ -593,6 +593,7 @@ Object.assign(NYM.prototype, {
     },
 
     applyLowDataMode(enabled) {
+        this._syncPresenceSub();
         if (enabled) {
             if (this.useRelayProxy && this._isAnyPoolOpen()) {
                 // _poolSendRelayConfig respects lowDataMode (defaults + DM relays + active geo relays).
@@ -1608,7 +1609,7 @@ Object.assign(NYM.prototype, {
     },
 
     _presenceSubWanted() {
-        if (this.settings && this.settings.groupChatPMOnlyMode) return false;
+        if (this.settings && (this.settings.groupChatPMOnlyMode || this.settings.lowDataMode)) return false;
         return !(typeof document !== 'undefined' && document.hidden);
     },
 
@@ -4041,6 +4042,7 @@ Object.assign(NYM.prototype, {
         if (Array.isArray(data) && data[0] === 'REQ') {
             data = this._normalizeReqPayload(data);
         }
+        if (typeof this._privLaneDivert === 'function' && !(data = this._privLaneDivert(data))) return;
         const msg = typeof data === 'string' ? data : JSON.stringify(data);
         const critical = Array.isArray(data) && (data[0] === 'EVENT' || data[0] === 'DM_EVENT' || data[0] === 'GEO_EVENT' || data[0] === 'CLOSE');
         if (Array.isArray(data) && (data[0] === 'EVENT' || data[0] === 'GEO_EVENT')) this._dmOutboxCharge(1);
@@ -4081,7 +4083,7 @@ Object.assign(NYM.prototype, {
         }
         p._mainSubId = this._lastPoolSubId;
         p._mainSubAt = Date.now();
-        this._poolEphOnEntry(p);
+        if (typeof this._privLaneEph !== 'function' || !this._privLaneEph()) this._poolEphOnEntry(p);
         this._sendPresenceSubToEntry(p);
         this._poolTypingOnEntry(p);
         this._catchUpLiveGap();
@@ -4613,7 +4615,8 @@ Object.assign(NYM.prototype, {
 
     // One filter per relay carrying only that relay's shard.
     _sendShardedEphemeralReq(subId, ephPks, buildFilter) {
-        const shards = this._shardEphemeralKeys(ephPks, this._readableRelayUrls());
+        const lane = typeof this._privLaneRelays === 'function' ? this._privLaneRelays() : [];
+        const shards = this._shardEphemeralKeys(ephPks, this._readableRelayUrls().filter((u) => !lane.includes(u)));
         shards.forEach((keys, url) => {
             if (!keys.length) return;
             const relay = this.relayPool.get(url);
@@ -4968,6 +4971,8 @@ Object.assign(NYM.prototype, {
 
     _closeEphemeralSubs(subIds) {
         for (const oldSubId of subIds || []) {
+            const quiet = typeof this._privLaneFrame === 'function' && this._privLaneFrame(JSON.stringify(['CLOSE', oldSubId]));
+            if (quiet && this.useRelayProxy) continue;
             if (this.useRelayProxy && this._isAnyPoolOpen()) {
                 this._poolSendToRole('critical', ['CLOSE', oldSubId]);
             } else {
@@ -5014,6 +5019,7 @@ Object.assign(NYM.prototype, {
         if (this.useRelayProxy && this._isAnyPoolOpen()) {
             this._poolEnsureEphSubs();
         } else {
+            if (typeof this._privLaneEph === 'function') this._privLaneEph();
             // Sharded; `filter` stays unsharded because the pool path and shard recycles reuse it.
             this._sendShardedEphemeralReq(subId, ephPks, (keys) => {
                 const f = { kinds: [1059], '#p': keys };
@@ -5052,6 +5058,7 @@ Object.assign(NYM.prototype, {
     },
 
     _poolEnsureEphSubs() {
+        if (typeof this._privLaneEph === 'function' && this._privLaneEph()) return;
         for (const p of this.poolSockets || []) {
             this._poolEphOnEntry(p);
             if (p && p._next) this._poolEphOnEntry(p._next);
@@ -6724,7 +6731,10 @@ Object.assign(NYM.prototype, {
         if (Array.isArray(message) && message[1]) this._settleQueuedSend(message[1].id);
         this._trackSentEventKind(message);
         if (typeof this._coverNote === 'function') this._coverNote(message);
+        const quiet = Array.isArray(message) && typeof this._privLaneTakes === 'function' && this._privLaneTakes(message[1]);
+        if (quiet) this._privLaneSend(message);
         if (this.useRelayProxy && this._isAnyPoolOpen()) {
+            if (quiet) return this.poolConnectedRelays.length;
             const eventObj = Array.isArray(message) && message[0] === 'EVENT' ? message[1] : message;
             this._poolSend(['DM_EVENT', eventObj]);
             return this.poolConnectedRelays.length;
@@ -6734,8 +6744,10 @@ Object.assign(NYM.prototype, {
         const sent = new Set();
         const priority = [];
         const rest = [];
+        if (quiet) for (const url of this._privLaneRelays()) sent.add(url);
 
         for (const url of this._coreRelayUrls()) {
+            if (sent.has(url)) continue;
             const relay = this.relayPool.get(url);
             if (relay && relay.ws && relay.ws.readyState === WebSocket.OPEN) {
                 priority.push(relay);
@@ -6789,13 +6801,23 @@ Object.assign(NYM.prototype, {
 
         const msg = JSON.stringify(message);
         const targets = [];
+        const own = this._ownRelayRequest(message);
         this.relayPool.forEach((relay, url) => {
             if (this.writeOnlyRelays && this.writeOnlyRelays.has(url)) return;
             if (relay.ws && relay.ws.readyState === WebSocket.OPEN) {
+                if (own.urls.includes(url)) {
+                    if (own.message) this._safeWsSend(relay.ws, JSON.stringify(own.message), { critical: true });
+                    return;
+                }
                 targets.push(relay);
             }
         });
         this._broadcastAsync(targets, msg, { critical: true });
+    },
+
+    _ownRelayRequest(message) {
+        const urls = typeof this._privLaneRelays === 'function' ? this._privLaneRelays() : [];
+        return { urls, message: urls.length ? this._privLaneDivert(message) : message };
     },
 
     sendRequestToFewRelays(message, maxRelays = 5) {
@@ -6808,10 +6830,13 @@ Object.assign(NYM.prototype, {
         const msg = JSON.stringify(message);
         let sent = 0;
         const subId = Array.isArray(message) && message[0] === 'REQ' ? message[1] : null;
+        const own = this._ownRelayRequest(message);
 
         const sendTo = (relay, url) => {
             if (relay.ws && relay.ws.readyState === WebSocket.OPEN) {
-                if (this._safeWsSend(relay.ws, msg, { critical: true })) {
+                const mine = own.urls.includes(url);
+                if (mine && !own.message) return false;
+                if (this._safeWsSend(relay.ws, mine ? JSON.stringify(own.message) : msg, { critical: true })) {
                     if (subId) {
                         if (!relay.subscriptions) relay.subscriptions = new Set();
                         relay.subscriptions.add(subId);
@@ -6847,6 +6872,7 @@ Object.assign(NYM.prototype, {
             this._poolSendToRole('critical', ["CLOSE", subId]);
             return;
         }
+        this._ownRelayRequest(["CLOSE", subId]);
         const closeMsg = JSON.stringify(["CLOSE", subId]);
         this.relayPool.forEach((relay) => {
             if (!relay || !relay.ws || relay.ws.readyState !== WebSocket.OPEN) return;

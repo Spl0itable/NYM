@@ -121,11 +121,11 @@ class _PollCardState extends ConsumerState<PollCard> {
     final rowRing = goldAura?.insetColor;
     final glowBlur = goldAura?.glowBlurFor(bubble: false) ?? 0;
 
-    // Self uses primary, bitchat theme a per-user hue, else secondary; Genesis flair bolds.
+    // Self uses secondary, bitchat theme a per-user hue; Genesis flair bolds.
     final bitchat = (!isOwn && settings.theme == NymThemeKey.bitchat)
         ? bitchatUserColor(poll.pubkey, isLight: c.isLight, contrast: context.highContrast)
         : null;
-    final authorColor = isOwn ? c.primary : (bitchat ?? c.secondary);
+    final authorColor = bitchat ?? c.secondary;
     final authorStyle = TextStyle(
       color: authorColor,
       fontSize: fontSize,
@@ -172,7 +172,7 @@ class _PollCardState extends ConsumerState<PollCard> {
         if (brackets)
           const IrcTagPart(
               fit: IrcTagFit.badges,
-              child: SupporterBadge(height: 20, fit: true))
+              child: SupporterBadge(height: 20))
         else
           const SupporterBadge(height: 20),
       if (brackets)

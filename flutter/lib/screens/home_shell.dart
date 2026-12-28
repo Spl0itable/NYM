@@ -10,6 +10,8 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../core/theme/nym_colors.dart';
 import '../core/theme/nym_metrics.dart';
+import '../features/chat_lock/chat_lock_providers.dart';
+import '../features/search/viewed_chats_provider.dart';
 import '../features/calls/call_overlay.dart';
 import '../features/calls/call_providers.dart';
 import '../features/calls/incoming_call.dart';
@@ -161,6 +163,9 @@ class HomeShellState extends ConsumerState<HomeShell>
     final view = columns
         ? ref.read(appStateProvider).view
         : ref.read(currentViewProvider);
+    if (!ref.read(chatLockProvider).isConversationLocked(view.storageKey)) {
+      unawaited(ref.read(viewedChatsProvider).record(view.storageKey));
+    }
     final entry = chatViewEntry(view, ref.read(activeThreadProvider));
     final history = ref.read(viewHistoryProvider);
     if (columns && entry.threadRoot != null && history.current?.view != view) {

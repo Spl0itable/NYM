@@ -1763,7 +1763,7 @@
                 const support = typeof this.pmSupportTokenFor === 'function' ? this.pmSupportTokenFor(peer) : null;
                 if (support) rumor.tags.push(['nymbot-support', support]);
                 const wrapTags = support ? [['t', support]] : null;
-                const ttl = this.settings && this.settings.dmForwardSecrecyEnabled && this.settings.dmTTLSeconds > 0 ? this.settings.dmTTLSeconds : 0;
+                const ttl = !o.noExpiry && this.settings && this.settings.dmForwardSecrecyEnabled && this.settings.dmTTLSeconds > 0 ? this.settings.dmTTLSeconds : 0;
                 const exp = ttl ? at + ttl : null;
                 const events = [];
                 if (plan.bitchat) {
@@ -1788,7 +1788,7 @@
                 if (typeof this.quoteTagsForContent === 'function') tags.push(...this.quoteTagsForContent(text));
                 if (o.threadRoot) tags.push(['nymthread', o.threadRoot]);
                 const rumor = { kind: 14, created_at: at, tags, content: text, pubkey: this.pubkey };
-                const ttl = this.settings && this.settings.dmForwardSecrecyEnabled && this.settings.dmTTLSeconds > 0 ? this.settings.dmTTLSeconds : 0;
+                const ttl = !o.noExpiry && this.settings && this.settings.dmForwardSecrecyEnabled && this.settings.dmTTLSeconds > 0 ? this.settings.dmTTLSeconds : 0;
                 const exp = ttl ? at + ttl : null;
                 const events = [];
                 const members = [...new Set((group.members || []).concat([this.pubkey]))];
@@ -1811,7 +1811,7 @@
             const size = JSON.stringify(extra || {}).length;
             if (action !== 'schedule-add' || size < HTTP_ADD_BYTES) return this._storageApiRequest(action, extra);
             const apiHost = this._getApiHost();
-            const body = Object.assign({ action }, extra || {});
+            const body = Object.assign({ action }, typeof this.remotePanicStamp === 'function' ? this.remotePanicStamp(action, extra || {}) : extra || {});
             body.pubkey = this.pubkey;
             body.auth = await this._signBotAuth(action, 'storage', await this._authPayloadHash(body));
             const resp = await this._edgeFetch(`https://${apiHost}/api/storage`, {

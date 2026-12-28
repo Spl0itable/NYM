@@ -8,6 +8,7 @@ html .nm-hidden { display: none; }
 .nm-dim12 { color: var(--text-dim); font-size: 12px; }
 .nm-vault-text { font-size: 13px; line-height: 1.5; margin: 0 0 16px; }
 .nm-vault-overlay { z-index: 2147483600; }
+body:has(.nm-vault-overlay) #appDialogModal.active { z-index: 2147483601; }
 .nm-vault-box { max-width: 420px; }
 .nm-vault-settings-btn { text-align: left; cursor: pointer; }
 .nm-kb-overlay { z-index: 10002; }

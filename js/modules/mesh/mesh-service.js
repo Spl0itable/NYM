@@ -163,6 +163,9 @@
             this.acksPrivateMessage = opts.acksPrivateMessage || null;
             this.onReceipt = opts.onReceipt || (() => { });
             this.onFile = opts.onFile || (() => { });
+            this.ownFace = opts.ownFace || null;
+            this.onFace = opts.onFace || null;
+            this.faceSent = new Map();
             this.onPeersChanged = opts.onPeersChanged || (() => { });
             this.onGhostChanged = opts.onGhostChanged || (() => { });
             // The bridge verifies carried events before publishing or displaying: a gateway is a postbox, not an author.
@@ -1027,9 +1030,9 @@
         }
 
         async withdrawNotice(idHex) {
-            const held = this.notices && this.notices.posts.get(idHex);
-            if (!held || !this.ownsNotice(held.notice)) return false;
-            return this._postNotice(await N().makeTombstone(this.identity, held.notice.id));
+            const mine = this.notices && this.identity && this.notices.list.find((n) => P().toHex(n.id) === idHex && this.ownsNotice(n));
+            if (!mine) return false;
+            return this._postNotice(await N().makeTombstone(this.identity, mine.id));
         }
 
         ownsNotice(notice) {
@@ -1328,15 +1331,21 @@
             return G.BitchatReact.meshStableId(P().toHex(meshPacket.senderID), meshPacket.timestamp, content);
         }
 
+        takesLongText(peerID) {
+            const peer = this.peers.get(peerID);
+            return !!(peer && peer.nymCaps);
+        }
+
         /// Sends a private message to [peerID], handshaking first if needed.
         async sendPrivateMessage(peerID, content) {
             if (!this.running) throw new Error('mesh not running');
-            const chunks = this._chunk(content);
+            const whole = this.takesLongText(peerID) && P().utf8.encode(content).length <= P().PM_MAX_LONG_BYTES;
+            const chunks = whole ? [content] : this._chunk(content);
             const ids = [];
             for (const chunk of chunks) {
                 const id = randomHex(8);
                 ids.push(id);
-                const body = P().encodePrivateMessage(id, chunk);
+                const body = P().encodePrivateMessage(id, chunk, whole);
                 if (!body) continue;
                 await this._sendOrQueueEncrypted(peerID, P().encodeNoisePayload(P().NoisePayloadType.privateMessage, body));
             }
@@ -1475,6 +1484,43 @@
             }
         }
 
+        async requestFace(peerID, kind, have) {
+            if (!this.running || !G.NymMeshFaces) return;
+            await this._send(await this._buildPacket({
+                type: P().MsgType.nymProfileRequest,
+                payload: G.NymMeshFaces.encodeRequest(kind, have),
+                recipientID: P().fromHex(peerID),
+            }));
+        }
+
+        async _handleFaceRequest(packet, senderPeerID) {
+            const F = G.NymMeshFaces;
+            const peer = this.peers.get(senderPeerID);
+            if (!F || !this.ownFace || this.ghostEnabled || !peer || !peer.isVerified || this.refusesPeer(peer)) return;
+            const now = Date.now();
+            for (const [id, at] of this.faceSent) if (now - at > 60000) this.faceSent.delete(id);
+            const ask = F.decodeRequest(packet.payload);
+            const slot = ask.kind + ':' + senderPeerID;
+            if (!ask.kind || this.faceSent.size >= 30 || now - (this.faceSent.get(slot) || 0) < 20000) return;
+            this.faceSent.set(slot, now);
+            const own = await this.ownFace(ask.kind);
+            if (!own || !this.running || this.ghostEnabled) return;
+            const same = ask.have && own.bytes.length && P().bytesEqual(ask.have, await F.hash(own.bytes));
+            await this._send(await this._buildPacket({
+                type: P().MsgType.nymProfileResponse,
+                payload: F.encodeProfile(this.nickname(), ask.kind, same ? null : own),
+                recipientID: P().fromHex(senderPeerID),
+                sign: true,
+            }));
+        }
+
+        async _handleFace(packet, senderPeerID) {
+            const F = G.NymMeshFaces;
+            if (!F || !this.onFace || !(await this._verifiedFrom(packet, senderPeerID)) || this.refusesPeer(this.peers.get(senderPeerID))) return;
+            const row = F.decodeProfile(packet.payload);
+            if (row) this.onFace({ peerID: senderPeerID, avatar: row.avatar, banner: row.banner, same: row.same });
+        }
+
         async _verifiedFrom(packet, senderPeerID) {
             const peer = this.peers.get(senderPeerID);
             const key = peer && peer.isVerified ? (peer.authSigningPublicKey || peer.signingPublicKey) : null;
@@ -1550,6 +1596,8 @@
                     unverified = !withheld && !(await this._verifiedFrom(packet, senderPeerID));
                     break;
                 case T.nymReaction: this._handleNymReaction(packet, senderPeerID); break;
+                case T.nymProfileRequest: if (directedToUs) this._handleFaceRequest(packet, senderPeerID).catch(() => { }); break;
+                case T.nymProfileResponse: if (directedToUs) await this._handleFace(packet, senderPeerID); break;
                 case T.fileTransfer:
                     if (forUs) this._handleFile(packet, senderPeerID, directedToUs);
                     if (P().isBroadcast(packet)) unverified = !(await this._verifiedFrom(packet, senderPeerID));

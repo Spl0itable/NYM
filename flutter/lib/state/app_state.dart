@@ -63,7 +63,7 @@ import '../features/messages/trust_graph.dart';
 import '../features/mesh/mesh_channel.dart' show isBluetoothMeshChannel;
 import '../features/pms/last_seen.dart';
 import '../features/presence/geo_presence.dart';
-import '../features/presence/nyms_online.dart' show channelOnlineNymsCount;
+import '../features/presence/nyms_online.dart' show channelOnlineNyms;
 import '../features/pms/pm_logic.dart';
 import '../features/pms/upload_activity.dart';
 import '../features/polls/poll_logic.dart';
@@ -2270,6 +2270,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _clearFirstMsg();
     SpamFilter.clearVerdicts();
     state = AppState.live(pubkey, nym);
+    _syncShownSelf();
     state.nymchatPubkeys.addAll(kTrustRootPubkeys);
     // Seeds Nymbot with its brand avatar and an always-online status so every surface renders it consistently.
     state.users[kNymbotPubkey] = VerifiedBotUser(
@@ -2324,6 +2325,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _clearFirstMsg();
     SpamFilter.clearVerdicts();
     state = AppState.empty();
+    _syncShownSelf();
   }
 
   void _clearFirstMsg() {
@@ -2334,6 +2336,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   void setIdentity(String pubkey, String nym) {
     state = state.copyWith(selfPubkey: pubkey, selfNym: nym);
+    _syncShownSelf();
   }
 
   void setConnectedRelays(int count) {
@@ -5647,17 +5650,57 @@ class AppStateNotifier extends StateNotifier<AppState> {
     (_channelPeople[key.toLowerCase()] ??= <String>{}).add(pubkey);
   }
 
-  int channelOnlineCount(String key, {required int nowMs, AppState? from}) {
+  Iterable<User> channelOnlinePeople(String key,
+      {required int nowMs, AppState? from}) {
     final pks = _channelPeople[key.toLowerCase()];
-    if (pks == null || pks.isEmpty) return 0;
     final s = from ?? state;
-    return channelOnlineNymsCount(
-        [for (final pk in pks) ?s.users[pk]],
-        key,
-        nowMs: nowMs,
-        selfPubkey: s.selfPubkey,
-        isPersonHidden: (u) => s.isPersonHidden(u.pubkey, u.nym));
+    final me = selfCountedIn(key, nowMs: nowMs, from: s);
+    final others = pks == null || pks.isEmpty
+        ? const <User>[]
+        : channelOnlineNyms(
+            [for (final pk in pks) ?s.users[pk]],
+            key,
+            nowMs: nowMs,
+            selfPubkey: s.selfPubkey,
+            isPersonHidden: (u) => s.isPersonHidden(u.pubkey, u.nym));
+    return me == null ? others : [me, ...others];
   }
+
+  bool _selfShown = true;
+  bool _selfInCounts = true;
+
+  void setSelfShown({required bool shown, required bool inCounts}) {
+    if (_selfShown == shown && _selfInCounts == inCounts) return;
+    _selfShown = shown;
+    _selfInCounts = inCounts;
+    _syncShownSelf();
+    if (state.selfPubkey.isNotEmpty) {
+      state = state.copyWith(usersRev: state.usersRev);
+    }
+  }
+
+  void _syncShownSelf() => User.shownSelf =
+      _selfShown && state.selfPubkey.isNotEmpty ? state.selfPubkey : null;
+
+  User? selfCountedIn(String key, {required int nowMs, AppState? from}) {
+    final s = from ?? state;
+    if (!_selfShown || s.selfPubkey.isEmpty || key.isEmpty) return null;
+    final u = s.users[s.selfPubkey];
+    final open = s.view.kind == ViewKind.channel &&
+        s.view.id.toLowerCase() == key.toLowerCase();
+    if (!(_selfInCounts && open) && !(u?.onlineIn(key, nowMs) ?? false)) {
+      return null;
+    }
+    return u ??
+        User(
+            pubkey: s.selfPubkey,
+            nym: s.selfNym,
+            lastSeen: nowMs,
+            status: UserStatus.online);
+  }
+
+  int channelOnlineCount(String key, {required int nowMs, AppState? from}) =>
+      channelOnlinePeople(key, nowMs: nowMs, from: from).length;
 
   bool _geoPresenceDirty = false;
   Timer? _geoPresenceFlush;

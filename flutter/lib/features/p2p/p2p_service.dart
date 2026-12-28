@@ -14,7 +14,7 @@ import '../../core/utils/peer_connection_release.dart';
 import '../share/share_origin.dart';
 import 'p2p_models.dart';
 
-/// Relay transport for plain (not gift-wrapped) p-tagged kind-25051/25052 events; implemented by NostrController.
+/// Relay transport for kind-25051/25052 events, gift-wrapped or plain; implemented by NostrController.
 abstract class P2PTransport {
   String get selfPubkey;
 
@@ -25,9 +25,20 @@ abstract class P2PTransport {
     required String content,
   });
 
-  /// Subscribes to kind-25051/25052 events p-tagged to us; the returned callback unsubscribes.
+  bool get canSeal;
+
+  Future<void> publishSealedP2P({
+    required int kind,
+    required List<String> to,
+    required String content,
+    required int ttlSec,
+  });
+
+  /// Subscribes to kind-25051/25052 events addressed to us; the returned callback unsubscribes.
   void Function() subscribeP2P(
-    void Function(String senderPubkey, int kind, String content) onEvent,
+    void Function(String senderPubkey, int kind, String content,
+            {bool sealed})
+        onEvent,
   );
 }
 
@@ -68,6 +79,12 @@ class P2PService extends ChangeNotifier {
   final Map<String, _P2PConnection> _connections = {};
 
   final Map<String, List<Uint8List>> _received = {};
+
+  final Map<String, List<String> Function()> _audiences = {};
+
+  final Map<String, List<Map<String, dynamic>>> _iceOut = {};
+
+  final Map<String, List<RTCIceCandidate>> _iceEarly = {};
 
   /// Offers the seeder has stopped serving.
   final Set<String> _unseeded = {};
@@ -112,13 +129,16 @@ class P2PService extends ChangeNotifier {
     required Uint8List bytes,
     required String name,
     required String type,
+    List<String> Function()? audience,
   }) {
     final offer = FileOffer.fromBytes(
       bytes: bytes,
       name: name,
       type: type,
       seederPubkey: _transport.selfPubkey,
+      sealed: _transport.canSeal,
     );
+    if (audience != null) _audiences[offer.offerId] = audience;
     _pendingFiles[offer.offerId] = bytes;
     _offers[offer.offerId] = offer;
     notifyListeners();
@@ -154,6 +174,11 @@ class P2PService extends ChangeNotifier {
       _system('This file is no longer being seeded by the owner');
       return;
     }
+    if (offer.sealed && !_transport.canSeal) {
+      _system(tr(
+          "Your signer isn't available, so the download can't be set up privately. Unlock or reconnect it and try again."));
+      return;
+    }
     final transferId =
         '$offerId-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
     _transfers[transferId] = P2PTransfer(
@@ -161,6 +186,7 @@ class P2PService extends ChangeNotifier {
       offerId: offerId,
       offer: offer,
       startTime: DateTime.now().millisecondsSinceEpoch,
+      sealed: offer.sealed,
     );
     _received[transferId] = [];
     notifyListeners();
@@ -178,7 +204,23 @@ class P2PService extends ChangeNotifier {
         .toList()) {
       cancelTransfer(id, silent: true);
     }
-    if (offer != null) {
+    final audience = _audiences.remove(offerId);
+    if (audience != null) {
+      final to = audience()
+          .where((pk) => pk.isNotEmpty && pk != _transport.selfPubkey)
+          .toList();
+      if (to.isNotEmpty && _transport.canSeal) {
+        unawaited(_transport
+            .publishSealedP2P(
+              kind: P2PConstants.fileStatusKind,
+              to: to,
+              content: jsonEncode({'offerId': offerId, 'status': 'unseeded'}),
+              ttlSec: P2PConstants.statusTtlSec,
+            )
+            .catchError(
+                (Object e) => debugPrint('P2P unseeded send failed: $e')));
+      }
+    } else if (offer != null) {
       final payload = buildUnseededPayload(
           offer: offer, geohash: geohash, channelName: channelName);
       try {
@@ -254,7 +296,8 @@ class P2PService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _onSignalEvent(String senderPubkey, int kind, String content) {
+  void _onSignalEvent(String senderPubkey, int kind, String content,
+      {bool sealed = false}) {
     if (senderPubkey.isEmpty || peerHidden?.call(senderPubkey) == true) return;
     if (kind == P2PConstants.fileStatusKind) {
       try {
@@ -281,16 +324,19 @@ class P2PService extends ChangeNotifier {
       if (data is! Map<String, dynamic>) return;
       switch (data['type']) {
         case 'offer':
-          _handleOffer(senderPubkey, data);
+          _guard(_handleOffer(senderPubkey, data, sealed));
         case 'answer':
-          _handleAnswer(senderPubkey, data);
+          _guard(_handleAnswer(senderPubkey, data));
         case 'ice-candidate':
-          _handleIce(senderPubkey, data);
+          _guard(_handleIce(senderPubkey, data));
       }
     } catch (e) {
       debugPrint('P2P signaling error: $e');
     }
   }
+
+  void _guard(Future<void> work) => unawaited(work
+      .catchError((Object e) => debugPrint('P2P signaling error: $e')));
 
   Future<_P2PConnection> _createConnection(
       String peerPubkey, String transferId, bool isInitiator) async {
@@ -306,12 +352,11 @@ class P2PService extends ChangeNotifier {
     pc.onIceCandidate = (c) {
       // Skip the empty end-of-gathering marker flutter_webrtc emits.
       if (c.candidate == null || c.candidate!.isEmpty) return;
-      final sig = iceSignal(candidate: {
+      _sendCandidate(peerPubkey, transferId, {
         'candidate': c.candidate,
         'sdpMid': c.sdpMid,
         'sdpMLineIndex': c.sdpMLineIndex,
-      }, transferId: transferId);
-      _sendSignal(peerPubkey, sig);
+      });
     };
 
     pc.onIceConnectionState = (s) {
@@ -591,9 +636,10 @@ class P2PService extends ChangeNotifier {
   }
 
   Future<void> _handleOffer(
-      String senderPubkey, Map<String, dynamic> data) async {
+      String senderPubkey, Map<String, dynamic> data, bool sealed) async {
     final offerId = data['offerId']?.toString() ?? '';
     final transferId = data['transferId']?.toString() ?? '';
+    if (transferId.length > 128 || _transfers.containsKey(transferId)) return;
     if (!_pendingFiles.containsKey(offerId)) return; // we don't have this file
     if (TorRoute.enabled) return;
     final fileOffer = _offers[offerId];
@@ -606,10 +652,13 @@ class P2PService extends ChangeNotifier {
       offer: fileOffer,
       startTime: DateTime.now().millisecondsSinceEpoch,
       isOutgoing: true,
+      sealed: sealed,
     );
     notifyListeners();
 
     final conn = await _createConnection(senderPubkey, transferId, false);
+    conn.pending
+        .addAll(_iceEarly.remove('$senderPubkey-$transferId') ?? const []);
     final sdp = data['sdp'];
     if (sdp is Map) {
       await conn.pc.setRemoteDescription(
@@ -644,23 +693,46 @@ class P2PService extends ChangeNotifier {
   Future<void> _handleIce(
       String senderPubkey, Map<String, dynamic> data) async {
     final transferId = data['transferId']?.toString() ?? '';
-    final conn = _connections['$senderPubkey-$transferId'];
-    final c = data['candidate'];
-    if (conn == null || c is! Map) return;
-    // Drop the empty end-of-gathering marker.
-    final candStr = c['candidate'] as String?;
-    if (candStr == null || candStr.isEmpty) return;
-    final candidate = RTCIceCandidate(
-      candStr,
-      c['sdpMid'] as String?,
-      (c['sdpMLineIndex'] as num?)?.toInt(),
-    );
-    if (conn.haveRemote) {
+    final connectionId = '$senderPubkey-$transferId';
+    final conn = _connections[connectionId];
+    final raw = data['candidates'];
+    final candidates = <RTCIceCandidate>[];
+    for (final c in (raw is List ? raw.take(40) : [data['candidate']])) {
+      if (c is! Map) continue;
+      final line = c['candidate'];
+      // Drop the empty end-of-gathering marker.
+      if (line is! String || line.isEmpty) continue;
+      final index = c['sdpMLineIndex'];
+      candidates.add(RTCIceCandidate(
+        line,
+        c['sdpMid']?.toString(),
+        index is num ? index.toInt() : null,
+      ));
+    }
+    if (candidates.isEmpty) return;
+    if (conn == null) {
+      final cut = transferId.lastIndexOf('-');
+      if (transferId.length > 128 ||
+          cut <= 0 ||
+          !_pendingFiles.containsKey(transferId.substring(0, cut))) {
+        return;
+      }
+      final held = _iceEarly.remove(connectionId) ?? <RTCIceCandidate>[];
+      _iceEarly[connectionId] =
+          held.followedBy(candidates).take(40).toList();
+      while (_iceEarly.length > 50) {
+        _iceEarly.remove(_iceEarly.keys.first);
+      }
+      return;
+    }
+    if (!conn.haveRemote) {
+      conn.pending.addAll(candidates);
+      return;
+    }
+    for (final candidate in candidates) {
       try {
         await conn.pc.addCandidate(candidate);
       } catch (_) {}
-    } else {
-      conn.pending.add(candidate);
     }
   }
 
@@ -692,19 +764,47 @@ class P2PService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _sendCandidate(
+      String peerPubkey, String transferId, Map<String, dynamic> candidate) {
+    if (_transfers[transferId]?.sealed != true) {
+      _sendSignal(peerPubkey,
+          iceSignal(candidate: candidate, transferId: transferId));
+      return;
+    }
+    final held = _iceOut[transferId];
+    if (held != null) {
+      held.add(candidate);
+      return;
+    }
+    _iceOut[transferId] = [candidate];
+    Timer(P2PConstants.iceBatch, () {
+      final batch = _iceOut.remove(transferId);
+      if (batch == null || !_transfers.containsKey(transferId)) return;
+      _sendSignal(peerPubkey,
+          iceBatchSignal(candidates: batch, transferId: transferId));
+    });
+  }
+
   void _sendSignal(String targetPubkey, Map<String, dynamic> data) {
     if (targetPubkey != _transport.selfPubkey &&
         peerHidden?.call(targetPubkey) == true) {
       return;
     }
     final payload = buildSignalPayload(targetPubkey: targetPubkey, data: data);
-    unawaited(_transport
-        .publishP2P(
-          kind: P2PConstants.signalingKind,
-          tags: payload.tags,
-          content: payload.content,
-        )
-        .catchError((Object e) => debugPrint('P2P signal publish failed: $e')));
+    final sent = _transfers[data['transferId']]?.sealed == true
+        ? _transport.publishSealedP2P(
+            kind: P2PConstants.signalingKind,
+            to: [targetPubkey],
+            content: payload.content,
+            ttlSec: P2PConstants.signalTtlSec,
+          )
+        : _transport.publishP2P(
+            kind: P2PConstants.signalingKind,
+            tags: payload.tags,
+            content: payload.content,
+          );
+    unawaited(sent.catchError(
+        (Object e) => debugPrint('P2P signal publish failed: $e')));
   }
 
   void _system(String message) => onSystemMessage?.call(message);

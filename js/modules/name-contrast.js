@@ -99,7 +99,6 @@
         const red = redactedBase(!!o.isLight);
         const at = (color, solid) => legible(color, { isLight: o.isLight, solid, ghost: o.ghost });
         const out = {
-            ownSolid: at(o.primary, true), ownGlass: at(o.primary, false),
             otherSolid: at(o.secondary, true), otherGlass: at(o.secondary, false),
             redactedSolid: at(red, true), redactedGlass: at(red, false)
         };
@@ -108,7 +107,6 @@
     }
 
     const PROPS = [
-        ['--nym-hc-own-s', 'ownSolid'], ['--nym-hc-own-g', 'ownGlass'],
         ['--nym-hc-other-s', 'otherSolid'], ['--nym-hc-other-g', 'otherGlass'],
         ['--nym-hc-red-s', 'redactedSolid'], ['--nym-hc-red-g', 'redactedGlass']
     ];

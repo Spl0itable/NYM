@@ -13,6 +13,7 @@ import '../../features/chat_tools/chat_tools_ui.dart';
 import '../../features/composer/composer_conn.dart';
 import '../../features/composer/composer_model.dart';
 import '../../features/duo/duo_rail.dart';
+import '../../features/ecash/ecash_sheet.dart';
 import '../../features/notifications/notifications_panel.dart';
 import '../../features/shortcuts/shortcuts.dart';
 import '../../features/group_tools/group_tools_ui.dart';
@@ -21,7 +22,6 @@ import '../../features/calls/call_history_ui.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
-import '../../core/utils/channel_name.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../features/globe/geohash_explorer.dart';
 import '../../features/mesh/mesh_controller.dart';
@@ -35,10 +35,6 @@ import '../../features/onboarding/tutorial_overlay.dart';
 import '../../features/pms/new_pm_modal.dart';
 import '../../features/relays/relay_stats_modal.dart';
 import '../../features/settings/about_screen.dart';
-import '../../features/channels/geohash_place_cache.dart'
-    show geohashPlaceCacheProvider;
-import '../../features/settings/settings_helpers.dart'
-    show geohashLocationLabel;
 import '../../features/settings/settings_screen.dart';
 import '../../features/shop/shop_modal.dart';
 import '../../models/channel.dart';
@@ -60,6 +56,7 @@ import '../../features/chat_lock/chat_lock.dart' show ChatLockStrings;
 import '../../features/chat_lock/chat_lock_providers.dart';
 import '../../features/chat_lock/chat_lock_ui.dart';
 import '../../features/search/unified_search_panel.dart';
+import '../../features/search/viewed_chats_sheet.dart';
 import '../nym_icons.dart';
 import 'sidebar_chrome.dart';
 import 'channel_list_item.dart';
@@ -82,7 +79,6 @@ import 'user_list_item.dart';
 import '../common/panic_hold_detector.dart';
 import '../common/nym_focusable.dart';
 import 'unread_pill.dart';
-import '../common/nym_field.dart';
 import '../common/nym_tooltip.dart';
 import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_theme_swap.dart';
@@ -157,13 +153,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
   // Toggled by a 500ms long-press on a section title.
   bool _reorderMode = false;
 
-  bool _channelSearch = false;
-  bool _pmSearch = false;
-  bool _nymSearch = false;
-
-  String _channelTerm = '';
-  String _pmTerm = '';
-  String _nymTerm = '';
 
   final GlobalKey _pmHead = GlobalKey();
   final GlobalKey _nymHead = GlobalKey();
@@ -596,7 +585,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
     if (hit != null && hit.$2 == i18n && listEquals(hit.$1, buttons)) {
       return hit.$3;
     }
-    final row = _MoreRow(
+    final row = SidebarMoreRow(
       key: ValueKey('$prefix-more-row'),
       prefix: prefix,
       buttons: buttons,
@@ -705,12 +694,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
       ref.read(publicStreamPagerProvider).reset();
       _psTick();
       _syncNav();
-      if (next == 'stream' && (_channelSearch || _channelTerm.isNotEmpty)) {
-        setState(() {
-          _channelSearch = false;
-          _channelTerm = '';
-        });
-      }
     });
     final slots = ref.watch(sidebarFolderLayoutProvider).tokens;
     ref.listen(sidebarChannelRowsProvider, (_, _) => _syncNav());
@@ -723,18 +706,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
     _ensurePmProfiles();
     _syncNav();
 
-    bool secretOpened(String v) {
-      if (!chatLock.matchesSecret(v)) return false;
-      setState(() {
-        _pmSearch = false;
-        _pmTerm = '';
-        _channelSearch = false;
-        _channelTerm = '';
-      });
-      unawaited(openLockedChats(context, ref));
-      return true;
-    }
-
     void select(ChatView v) {
       if (ref.read(meshScreenOpenProvider)) {
         ref.read(meshScreenOpenProvider.notifier).state = false;
@@ -743,29 +714,22 @@ class _SidebarState extends ConsumerState<Sidebar> {
       widget.onItemSelected?.call();
     }
 
-    final controller = ref.read(nostrControllerProvider);
 
     ({List<SidebarRow<T>> rows, List<Key> keys, SbWindow win}) windowed<T>(
       WidgetRef ref,
       _SectionId s,
       List<SidebarRow<T>> all,
-      String term,
-      bool Function(SidebarRow<T>) matches,
       Key Function(SidebarRow<T>) keyOf,
     ) {
       final pager = ref.watch(sidebarListPagerProvider);
       ref.watch(sidebarListTickProvider);
-      final searching = term.isNotEmpty;
-      final filtered =
-          searching ? all.where(matches).toList(growable: false) : all;
-      final win = sbWindow(filtered.length, pager.shown(s.id),
-          searching: searching);
-      if (!searching) pager.set(s.id, win.shown);
-      final rows = sbVisibleRows(filtered, win);
+      final win = sbWindow(all.length, pager.shown(s.id));
+      pager.set(s.id, win.shown);
+      final rows = sbVisibleRows(all, win);
       final keys = [for (final row in rows) keyOf(row)];
       final f = _sbFocus[s]!;
       if (f.rows.hasFocus && !f.more.hasFocus && !f.less.hasFocus) {
-        _sbKeepFocus(s, keys, filtered.skip(rows.length).map(keyOf));
+        _sbKeepFocus(s, keys, all.skip(rows.length).map(keyOf));
       }
       return (rows: rows, keys: keys, win: win);
     }
@@ -784,19 +748,13 @@ class _SidebarState extends ConsumerState<Sidebar> {
     Widget channelRows(BuildContext context, WidgetRef ref) {
       final data = ref.watch(sidebarChannelRowsProvider);
       final all = data.rows;
-      final term = _channelTerm.toLowerCase();
       final r = windowed<ChannelEntry>(
         ref,
         _SectionId.channels,
         all,
-        term,
-        (row) => (row.item.isGeohash ? row.item.geohashKey : row.item.channel)
-            .toLowerCase()
-            .contains(term),
         (row) => ValueKey('sidebar-channel-${row.item.key}'),
       );
       final showChannelSkel = !_skelTimedOut && !data.flag;
-      final joinName = sanitizeChannelName(_channelTerm.trim());
       final keys = r.keys;
       _trimMemo(_channelMemo, keys);
       return sectionRows(_SectionId.channels, _rowsSliver(
@@ -806,21 +764,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
           if (showChannelSkel)
             for (final f in const [0.70, 0.42, 0.50, 0.58])
               SidebarSkeletonRow.channel(barWidthFactor: f),
-          if (joinName.isNotEmpty &&
-              !all.any((row) => row.item.key == joinName))
-            _SearchCreatePrompt(
-              term: joinName,
-              onTap: () {
-                final t = joinName;
-                final geo = isValidGeohash(t) ? t : '';
-                controller.switchChannel(t, geohash: geo);
-                setState(() {
-                  _channelTerm = '';
-                  _channelSearch = false;
-                });
-                widget.onItemSelected?.call();
-              },
-            ),
         ],
       ), r.win);
     }
@@ -882,28 +825,10 @@ class _SidebarState extends ConsumerState<Sidebar> {
 
     Widget pmRows(BuildContext context, WidgetRef ref) {
       final all = ref.watch(sidebarPmRowsProvider).rows;
-      final term = _pmTerm.toLowerCase();
-      final users = term.isEmpty ? null : ref.watch(usersProvider);
-      final app = term.isEmpty ? null : ref.watch(appStateProvider);
       final r = windowed<SidebarPmEntry>(
         ref,
         _SectionId.pms,
         all,
-        term,
-        (row) {
-          final e = row.item;
-          final String rendered;
-          if (e.group != null) {
-            final g = e.group!;
-            final name = app!.groupLabel(g);
-            rendered = '$name · ${_abbreviateNumber(ref.read(appStateProvider.notifier).groupAccepted(g).length)}';
-          } else {
-            rendered =
-                '${pickDisplayNym(users![e.pm!.pubkey]?.nym, e.pm!.nym)}'
-                '#${getPubkeySuffix(e.pm!.pubkey)}';
-          }
-          return rendered.toLowerCase().contains(term);
-        },
         (row) => _pmKey(row.item),
       );
       final showPmSkel = !_skelTimedOut && all.isEmpty;
@@ -917,16 +842,12 @@ class _SidebarState extends ConsumerState<Sidebar> {
           else if (r.rows.isEmpty)
             ListEmptyNote(
               key: const ValueKey('pm-empty'),
-              text: all.isEmpty
-                  ? tr('No private messages yet')
-                  : tr('No matches'),
-              actionLabel: all.isEmpty ? tr('Start one') : null,
-              onAction: all.isEmpty
-                  ? () {
-                      widget.onItemSelected?.call();
-                      NewPmModal.open(context);
-                    }
-                  : null,
+              text: tr('No private messages yet'),
+              actionLabel: tr('Start one'),
+              onAction: () {
+                widget.onItemSelected?.call();
+                NewPmModal.open(context);
+              },
             ),
         ],
         keys: keys,
@@ -936,13 +857,10 @@ class _SidebarState extends ConsumerState<Sidebar> {
 
     Widget nymRows(BuildContext context, WidgetRef ref) {
       final onlineUsers = ref.watch(sidebarNymRowsProvider).rows;
-      final term = _nymTerm.toLowerCase();
       final r = windowed<User>(
         ref,
         _SectionId.nyms,
         onlineUsers,
-        term,
-        (row) => stripPubkeySuffix(row.item.nym).toLowerCase().contains(term),
         (row) => ValueKey('sidebar-nym-${row.item.pubkey}'),
       );
       final nymRows = r.rows;
@@ -956,9 +874,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
           else if (nymRows.isEmpty)
             ListEmptyNote(
               key: const ValueKey('nym-empty'),
-              text: onlineUsers.isEmpty
-                  ? tr('No one else is here right now')
-                  : tr('No matches'),
+              text: tr('No one else is here right now'),
             ),
         ],
         keys: keys,
@@ -974,7 +890,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
             sectionKey: TutorialTargets.keyFor(TutorialTarget.channelList),
             title: stream ? tr('Public Stream') : tr('Public Channels'),
             headerKey: _psHead,
-            showSearch: !stream,
             below: _PublicModeControl(
               mode: settings.sidebarChannelsMode,
               onChanged: (m) => ref
@@ -982,21 +897,12 @@ class _SidebarState extends ConsumerState<Sidebar> {
                   .setSidebarChannelsMode(m),
             ),
             open: !_collapsed.contains(s),
-            searching: _channelSearch && !stream,
             reorderMode: _reorderMode,
             canMoveUp: slots.indexOf(s.id) > 0,
             canMoveDown: slots.indexOf(s.id) < slots.length - 1,
             onMoveUp: () => _moveSection(s, -1),
             onMoveDown: () => _moveSection(s, 1),
             onToggleOpen: () => _toggleCollapse(s),
-            onToggleSearch: () => setState(() {
-              _channelSearch = !_channelSearch;
-              if (!_channelSearch) _channelTerm = '';
-            }),
-            onSearchChanged: (v) {
-              if (secretOpened(v)) return;
-              setState(() => _channelTerm = v);
-            },
             onLongPressTitle: _toggleReorderMode,
             leadingIcon: _MiniIcon(
               key: TutorialTargets.keyFor(TutorialTarget.discoverIcon),
@@ -1004,8 +910,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
               tooltip: tr('Explore geohash channels globally'),
               onTap: _openDiscover,
             ),
-            searchHint: tr('Search channels...'),
-            searchTooltip: tr('Search channels'),
             body: _rowsFocus(_SectionId.channels,
                 _SidebarLive(builder: stream ? streamRows : channelRows)),
           );
@@ -1016,21 +920,12 @@ class _SidebarState extends ConsumerState<Sidebar> {
             title: tr('Private Messages'),
             headerKey: _pmHead,
             open: !_collapsed.contains(s),
-            searching: _pmSearch,
             reorderMode: _reorderMode,
             canMoveUp: slots.indexOf(s.id) > 0,
             canMoveDown: slots.indexOf(s.id) < slots.length - 1,
             onMoveUp: () => _moveSection(s, -1),
             onMoveDown: () => _moveSection(s, 1),
             onToggleOpen: () => _toggleCollapse(s),
-            onToggleSearch: () => setState(() {
-              _pmSearch = !_pmSearch;
-              if (!_pmSearch) _pmTerm = '';
-            }),
-            onSearchChanged: (v) {
-              if (secretOpened(v)) return;
-              setState(() => _pmTerm = v);
-            },
             onLongPressTitle: _toggleReorderMode,
             leadingIcon: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1038,7 +933,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
                 if (chatLock.entryShown) ...[
                   _LockedChatsEntry(
                     count: lockShown,
-                    onTap: () => unawaited(openLockedChats(context, ref)),
+                    onTap: () => unawaited(openLockedChats(context, ref.read)),
                   ),
                   const SizedBox(width: 10),
                 ],
@@ -1052,8 +947,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
                 ),
               ],
             ),
-            searchHint: tr('Search PMs...'),
-            searchTooltip: tr('Search PMs'),
             body: SliverMainAxisGroup(
               slivers: [
                 const SliverToBoxAdapter(child: GroupInvitesRow()),
@@ -1076,7 +969,6 @@ class _SidebarState extends ConsumerState<Sidebar> {
               ),
             ),
             open: !_collapsed.contains(s),
-            searching: _nymSearch,
             reorderMode: _reorderMode,
             isUserList: true,
             canMoveUp: slots.indexOf(s.id) > 0,
@@ -1084,14 +976,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
             onMoveUp: () => _moveSection(s, -1),
             onMoveDown: () => _moveSection(s, 1),
             onToggleOpen: () => _toggleCollapse(s),
-            onToggleSearch: () => setState(() {
-              _nymSearch = !_nymSearch;
-              if (!_nymSearch) _nymTerm = '';
-            }),
-            onSearchChanged: (v) => setState(() => _nymTerm = v),
             onLongPressTitle: _toggleReorderMode,
-            searchHint: tr('Search nyms...'),
-            searchTooltip: tr('Search nyms'),
             body: _rowsFocus(_SectionId.nyms, _SidebarLive(builder: nymRows)),
           );
       }
@@ -1136,10 +1021,14 @@ class _SidebarState extends ConsumerState<Sidebar> {
                 SliverToBoxAdapter(
                   child: RepaintBoundary(
                     child: DuoClear(
-                      child: UnifiedSearchButton(onTap: () {
-                        widget.onItemSelected?.call();
-                        UnifiedSearchPanel.open(context);
-                      }),
+                      child: UnifiedSearchButton(
+                        onTap: () {
+                          widget.onItemSelected?.call();
+                          UnifiedSearchPanel.open(context);
+                        },
+                        onViewed: () => unawaited(ViewedChatsSheet.open(context,
+                            onPicked: widget.onItemSelected)),
+                      ),
                     ),
                   ),
                 ),
@@ -1499,6 +1388,11 @@ class _SidebarState extends ConsumerState<Sidebar> {
           badge: missedCalls,
           onTap: () => go(() => showCallsScreen(context))),
       DuoRailItem(
+          id: 'wallet',
+          label: tr('Wallet'),
+          svg: NymIcons.wallet,
+          onTap: () => go(() => EcashSheet.openWallet(context))),
+      DuoRailItem(
           id: 'shop',
           label: tr('Shop'),
           svg: NymIcons.store,
@@ -1830,6 +1724,12 @@ class _SidebarActions extends ConsumerWidget {
               label: tr('Calls'),
               badge: missedCalls,
               onTap: () => go(() => showCallsScreen(context)),
+            ),
+          'wallet' => _ActionButton(
+              key: const ValueKey('menu-wallet'),
+              svg: NymIcons.wallet,
+              label: tr('Wallet'),
+              onTap: () => go(() => EcashSheet.openWallet(context)),
             ),
           'shop' => _ActionButton(
               key: const ValueKey('menu-shop'),
@@ -2304,13 +2204,8 @@ class _NavSection extends StatelessWidget {
     required this.sectionKey,
     required this.title,
     required this.open,
-    required this.searching,
     required this.onToggleOpen,
-    required this.onToggleSearch,
-    required this.onSearchChanged,
     required this.onLongPressTitle,
-    required this.searchHint,
-    required this.searchTooltip,
     required this.body,
     required this.reorderMode,
     required this.canMoveUp,
@@ -2320,7 +2215,6 @@ class _NavSection extends StatelessWidget {
     this.leadingIcon,
     this.titleText,
     this.isUserList = false,
-    this.showSearch = true,
     this.below,
     this.headerKey,
   });
@@ -2330,13 +2224,8 @@ class _NavSection extends StatelessWidget {
   final String title;
   final Widget? titleText;
   final bool open;
-  final bool searching;
   final VoidCallback onToggleOpen;
-  final VoidCallback onToggleSearch;
-  final ValueChanged<String> onSearchChanged;
   final VoidCallback onLongPressTitle;
-  final String searchHint;
-  final String searchTooltip;
   final Widget body;
   final bool reorderMode;
   final bool canMoveUp;
@@ -2345,7 +2234,6 @@ class _NavSection extends StatelessWidget {
   final VoidCallback onMoveDown;
   final Widget? leadingIcon;
   final bool isUserList;
-  final bool showSearch;
   final Widget? below;
   final Key? headerKey;
 
@@ -2386,14 +2274,6 @@ class _NavSection extends StatelessWidget {
                     leadingIcon!,
                     SizedBox(width: context.largeTouchTargets ? 12 : 10),
                   ],
-                  if (showSearch) ...[
-                    _MiniIcon(
-                      svg: NymIcons.search,
-                      tooltip: searchTooltip,
-                      onTap: onToggleSearch,
-                    ),
-                    SizedBox(width: context.largeTouchTargets ? 12 : 10),
-                  ],
                   _MiniIcon(
                     svg: open ? NymIcons.chevronDown : NymIcons.chevronRight,
                     tooltip:
@@ -2405,14 +2285,6 @@ class _NavSection extends StatelessWidget {
             ),
           ),
           if (reorderMode && below != null) below!,
-          if (open && searching)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(0, 0, 0, 10),
-              child: _SearchField(
-                hint: searchHint,
-                onChanged: onSearchChanged,
-              ),
-            ),
         ],
       ),
       ),
@@ -2892,8 +2764,8 @@ class _GroupListItem extends ConsumerWidget {
   }
 }
 
-class _MoreRow extends StatelessWidget {
-  const _MoreRow({
+class SidebarMoreRow extends StatelessWidget {
+  const SidebarMoreRow({
     super.key,
     required this.prefix,
     required this.buttons,
@@ -2921,11 +2793,11 @@ class _MoreRow extends StatelessWidget {
     for (final b in buttons) {
       final less = b.kind == 'less';
       final more = less ? 0 : b.n;
-      final label = _ViewMoreButton.labelFor(more, b.kind == 'show');
+      final label = SidebarViewMoreButton.labelFor(more, b.kind == 'show');
       final tp = TextPainter(
         text: TextSpan(
             text: label,
-            style: base.merge(_ViewMoreButton.styleFor(context.nym.textDim))),
+            style: base.merge(SidebarViewMoreButton.styleFor(context.nym.textDim))),
         textDirection: dir,
         textScaler: scaler,
         maxLines: 1,
@@ -2934,7 +2806,7 @@ class _MoreRow extends StatelessWidget {
       tp.dispose();
       cells.add(KeyedSubtree(
         key: ValueKey(less ? '$prefix-less' : '$prefix-more'),
-        child: _ViewMoreButton(
+        child: SidebarViewMoreButton(
           more: more,
           stepMore: b.kind == 'show',
           onTap: () => onTap(b),
@@ -2970,8 +2842,9 @@ class _MoreRow extends StatelessWidget {
 }
 
 /// Full-width collapse toggle: "View N more..." first, "Show N more..." per step, "Show less" when expanded.
-class _ViewMoreButton extends StatefulWidget {
-  const _ViewMoreButton({
+class SidebarViewMoreButton extends StatefulWidget {
+  const SidebarViewMoreButton({
+    super.key,
     required this.more,
     required this.onTap,
     this.stepMore = false,
@@ -3004,10 +2877,10 @@ class _ViewMoreButton extends StatefulWidget {
       );
 
   @override
-  State<_ViewMoreButton> createState() => _ViewMoreButtonState();
+  State<SidebarViewMoreButton> createState() => _SidebarViewMoreState();
 }
 
-class _ViewMoreButtonState extends State<_ViewMoreButton> {
+class _SidebarViewMoreState extends State<SidebarViewMoreButton> {
   bool _hover = false;
   bool _focus = false;
   bool _ring = false;
@@ -3023,7 +2896,7 @@ class _ViewMoreButtonState extends State<_ViewMoreButton> {
   }
 
   @override
-  void didUpdateWidget(_ViewMoreButton old) {
+  void didUpdateWidget(SidebarViewMoreButton old) {
     super.didUpdateWidget(old);
     if (old.focusNode != widget.focusNode) {
       _onFocus(widget.focusNode?.hasFocus ?? false);
@@ -3060,7 +2933,7 @@ class _ViewMoreButtonState extends State<_ViewMoreButton> {
   Widget build(BuildContext context) {
     final c = context.nym;
     // Three ASCII periods, not U+2026, as the PWA writes it.
-    final label = _ViewMoreButton.labelFor(widget.more, widget.stepMore);
+    final label = SidebarViewMoreButton.labelFor(widget.more, widget.stepMore);
     final min = widget.minHeight;
     final body = Padding(
       padding: widget.padding,
@@ -3097,7 +2970,7 @@ class _ViewMoreButtonState extends State<_ViewMoreButton> {
               child: Text(
                 label,
                 textAlign: TextAlign.center,
-                style: _ViewMoreButton.styleFor(_hover ? c.text : c.textDim),
+                style: SidebarViewMoreButton.styleFor(_hover ? c.text : c.textDim),
               ),
             ),
           ),
@@ -3110,94 +2983,6 @@ class _ViewMoreButtonState extends State<_ViewMoreButton> {
   }
 }
 
-/// Discover-by-typing join row shown when the channel search matches nothing.
-class _SearchCreatePrompt extends ConsumerStatefulWidget {
-  const _SearchCreatePrompt({required this.term, required this.onTap});
-  final String term;
-  final VoidCallback onTap;
-
-  @override
-  ConsumerState<_SearchCreatePrompt> createState() =>
-      _SearchCreatePromptState();
-}
-
-class _SearchCreatePromptState extends ConsumerState<_SearchCreatePrompt> {
-  bool _hover = false;
-  late final ValueNotifier<int> _placeChanges;
-
-  @override
-  void initState() {
-    super.initState();
-    _placeChanges = ref.read(geohashPlaceCacheProvider).changes
-      ..addListener(_onPlaceNamesChanged);
-  }
-
-  void _onPlaceNamesChanged() {
-    if (mounted && isValidGeohash(widget.term)) setState(() {});
-  }
-
-  @override
-  void dispose() {
-    _placeChanges.removeListener(_onPlaceNamesChanged);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nym;
-    final isGeo = isValidGeohash(widget.term);
-    final label = isGeo
-        ? tr('Join geohash channel "{term}"', {'term': widget.term})
-        : tr('Join channel "{term}"', {'term': widget.term});
-    final loc = isGeo
-        ? (ref.read(geohashPlaceCacheProvider).nameFor(widget.term) ??
-            geohashLocationLabel(widget.term))
-        : '';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 5, 10, 0),
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: InkWell(
-          onTap: widget.onTap,
-          borderRadius: NymRadius.rxs,
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              borderRadius: NymRadius.rxs,
-              color: _hover ? c.primaryA(0.1) : c.bgTertiary,
-              border: Border.all(color: _hover ? c.primary : c.border),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.textBright, fontSize: 12),
-                  ),
-                ),
-                if (loc.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    loc,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.textDim, fontSize: 12),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 String _abbreviateNumber(int n) {
   if (n < 1000) return '$n';
   if (n < 1000000) {
@@ -3205,108 +2990,6 @@ String _abbreviateNumber(int n) {
   }
   return '${(n / 1000000).toStringAsFixed(1)}M';
 }
-
-/// Section search input; clearing it resets the filter via [onChanged].
-class _SearchField extends StatefulWidget {
-  const _SearchField({required this.hint, required this.onChanged});
-  final String hint;
-  final ValueChanged<String> onChanged;
-
-  @override
-  State<_SearchField> createState() => _SearchFieldState();
-}
-
-class _SearchFieldState extends State<_SearchField> {
-  final _controller = TextEditingController();
-  final _focusNode = FocusNode();
-
-  @override
-  void initState() {
-    super.initState();
-    _focusNode.addListener(() => setState(() {}));
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nym;
-    final hasValue = _controller.text.isNotEmpty;
-    final focused = _focusNode.hasFocus;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: NymRadius.rxs,
-        boxShadow: NymField.ring(c, focused),
-      ),
-      child: TextField(
-        controller: _controller,
-        focusNode: _focusNode,
-        autofocus: true,
-        // The global `input` rule forces pure white text in dark mode.
-        style:
-            TextStyle(color: c.isLight ? c.text : Colors.white, fontSize: 12),
-        cursorColor: c.isLight ? Colors.black : Colors.white,
-        onChanged: (v) {
-          widget.onChanged(v);
-          setState(() {});
-        },
-        decoration: NymField.decoration(c,
-          hint: widget.hint,
-          fontSize: 12,
-          radius: NymRadius.rxs,
-          contentPadding: const EdgeInsets.fromLTRB(12, 8, 28, 8),
-          suffixIcon: hasValue
-              ? _SearchClear(onTap: () {
-                  _controller.clear();
-                  widget.onChanged('');
-                  setState(() {});
-                })
-              : null,
-          suffixIconConstraints:
-              const BoxConstraints(minWidth: 28, minHeight: 0)),
-      ),
-    );
-  }
-}
-
-class _SearchClear extends StatefulWidget {
-  const _SearchClear({required this.onTap});
-  final VoidCallback onTap;
-
-  @override
-  State<_SearchClear> createState() => _SearchClearState();
-}
-
-class _SearchClearState extends State<_SearchClear> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nym;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Padding(
-          padding: const EdgeInsets.only(right: 6),
-          child: Icon(
-            Icons.close,
-            size: 14,
-            color: _hover ? c.danger : c.textDim,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 
 class _IdentityBell extends ConsumerStatefulWidget {
   const _IdentityBell();

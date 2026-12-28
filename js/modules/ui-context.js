@@ -81,7 +81,7 @@ Object.assign(NYM.prototype, {
 
                     if (lnAddress) {
                         this.showZapModal(messageId, pubkey, nym);
-                    } else {
+                    } else if (!this._zapWithoutLightning(messageId, pubkey, nym)) {
                         this.displaySystemMessage(this.uiText(`@{nym} cannot receive zaps (no lightning address set)`, { nym: this.nymIsolatedLabel(nym, pubkey) }));
                     }
                 } catch (error) {
@@ -569,7 +569,7 @@ Object.assign(NYM.prototype, {
         const flairHtml = this.getFlairForUser(pubkey);
         const userShopItems = this.getUserShopItems(pubkey);
         const supporterBadge = userShopItems?.supporter ?
-            `<span class="supporter-badge"><span class="supporter-badge-icon">${this.getSupporterTrophyIcon()}</span><span class="supporter-badge-text">Supporter</span></span>` : '';
+            this._supporterBadgeMarkup() : '';
         const verifiedBadge = this.isVerifiedDeveloper(pubkey)
             ? `<span class="verified-badge nm-ctx-1" data-tip="${this.verifiedDeveloper.title}">✓</span>`
             : this.isVerifiedBot(pubkey)
@@ -654,6 +654,7 @@ Object.assign(NYM.prototype, {
 
         const menu = document.getElementById('contextMenu');
         const ctxMask = typeof this._personMask === 'function' ? this._personMask(pubkey) : '';
+        if (!ctxMask && typeof this.refreshShopStatusForProfile === 'function') this.refreshShopStatusForProfile(pubkey);
         const parsedNym = ctxMask || this.resolveDisplayNym(pubkey, nym);
         const baseNym = this.stripPubkeySuffix(parsedNym);
         const suffix = this.getPubkeySuffix(pubkey);
@@ -665,9 +666,13 @@ Object.assign(NYM.prototype, {
         // Shown only when opened from a group context menu, to return to it.
         this._ctxBackToGroup = backToGroupId || null;
         const ctxBackBtn = document.getElementById('ctxBackBtn');
-        if (ctxBackBtn) ctxBackBtn.classList.toggle('nm-hidden', !backToGroupId);
+        if (ctxBackBtn) {
+            ctxBackBtn.classList.toggle('nm-hidden', !backToGroupId);
+            ctxBackBtn.setAttribute('aria-label', String(backToGroupId || '').startsWith('channel:') ? this.uiText('Back to channel') : this.uiText('Back to group'));
+        }
 
         this._applyCtxBanner(ctxMask ? null : this.getBannerUrl(pubkey));
+        if (!ctxMask && typeof this._meshAskBanner === 'function') this._meshAskBanner(pubkey);
 
         const ctxAvatarImg = document.getElementById('ctxAvatarImg');
         const ctxAvatarNym = document.getElementById('ctxAvatarNym');
@@ -929,7 +934,7 @@ Object.assign(NYM.prototype, {
         if (wasOpen && typeof this._focusMessageInput === 'function') this._focusMessageInput();
     },
 
-    _MENU_LAYER_IDS: ['contextMenu', 'groupContextMenu'],
+    _MENU_LAYER_IDS: ['contextMenu', 'groupContextMenu', 'channelContextMenu'],
 
     _setupMenuLayers() {
         if (this._menuLayersBound) return;
@@ -1036,6 +1041,7 @@ Object.assign(NYM.prototype, {
 
     _menuLayerCloseMenu(menu) {
         if (menu.id === 'groupContextMenu') this.closeGroupContextMenu();
+        else if (menu.id === 'channelContextMenu') this.closeChannelContextMenu();
         else this.closeContextMenu();
     },
 
@@ -1062,8 +1068,9 @@ Object.assign(NYM.prototype, {
         if (e.defaultPrevented || this._menuLayerModals().length) return;
         const a = document.activeElement;
         const open = this._MENU_LAYER_IDS.map((id) => document.getElementById(id)).filter((m) => m && m.classList.contains('active'));
-        if (!open.length || (a && a !== document.body && !open.some((m) => m.contains(a)))) return;
+        if (!open.length || (a && a !== document.body && a.id !== 'channelPeopleBtn' && !open.some((m) => m.contains(a)))) return;
         e.preventDefault();
+        if (open.some((m) => m.classList.contains('docked'))) { try { localStorage.setItem('nym_info_panel_open', '0'); } catch (_) { } }
         open.forEach((m) => this._menuLayerCloseMenu(m));
     },
 

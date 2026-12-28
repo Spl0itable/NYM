@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../wallet/pay_panel.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/theme/nym_theme_swap.dart';
@@ -207,6 +208,14 @@ class _BotCreditsModalState extends ConsumerState<BotCreditsModal> {
                       fontSize: 16,
                       fontWeight: FontWeight.w600),
                 ),
+                if (!botCreditPurchasesDisabled) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    tr(kPurchasesFinalNote),
+                    style: TextStyle(
+                        color: c.textDim, fontSize: 12, height: 1.45),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 if (botCreditPurchasesDisabled && !widget.isGift)
                   _allowance(context, c)
@@ -740,9 +749,12 @@ class _InvoiceViewState extends ConsumerState<_InvoiceView> {
         ],
       );
     }
-    return Column(
-      children: [
-        Container(
+    return PayPanel(
+      pr: widget.invoice.pr,
+      confirms: true,
+      onPaid: () => unawaited(_check()),
+      byHand: [
+        Center(child: Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: Colors.white,
@@ -754,7 +766,7 @@ class _InvoiceViewState extends ConsumerState<_InvoiceView> {
             size: 200,
             backgroundColor: Colors.white,
           ),
-        ),
+        )),
         const SizedBox(height: 12),
         SelectableText(
           widget.invoice.pr,
@@ -800,17 +812,18 @@ class _InvoiceViewState extends ConsumerState<_InvoiceView> {
             ],
           ),
         ),
-        DialogActions(
-          children: [
-            ModalChrome.iconButton(c, tr('Change amount'), widget.onBack),
+      ],
+      actions: (byHand) => DialogActions(
+        children: [
+          ModalChrome.iconButton(c, tr('Change amount'), widget.onBack),
+          if (byHand)
             ModalChrome.sendButton(
               c,
               tr("I've paid"),
               _checking ? null : () => _check(manual: true),
             ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 

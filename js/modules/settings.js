@@ -26,13 +26,14 @@ const NYM_SETTINGS_SECTION_KEYS = {
         'hideNonPinned', 'closedPMs', 'leftGroups', 'closedPMTimes',
         'leftGroupTimes', 'leftGroupRoles'],
     data: ['lowDataMode', 'cachePMs', 'tutorialSeen', 'botPmWelcomed', 'botPmClearedAt', 'botMaxRuns', 'botAnonEnabled', 'botProModel', 'reportedTargets',
-        'coverTraffic', 'meshPrefer', 'meshGateway', 'meshCover', 'meshWifi']
+        'coverTraffic', 'keepServerHistory', 'strictForwardSecrecy', 'meshPrefer', 'meshGateway', 'meshCover', 'meshWifi']
 };
 
 const NYM_SETTINGS_NEVER_SYNCED = new Set(['connectionMode', 'relayUrl', 'relayDirectMode', 'relayDirectAck', 'relayFallbackNoticeOff', 'meshEnabled', 'meshGhostMode', 'ghostMode', 'attestAuthority', 'sidebarSectionCollapsed', 'settingsSectionsCollapsed', 'settingsSectionsSplit', 'globalEmojiBlocks', 'globalEmojiBlockUrls', 'aiConsent', 'aiTranslateConsent', 'autoEphemeral', 'vault', 'screenSecurity', 'incognitoKeyboard', 'syncDevice', 'pqDeviceId', 'backgroundConnectivity', 'backgroundConnectivityChosen', 'backgroundConnectivityTs', 'backgroundConnectivityFp', 'rememberSearches']);
 
 // Sealed classically, never to the root-derived key (a circular lock). Spec §5.1.
 const NYM_PQ_ROOT_CATEGORY = 'nymchat-pq-root';
+const NYM_WALLET_CATEGORY = 'nymchat-wallet';
 const SETTINGS_DELTA_OVERLAP_MS = 120000;
 const SETTINGS_HAVE_MAX = 5000;
 const READ_STATE_CHANNELS_MAX = 2000;
@@ -89,7 +90,7 @@ Object.assign(NYM.prototype, {
 
     _dropThrowawayLeftovers() {
         const self = this.pubkey || '';
-        const rx = /^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_last_pm_sync_|nym_nickname_|nym_image_blur_|nym_pq_link_prompt_|nym_pm_support_tokens_|nym_botanon_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_scheduled_cache:|nym_seen_marks:|nym_seen_first:|nym_unread_mentions:|nym_sidebar_folders_pending:|nym_forward_recents:|nym_search_history:)([0-9a-f]{64})$/;
+        const rx = /^(nym_ephemeral_keys_|nym_groups_|nym_left_groups_|nym_last_pm_sync_|nym_nickname_|nym_image_blur_|nym_pq_link_prompt_|nym_pm_support_tokens_|nym_botanon_|nym_nwc_|nym_locked_chats:|nym_locked_pending:|nym_pinned_chats:|nym_pinned_pending:|nym_scheduled_cache:|nym_seen_marks:|nym_seen_first:|nym_unread_mentions:|nym_sidebar_folders_pending:|nym_viewed_chats:|nym_forward_recents:|nym_search_history:)([0-9a-f]{64})$/;
         const old = new Set();
         const drop = [];
         try {
@@ -231,6 +232,7 @@ Object.assign(NYM.prototype, {
             recentEmojis: this.sanitizeRecentEmojis(this.recentEmojis),
             ...(typeof this.meshSettingsForSync === 'function' ? this.meshSettingsForSync() : {}),
             ...(typeof this.coverTrafficOn === 'function' ? { coverTraffic: this.coverTrafficOn() } : {}),
+            ...(typeof this.serverHistoryChoice === 'function' ? { keepServerHistory: this.serverHistoryChoice(), strictForwardSecrecy: this.fsStrict() } : {}),
             gesturesEnabled: this.settings.gesturesEnabled !== false,
             swipeLeftAction: this.settings.swipeLeftAction || 'quote',
             swipeRightAction: this.settings.swipeRightAction || 'translate',
@@ -405,7 +407,7 @@ Object.assign(NYM.prototype, {
         try {
             if (!(m.botProModel > 0) && localStorage.getItem('nym_botpm_pro_model')) m.botProModel = 1;
             if (!(m.streetDetail > 0) && localStorage.getItem('nym_street_detail') === '0') m.streetDetail = 1;
-            for (const [name, key] of [['coverTraffic', 'nym_cover_traffic'], ['meshPrefer', 'nym_mesh_prefer'], ['meshGateway', 'nym_mesh_gateway'], ['meshCover', 'nym_mesh_cover']]) {
+            for (const [name, key] of [['coverTraffic', 'nym_cover_traffic'], ['keepServerHistory', 'nym_keep_server_history'], ['strictForwardSecrecy', 'nym_fs_strict'], ['meshPrefer', 'nym_mesh_prefer'], ['meshGateway', 'nym_mesh_gateway'], ['meshCover', 'nym_mesh_cover']]) {
                 if (!(m[name] > 0) && localStorage.getItem(key) !== null) m[name] = 1;
             }
             if (!(m.columnsLayout > 0)) {
@@ -1009,7 +1011,7 @@ Object.assign(NYM.prototype, {
         this.displaySystemMessage(typeof this.uiText === 'function' ? this.uiText(text) : text);
     },
 
-    async _publishCategoryWrap(payload, dTag, createdAt, trimFns) {
+    async _publishCategoryWrap(payload, dTag, createdAt, trimFns, serverOnly) {
         const RUMOR_OVERHEAD = 256;
         const MAX_RUMOR_BYTES =
             this._maxRumorBytesForWrap(65000, this._selfWrapUsesPq2());
@@ -1039,8 +1041,9 @@ Object.assign(NYM.prototype, {
 
         if (before) payload = M.setRealign(before, payload);
 
-        const relay = !keep && rumorByteSize(payload) <= MAX_RUMOR_BYTES;
-        if (!relay && !keep && d1Bytes(payload) > NYM_PRIVACY_ROW.d1Bytes) {
+        const fits = !keep && rumorByteSize(payload) <= MAX_RUMOR_BYTES;
+        const relay = fits && !serverOnly;
+        if (!fits && !keep && d1Bytes(payload) > NYM_PRIVACY_ROW.d1Bytes) {
             console.warn(`[NostrSync] ${dTag} exceeds NIP-44 plaintext limit after trimming; skipping publish`);
             this._settingsRowOversize(dTag);
             return false;
@@ -1214,6 +1217,15 @@ Object.assign(NYM.prototype, {
             } catch (_) { }
         }
 
+        if (typeof this.walletSyncPayload === 'function') {
+            try {
+                const last = this._lastInboundSections && this._lastInboundSections[NYM_WALLET_CATEGORY];
+                if (last) await this.walletApplySynced(last.wallet);
+                const wallet = await this.walletSyncPayload();
+                if (wallet && await this._publishCategoryWrap({ wallet }, NYM_WALLET_CATEGORY, now, [], true)) changed.push('wallet');
+            } catch (_) { }
+        }
+
         try {
             const groupConversations = this._buildGroupConversationsSync();
             if (groupConversations) {
@@ -1274,7 +1286,7 @@ Object.assign(NYM.prototype, {
 
         // nymchat-history-<groupId>-<YYYYMM>-<shard>: month buckets packed into byte-bounded shards.
         try {
-            const groupMessageHistory = this._buildGroupHistorySync();
+            const groupMessageHistory = this._fsRowSkip('nymchat-history-') ? null : this._buildGroupHistorySync();
             if (groupMessageHistory) {
                 // The rumor carries JSON escaped; 0.628 of the (PQ-dependent) rumor ceiling leaves room for escaping.
                 const SHARD_BUDGET = Math.floor(
@@ -1322,7 +1334,7 @@ Object.assign(NYM.prototype, {
 
         // Notification history + seen keys -> nymchat-notifications.
         try {
-            const notificationHistory = this._serialiseNotificationsForSync();
+            const notificationHistory = this._fsRowSkip('nymchat-notifications') ? [] : this._serialiseNotificationsForSync();
             const lastRead = this.notificationLastReadTime || 0;
             this._pruneSeenNotificationKeys();
             const seenNotifications = (this.seenNotificationKeys && this.seenNotificationKeys.size > 0)
@@ -1661,7 +1673,12 @@ Object.assign(NYM.prototype, {
     },
 
     // Returns whether settings reached a durable source; false leaves the section dirty for retry.
+    _fsRowSkip(dTag) {
+        return typeof this.fsRowPlan === 'function' && this.fsRowPlan(dTag) === 'skip';
+    },
+
     async _publishWrappedNostrEvent(payload, dTag, createdAt, opts = {}) {
+        if (!opts.skipRelay && typeof this.fsRowPlan === 'function' && this.fsRowPlan(dTag)) opts = Object.assign({}, opts, { skipRelay: true });
         const NT = window.NostrTools;
         const now = createdAt || Math.floor(Date.now() / 1000);
         // Pings aren't written to D1; awaited because D1 is authoritative in proxy-pool mode.
@@ -2475,6 +2492,9 @@ Object.assign(NYM.prototype, {
             if (isCore(d.realCat)) continue;
             try { await applyNostrSettingsAdditive(d.payload); } catch (_) { }
             if (d.realCat === 'nymchat-readstate') await this._readStateLanded(d.payload);
+            if (d.realCat === NYM_WALLET_CATEGORY && typeof this.walletApplySynced === 'function') {
+                try { await this.walletApplySynced(d.payload.wallet); } catch (_) { }
+            }
         }
 
         if (!pending.length && !decoded.some((d) => d.realCat === 'nymchat-readstate')) await this._readStateLanded({});
@@ -2619,6 +2639,9 @@ Object.assign(NYM.prototype, {
             if (isCore(d.realCat)) continue;
             try { await applyNostrSettingsAdditive(d.payload); } catch (_) { }
             if (d.realCat === 'nymchat-readstate') await this._readStateLanded(d.payload);
+            if (d.realCat === NYM_WALLET_CATEGORY && typeof this.walletApplySynced === 'function') {
+                try { await this.walletApplySynced(d.payload.wallet); } catch (_) { }
+            }
         }
         const sections = decoded
             .filter((d) => isCore(d.realCat) && (d.realCat !== 'nymchat-settings' || !sync.hasSections))

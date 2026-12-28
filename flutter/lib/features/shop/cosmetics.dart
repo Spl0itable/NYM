@@ -162,15 +162,19 @@ final userCosmeticsProvider =
   }
   final key = pubkey.toLowerCase();
   final fromD1 = ref.watch(otherUsersShopProvider)[key];
-  if (fromD1 != null) {
-    return _ringGate(userCosmeticsFromStatus(fromD1), key,
-        ref.read(otherUsersShopProvider.notifier));
-  }
-  // Unknown to D1: queue a lookup and use presence fields meanwhile.
   final other = ref.read(otherUsersShopProvider.notifier);
   scheduleMicrotask(() => other.queue(key));
+  if (fromD1 != null) {
+    return _ringGate(userCosmeticsFromStatus(fromD1), key, other);
+  }
   final user = ref.watch(usersProvider)[pubkey];
   return userCosmeticsFromUser(user);
+});
+
+final profileShopRefreshProvider =
+    Provider.autoDispose.family<void, String>((ref, pubkey) {
+  final other = ref.read(otherUsersShopProvider.notifier);
+  scheduleMicrotask(() => other.refreshForProfile(pubkey));
 });
 
 final ringPeekProvider = Provider.family<String?, String>((ref, pubkey) {
@@ -200,14 +204,12 @@ class CosmeticNymBadges extends StatelessWidget {
     this.edition,
     // 20px glyph, matching the PWA on every nym.
     this.flairSize = 20,
-    this.supporterHeight = 18,
-    this.fit = false,
+    this.supporterHeight = 20,
     this.beforeSupporter = const <Widget>[],
   });
 
   final UserCosmetics cosmetics;
 
-  final bool fit;
 
   final List<Widget> beforeSupporter;
 
@@ -241,12 +243,7 @@ class CosmeticNymBadges extends StatelessWidget {
             size: flairSize,
           ),
         ...beforeSupporter,
-        if (supporter)
-          if (fit)
-            Flexible(
-                child: SupporterBadge(height: supporterHeight, fit: true))
-          else
-            SupporterBadge(height: supporterHeight),
+        if (supporter) SupporterBadge(height: supporterHeight),
       ],
     );
   }

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 class MeshAvatarRegistry {
   MeshAvatarRegistry._();
   static final MeshAvatarRegistry instance = MeshAvatarRegistry._();
+  static final MeshAvatarRegistry banners = MeshAvatarRegistry._();
 
   final Map<String, Uint8List> _bytes = {};
 
@@ -22,6 +23,14 @@ class MeshAvatarRegistry {
         _bytes[seed] = bytes;
         changed = true;
       }
+    }
+    if (changed) revision.value++;
+  }
+
+  void forget(Iterable<String> seeds) {
+    var changed = false;
+    for (final seed in seeds) {
+      if (_bytes.remove(seed) != null) changed = true;
     }
     if (changed) revision.value++;
   }

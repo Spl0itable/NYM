@@ -131,6 +131,11 @@ String _intlLocale(String? locale) {
   return 'en';
 }
 
+String formatLongDate(DateTime at, String? locale) =>
+    DateFormat.yMMMMd(_intlLocale(locale))
+        .format(at)
+        .replaceAll(RegExp('[  ]'), ' ');
+
 String formatDayLabel(
   DayInfo info,
   String? locale,

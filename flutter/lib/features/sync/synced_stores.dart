@@ -46,3 +46,4 @@ final syncedStoresRevisionProvider = StateProvider<int>((ref) => 0);
 final columnsLayoutRevisionProvider = StateProvider<int>((ref) => 0);
 
 final coverTrafficRevisionProvider = StateProvider<int>((ref) => 0);
+final keepServerHistoryRevisionProvider = StateProvider<int>((ref) => 0);

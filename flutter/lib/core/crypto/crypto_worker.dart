@@ -9,6 +9,7 @@ import '../utils/isolate_gate.dart';
 import 'gift_wrap.dart' as giftwrap;
 import 'native_schnorr.dart';
 import 'keys.dart' as keys;
+import 'pq_day.dart';
 
 /// Batched off-main NIP-59 wrap/unwrap for local keys, running the same pure functions as the inline path.
 
@@ -17,10 +18,12 @@ import 'keys.dart' as keys;
 /// One unwrap job: wrap JSON plus ordered candidates (sk hex, bitchat flag, optional ML-KEM keypair).
 Map<String, dynamic> _encodeUnwrapJob(
   NostrEvent wrap,
-  List<giftwrap.UnwrapCandidate> candidates,
-) =>
+  List<giftwrap.UnwrapCandidate> candidates, [
+  List<FsDayKeys> days = const [],
+]) =>
     {
       'wrap': wrap.toJson(),
+      if (days.isNotEmpty) 'fs': [for (final d in days) d.toJson()],
       'cands': [
         for (final c in candidates)
           {
@@ -31,6 +34,10 @@ Map<String, dynamic> _encodeUnwrapJob(
           },
       ],
     };
+
+List<FsDayKeys> _decodeDays(Object? raw) => [
+      for (final d in (raw as List?) ?? const []) FsDayKeys.fromJson(d as Map),
+    ];
 
 List<giftwrap.UnwrapCandidate> _decodeCandidates(Object? raw) {
   final out = <giftwrap.UnwrapCandidate>[];
@@ -57,6 +64,7 @@ Map<String, dynamic> _encodeWrapJob({
   bool layered = false,
   List<List<String>> extraTags = const [],
   int? at,
+  FsPublic? fs,
 }) =>
     {
       'rumor': rumor.toJson(),
@@ -65,6 +73,7 @@ Map<String, dynamic> _encodeWrapJob({
       'exp': ?expiration,
       // Per-recipient payload format, so one fan-out can mix both.
       if (layered) 'l2': 1,
+      if (layered && fs != null) 'fs': fs.toJson(),
       // Present only when the recipient announced an ML-KEM key; selects the hybrid wrap per job.
       if (recipientKemPk != null) 'rkem': keys.bytesToHex(recipientKemPk),
       if (extraTags.isNotEmpty) 'xt': extraTags,
@@ -83,7 +92,8 @@ Future<List<Map<String, dynamic>?>> unwrapBatchIsolate(
       final job = jobs[i];
       final wrap = NostrEvent.fromJson(job['wrap'] as Map<String, dynamic>);
       final cands = _decodeCandidates(job['cands']);
-      final res = await giftwrap.unwrapGiftWrap(wrap, cands);
+      final res = await giftwrap.unwrapGiftWrap(wrap, cands,
+          days: _decodeDays(job['fs']));
       if (res != null) {
         out[i] = {
           'seal': res.seal.toJson(),
@@ -148,6 +158,7 @@ Future<List<Map<String, dynamic>?>> wrapBatchIsolate(
           expiration: expiration,
           extraTags: extraTags,
           at: at,
+          fs: FsPublic.fromJson(job['fs']),
         );
       } else {
         wrap = giftwrap.pqNip59Wrap(
@@ -210,14 +221,15 @@ class CryptoWorker {
   /// Unwraps [wrap] off the main thread; null when no candidate decrypts it.
   Future<UnwrapResult?> unwrap(
     NostrEvent wrap,
-    List<giftwrap.UnwrapCandidate> candidates,
-  ) {
+    List<giftwrap.UnwrapCandidate> candidates, {
+    List<FsDayKeys> days = const [],
+  }) {
     // Web has no real isolate, so run inline.
     if (kIsWeb) {
-      return giftwrap.unwrapGiftWrap(wrap, candidates);
+      return giftwrap.unwrapGiftWrap(wrap, candidates, days: days);
     }
     final completer = Completer<UnwrapResult?>();
-    _unwrapPending.add(_encodeUnwrapJob(wrap, candidates));
+    _unwrapPending.add(_encodeUnwrapJob(wrap, candidates, days));
     _unwrapWaiters.add(completer);
     if (_unwrapPending.length >= maxBatch) {
       _flushUnwrap();
@@ -269,7 +281,9 @@ class CryptoWorker {
         final job = batch[i];
         final wrap = NostrEvent.fromJson(job['wrap'] as Map<String, dynamic>);
         final cands = _decodeCandidates(job['cands']);
-        giftwrap.unwrapGiftWrap(wrap, cands).then((res) {
+        giftwrap
+            .unwrapGiftWrap(wrap, cands, days: _decodeDays(job['fs']))
+            .then((res) {
           if (!w.isCompleted) w.complete(res);
         }).catchError((Object _) {
           if (!w.isCompleted) w.complete(null);
@@ -290,6 +304,7 @@ class CryptoWorker {
     Set<String>? layeredPubkeys,
     List<List<String>> extraTags = const [],
     int? at,
+    Map<String, FsPublic>? dayKeys,
   }) async {
     if (recipientPubkeys.isEmpty) return const <NostrEvent?>[];
     final jobs = <Map<String, dynamic>>[
@@ -303,6 +318,7 @@ class CryptoWorker {
           layered: layeredPubkeys?.contains(pk) ?? false,
           extraTags: extraTags,
           at: at,
+          fs: dayKeys?[pk],
         ),
     ];
 
@@ -332,6 +348,7 @@ class CryptoWorker {
     bool layered = false,
     List<List<String>> extraTags = const [],
     int? at,
+    FsPublic? fs,
   }) async {
     final out = await wrapMany(
       rumor: rumor,
@@ -343,6 +360,7 @@ class CryptoWorker {
       layeredPubkeys: layered ? {recipientPubkey} : null,
       extraTags: extraTags,
       at: at,
+      dayKeys: fs == null ? null : {recipientPubkey: fs},
     );
     return out.isEmpty ? null : out.first;
   }

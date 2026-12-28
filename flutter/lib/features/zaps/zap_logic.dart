@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import '../../core/constants/event_kinds.dart';
+import '../../core/crypto/keys.dart' show generatePrivateKey, getPublicKeyHex;
+import '../../core/crypto/schnorr.dart' show finalizeEvent;
 import '../../models/nostr_event.dart';
 
 /// Socket-free NIP-57 helpers: zap request builder, bolt11 amount parsing, receipt dedup.
@@ -39,6 +41,30 @@ class ZapLogic {
       tags: tags,
       content: comment,
     );
+  }
+
+  static ({NostrEvent request, String receiptFor}) blindZapRequest({
+    required int amountSats,
+    required List<String> relays,
+    int? nowSec,
+  }) {
+    final key = generatePrivateKey();
+    final receiptFor = getPublicKeyHex(generatePrivateKey());
+    final request = finalizeEvent(
+      UnsignedEvent(
+        pubkey: getPublicKeyHex(key),
+        createdAt: nowSec ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000),
+        kind: EventKind.zapRequest,
+        tags: [
+          ['p', receiptFor],
+          ['amount', '${amountSats * 1000}'],
+          ['relays', ...relays.take(5)],
+        ],
+        content: '',
+      ),
+      key,
+    );
+    return (request: request, receiptFor: receiptFor);
   }
 
   /// Sats amount from a bolt11 invoice, or null when malformed or out of bounds.

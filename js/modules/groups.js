@@ -2196,6 +2196,7 @@ Object.assign(NYM.prototype, {
         // Include our first ephemeral pk so members can encrypt to it instead of our real pubkey.
         const initialEph = this._ensureSelfEphemeralKey(groupId);
         tags.push(['ephemeral_pk', initialEph.pk]);
+        if (typeof this._ensureOwnEphemeralSub === 'function') this._ensureOwnEphemeralSub();
 
         const rumor = { kind: 14, created_at: now, tags, content: inviteContent, pubkey: this.pubkey };
         const expirationTs = (this.settings?.dmForwardSecrecyEnabled && this.settings?.dmTTLSeconds > 0)
@@ -2831,8 +2832,13 @@ Object.assign(NYM.prototype, {
         return !!this.privkey || !!this._signerOps();
     },
 
-    _recordGiftWrapId(sharedId, wrappedId) {
+    _recordGiftWrapId(sharedId, wrappedId, toSelf) {
         if (!sharedId || !wrappedId) return;
+        if (toSelf) {
+            if (!this._selfWrapIds) this._selfWrapIds = new Set();
+            this._selfWrapIds.add(wrappedId);
+            while (this._selfWrapIds.size > 5000) this._selfWrapIds.delete(this._selfWrapIds.values().next().value);
+        }
         if (!this._giftWrapsForSharedId) this._giftWrapsForSharedId = new Map();
         let set = this._giftWrapsForSharedId.get(sharedId);
         if (!set) {
@@ -2848,7 +2854,7 @@ Object.assign(NYM.prototype, {
 
     // Archive every group rumor, including control events, so a new device can reconstruct group state.
     _isArchivableGroupRumor(rumor) {
-        return !!rumor && (rumor.kind === 14 || rumor.kind === 7);
+        return !!rumor && (rumor.kind === 14 || rumor.kind === 7 || rumor.kind === 9735);
     },
 
     async _archiveGroupRumorSelf(rumor, expirationTs) {
@@ -2856,7 +2862,10 @@ Object.assign(NYM.prototype, {
             if (!this._isArchivableGroupRumor(rumor)) return;
             if (typeof this._pmArchiveAllowed !== 'function' || !this._pmArchiveAllowed()) return;
             let wrap = null;
-            if (this.privkey) {
+            const fs = typeof this.fsKeyFor === 'function' ? this.fsKeyFor(this.pubkey) : null;
+            if (fs) {
+                wrap = await this.wrapAsSenderAsync({ sk: this.privkey, pubkey: this.pubkey }, rumor, this.pubkey, this.pqSelfKeyFor(), true, expirationTs, null, fs);
+            } else if (this.privkey) {
                 // Post-quantum whenever we are, or the archive becomes the weakest link.
                 const selfKemPk = this.pqSelfKeyFor();
                 wrap = selfKemPk
@@ -2899,6 +2908,7 @@ Object.assign(NYM.prototype, {
             members = [opts.newMember].concat(members.filter(pk => pk !== opts.newMember));
         }
 
+        if (depositToD1 && typeof this.fsFreshenPeers === 'function') await this.fsFreshenPeers(members);
         const senderSk = this.privkey;
         const signer = senderSk ? null : this._signerOps();
         if (!senderSk && !signer) return 0;
@@ -2912,11 +2922,12 @@ Object.assign(NYM.prototype, {
                 const encryptTo = (groupId && !opts.forceRealPk && !(opts.newMember && pubkey === opts.newMember)) ? this._getEncryptionPubkey(groupId, pubkey) : pubkey;
                 const memberKemPk = this._pqWrapKeyFor(pubkey);
                 const usePq2 = memberKemPk ? this._pqWrapUsesPq2(pubkey) : false;
+                const fs = usePq2 && typeof this.fsKeyFor === 'function' ? this.fsKeyFor(pubkey) : null;
                 const wrapped = senderSk
                     ? (memberKemPk
-                        ? await this.pqWrapForPeerAsync(usePq2, rumor, senderSk, encryptTo, memberKemPk, expirationTs)
+                        ? await this.pqWrapForPeerAsync(usePq2, rumor, senderSk, encryptTo, memberKemPk, expirationTs, null, fs)
                         : await this.nip59WrapEventAsync(rumor, senderSk, encryptTo, expirationTs))
-                    : await this.signerWrapAsync(rumor, encryptTo, memberKemPk, usePq2, expirationTs);
+                    : await this.signerWrapAsync(rumor, encryptTo, memberKemPk, usePq2, expirationTs, null, null, fs);
                 if (memberKemPk) {
                     pqCount++;
                     if (this.pqPeerIsRootSeeded(pubkey)) rootCount++;
@@ -2927,9 +2938,6 @@ Object.assign(NYM.prototype, {
                 if (pubkey !== selfPk) toOthers++;
                 this._recordGiftWrapId(sharedId, wrapped.id);
                 if (depositToD1) this._depositPMEvent(wrapped, tier);
-                if (this.activeCosmetics?.has('cosmetic-redacted')) {
-                    setTimeout(() => { this.publishDeletionEvent(wrapped.id, 1059, opts.claim); }, 600000);
-                }
             } catch (e) {
                 console.warn('[GiftWrap] Wrap failed for', pubkey, e);
             }
@@ -2941,6 +2949,7 @@ Object.assign(NYM.prototype, {
             while (queue.length) await wrapOne(queue.shift());
         });
         await Promise.all(workers);
+        if (toOthers && typeof this._redactLater === 'function') this._redactLater(sharedId, opts.claim);
         if (groupId && sharedId) {
             this._recordGroupPqCoverage(sharedId, pqCount, members.length, rootCount);
         }
@@ -3187,6 +3196,7 @@ Object.assign(NYM.prototype, {
         if (typeof this._clearGroupSyncData === 'function') this._clearGroupSyncData(groupId);
 
         try { localStorage.removeItem(`nym_groups_${this.pubkey}`); } catch (_) { }
+        if (typeof this._vcForget === 'function') this._vcForget('group-' + groupId);
         this.groupConversations.delete(groupId);
         if (typeof this._callGroupRemoved === 'function') this._callGroupRemoved(groupId);
         this._saveGroupConversations();
@@ -4014,14 +4024,6 @@ Object.assign(NYM.prototype, {
             const unread = this.unreadCounts.get(convKey) || 0;
             if (unread > 0) this._renderUnreadBadge(convKey, unread);
 
-            const searchInput = document.getElementById('pmSearch');
-            if (searchInput?.value.trim().length > 0) {
-                const term = searchInput.value.toLowerCase();
-                if (!name.toLowerCase().includes(term)) {
-                    item.style.display = 'none';
-                    item.classList.add('search-hidden');
-                }
-            }
             this.updateViewMoreButton('pmList');
             return [];
         } else {
@@ -4245,7 +4247,7 @@ Object.assign(NYM.prototype, {
         }
 
         const displayReaders = this._computeWaterfallReaders(
-            messages, this.groupMessageReaders, m => m.nymMessageId, m => m.timestamp.getTime());
+            messages, this.groupMessageReaders, m => m.nymMessageId);
 
         for (const msg of messages) {
             if (!msg.isOwn || !msg.nymMessageId || !this.groupMessageReaders.has(msg.nymMessageId)) continue;
@@ -4260,11 +4262,12 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _computeWaterfallReaders(messages, readersStore, idOf, tsOf, scopeOf) {
+    _computeWaterfallReaders(messages, readersStore, idOf, scopeOf) {
         const latestReadByReader = new Map();
         const ownMessages = (messages || [])
             .filter(m => m.isOwn && idOf(m) && readersStore.has(idOf(m)))
-            .sort((a, b) => tsOf(b) - tsOf(a)); // newest first
+            .sort((a, b) => this._compareMessages(a, b))
+            .reverse(); // newest first
 
         for (const msg of ownMessages) {
             const readers = readersStore.get(idOf(msg));
@@ -4403,7 +4406,7 @@ Object.assign(NYM.prototype, {
         }
 
         const displayReaders = this._computeWaterfallReaders(
-            messages, this.channelMessageReaders, m => m.id, m => (m.created_at || 0), this._channelReaderScope(messages));
+            messages, this.channelMessageReaders, m => m.id, this._channelReaderScope(messages));
 
         for (const msg of messages) {
             if (!msg.isOwn || !msg.id || !this.channelMessageReaders.has(msg.id)) continue;
@@ -4460,7 +4463,7 @@ Object.assign(NYM.prototype, {
         const messages = storageKey ? this.messages.get(storageKey) : null;
         if (!messages) return this.channelMessageReaders.get(messageId) || null;
         const displayReaders = this._computeWaterfallReaders(
-            messages, this.channelMessageReaders, m => m.id, m => (m.created_at || 0), this._channelReaderScope(messages));
+            messages, this.channelMessageReaders, m => m.id, this._channelReaderScope(messages));
         return displayReaders.get(messageId) || null;
     },
 
@@ -4514,7 +4517,7 @@ Object.assign(NYM.prototype, {
         const messages = convKey ? this.pmMessages.get(convKey) : null;
         if (!messages) return this.groupMessageReaders.get(nymMessageId) || null;
         const displayReaders = this._computeWaterfallReaders(
-            messages, this.groupMessageReaders, m => m.nymMessageId, m => m.timestamp.getTime());
+            messages, this.groupMessageReaders, m => m.nymMessageId);
         return displayReaders.get(nymMessageId) || null;
     },
 
@@ -5295,15 +5298,6 @@ Object.assign(NYM.prototype, {
         groupItem.remove();
         this.insertPMInOrder(groupItem, pmList);
 
-        const searchInput = document.getElementById('pmSearch');
-        if (searchInput?.value.trim().length > 0) {
-            const term = searchInput.value.toLowerCase();
-            const nameEl = groupItem.querySelector('.pm-name');
-            if (nameEl && !nameEl.textContent.toLowerCase().includes(term)) {
-                groupItem.style.display = 'none';
-                groupItem.classList.add('search-hidden');
-            }
-        }
     },
 
     async sendEditedGroupMessage(newContent, originalMessageId, groupId, originalNymMessageId, claim) {

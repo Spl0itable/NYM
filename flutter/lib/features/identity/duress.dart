@@ -7,6 +7,7 @@ import '../../core/utils/nym_utils.dart' show capNymBase;
 import '../accounts/account_logic.dart';
 import '../accounts/account_runtime.dart';
 import '../i18n/i18n.dart';
+import 'decoy_chats.dart';
 import 'identity_vault.dart';
 
 class DuressState {
@@ -190,6 +191,8 @@ class DuressStore {
       'nym_nickname_$pubkey': full,
       'nym_tutorial_seen': 'true',
       StorageKeys.pqNoticeQuiet: '1',
+      StorageKeys.botpmWelcomed: 'true',
+      DecoyChats.key: '{}',
       StorageKeys.vaultEnabled: 'true',
       StorageKeys.vaultMethod: 'password',
       StorageKeys.vaultSalt: sealed.salt,

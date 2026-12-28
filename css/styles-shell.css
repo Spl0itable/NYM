@@ -459,60 +459,6 @@ body.a11y-targets .sidebar-newfolder-btn {
     min-height: 44px;
 }
 
-.search-input-wrapper {
-    position: relative;
-    display: none;
-    margin-bottom: 10px;
-}
-
-.search-input-wrapper.active {
-    display: block;
-}
-
-.search-input {
-    width: 100%;
-    background: var(--field-bg);
-    border: 1px solid var(--field-border);
-    border-radius: var(--radius-xs);
-    color: var(--text-bright, #ffffff);
-    padding: 8px 28px 8px 12px;
-    font-family: var(--font-sans);
-    font-size: 12px;
-    outline: none;
-    display: block;
-    box-sizing: border-box;
-    transition: all var(--transition);
-}
-
-.search-clear {
-    position: absolute;
-    right: 6px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--field-icon);
-    cursor: pointer;
-    font-size: 14px;
-    line-height: 1;
-    padding: 2px 4px;
-    display: none;
-    transition: color 0.2s;
-    z-index: 2;
-}
-
-.search-clear:hover {
-    color: var(--danger);
-}
-
-.search-input-wrapper.has-value .search-clear {
-    display: block;
-}
-
-.search-input:focus {
-    border-color: var(--field-border-focus);
-    background: var(--field-bg-focus);
-    box-shadow: var(--field-ring);
-}
-
 .view-more-btn {
     padding: 8px 12px;
     margin: 6px 10px;
@@ -876,7 +822,7 @@ body.a11y-targets .sidebar-newfolder-btn {
 
 .menu-grid {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 2px;
 }
 
@@ -969,10 +915,6 @@ body.a11y-targets .sidebar-newfolder-btn {
         background: rgba(255, 255, 255, 0.04);
         border-radius: var(--radius-xs);
     }
-}
-
-.user-item.search-hidden {
-    display: none !important;
 }
 
 .user-status {
@@ -2608,10 +2550,7 @@ body.a11y-targets .ps-row {
 }
 
 .nav-section.ps-on #channelList,
-.nav-section.ps-on .sb-more-row[data-more-for="channelList"],
-.nav-section.ps-on #channelSearchWrapper,
-.nav-section.ps-on #channelSearchResults,
-.nav-section.ps-on .search-icon[data-search-target="channelSearch"] {
+.nav-section.ps-on .sb-more-row[data-more-for="channelList"] {
     display: none !important;
 }
 

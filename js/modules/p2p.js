@@ -47,16 +47,37 @@ Object.assign(NYM.prototype, {
         return null;
     },
 
-    handleP2PSignalingEvent(event) {
+    P2P_SIGNAL_TTL: 300,
+    P2P_ICE_BATCH_MS: 200,
+
+    handleSealedP2PRumor(rumor, wrapId) {
+        if (!rumor || !rumor.pubkey || rumor.pubkey === this.pubkey) return;
+        const event = {
+            id: wrapId || '',
+            kind: rumor.kind,
+            pubkey: rumor.pubkey,
+            content: rumor.content,
+            created_at: rumor.created_at,
+            tags: rumor.tags || []
+        };
+        if (rumor.kind === this.P2P_FILE_STATUS_KIND) {
+            this.handleP2PFileStatusEvent(event);
+            return;
+        }
+        if (Math.abs(Date.now() / 1000 - (rumor.created_at || 0)) > this.P2P_SIGNAL_TTL) return;
+        this.handleP2PSignalingEvent(event, true);
+    },
+
+    handleP2PSignalingEvent(event, sealed) {
         try {
             const data = JSON.parse(event.content);
             const senderPubkey = event.pubkey;
             if (!senderPubkey || this._p2pPeerHidden(senderPubkey)) return;
 
             if (data.type === 'offer') {
-                this.handleP2POffer(senderPubkey, data);
+                Promise.resolve(this.handleP2POffer(senderPubkey, data, sealed === true)).catch((e) => console.error('P2P signaling error:', e));
             } else if (data.type === 'answer') {
-                this.handleP2PAnswer(senderPubkey, data);
+                Promise.resolve(this.handleP2PAnswer(senderPubkey, data)).catch((e) => console.error('P2P signaling error:', e));
             } else if (data.type === 'ice-candidate') {
                 this.handleP2PIceCandidate(senderPubkey, data);
             }
@@ -151,6 +172,7 @@ Object.assign(NYM.prototype, {
             return;
         }
 
+        file = await this._cleanMedia(file);
         const arrayBuffer = await file.arrayBuffer();
         const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
         const hashArray = Array.from(new Uint8Array(hashBuffer));
@@ -167,7 +189,8 @@ Object.assign(NYM.prototype, {
             type: file.type || 'application/octet-stream',
             hash: fileHash,
             seederPubkey: this.pubkey,
-            timestamp: Math.floor(Date.now() / 1000)
+            timestamp: Math.floor(Date.now() / 1000),
+            ...(this._canSendGiftWraps() ? { sealed: 1 } : {})
         };
 
         this.p2pFileOffers.set(offerId, fileOffer);
@@ -181,11 +204,14 @@ Object.assign(NYM.prototype, {
 
     // Public geohash channel (broadcast), 1:1 PM, or private group (encrypted gift wrap).
     async publishFileOffer(fileOffer, content) {
+        if (!this.p2pOfferChats) this.p2pOfferChats = new Map();
         if (this.inPMMode && this.currentGroup) {
+            this.p2pOfferChats.set(fileOffer.offerId, { groupId: this.currentGroup });
             await this.sendGroupMessage(content, this.currentGroup, { fileOffer });
             return true;
         }
         if (this.inPMMode && this.currentPM) {
+            this.p2pOfferChats.set(fileOffer.offerId, { peer: this.currentPM });
             await this.sendPM(content, this.currentPM, { fileOffer });
             return true;
         }
@@ -252,6 +278,7 @@ Object.assign(NYM.prototype, {
             seederPubkey: senderPubkey,
             timestamp: Number.isSafeInteger(raw.timestamp) && raw.timestamp > 0 ? raw.timestamp : 0
         };
+        if (raw.sealed === 1) offer.sealed = 1;
         if (raw.hash !== undefined) {
             if (typeof raw.hash !== 'string' || !/^[0-9a-f]{64}$/i.test(raw.hash)) return null;
             offer.hash = raw.hash.toLowerCase();
@@ -324,6 +351,11 @@ Object.assign(NYM.prototype, {
             this.displaySystemMessage('This file is no longer being seeded by the owner');
             return;
         }
+        const sealed = offer.sealed === 1;
+        if (sealed && !this._canSendGiftWraps()) {
+            this.displaySystemMessage(this.uiText("Your signer isn't available, so the download can't be set up privately. Unlock or reconnect it and try again."));
+            return;
+        }
 
         const btn = document.querySelector(`[data-offer-id="${offerId}"] .file-offer-btn`);
         const progressDiv = document.getElementById(`progress-${offerId}`);
@@ -343,7 +375,8 @@ Object.assign(NYM.prototype, {
             status: 'connecting',
             bytesReceived: 0,
             startTime: Date.now(),
-            peerPubkey: offer.seederPubkey
+            peerPubkey: offer.seederPubkey,
+            sealed
         });
         this.p2pReceivedChunks.set(transferId, []);
 
@@ -360,13 +393,7 @@ Object.assign(NYM.prototype, {
         this.p2pConnections.set(connectionId, pc);
 
         pc.onicecandidate = (event) => {
-            if (event.candidate) {
-                this.sendP2PSignal(peerPubkey, {
-                    type: 'ice-candidate',
-                    candidate: event.candidate,
-                    transferId: transferId
-                });
-            }
+            if (event.candidate) this._sendP2PCandidate(peerPubkey, transferId, event.candidate);
         };
 
         pc.oniceconnectionstatechange = () => {
@@ -727,8 +754,51 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _p2pSealed(transferId) {
+        const transfer = this.p2pActiveTransfers.get(transferId);
+        return !!(transfer && transfer.sealed);
+    },
+
+    _sendP2PCandidate(peerPubkey, transferId, candidate) {
+        if (!this._p2pSealed(transferId)) {
+            this.sendP2PSignal(peerPubkey, { type: 'ice-candidate', candidate, transferId });
+            return;
+        }
+        if (!this._p2pIceOut) this._p2pIceOut = new Map();
+        const held = this._p2pIceOut.get(transferId);
+        if (held) {
+            held.push(candidate);
+            return;
+        }
+        this._p2pIceOut.set(transferId, [candidate]);
+        setTimeout(() => {
+            const candidates = this._p2pIceOut.get(transferId) || [];
+            this._p2pIceOut.delete(transferId);
+            if (candidates.length && this.p2pActiveTransfers.has(transferId)) {
+                this.sendP2PSignal(peerPubkey, { type: 'ice-candidate', candidates, transferId });
+            }
+        }, this.P2P_ICE_BATCH_MS);
+    },
+
+    async _sendSealedP2P(members, kind, data, ttl) {
+        const now = Math.floor(Date.now() / 1000);
+        const expiresAt = now + ttl;
+        const rumor = {
+            kind,
+            created_at: now,
+            tags: [...(members.length === 1 ? [['p', members[0]]] : []), ['expiration', String(expiresAt)]],
+            content: JSON.stringify(data),
+            pubkey: this.pubkey
+        };
+        await this._sendGiftWrapsAsync(members, rumor, expiresAt, null);
+    },
+
     async sendP2PSignal(targetPubkey, data) {
         if (this._p2pPeerHidden(targetPubkey)) return;
+        if (this._p2pSealed(data.transferId)) {
+            await this._sendSealedP2P([targetPubkey], this.P2P_SIGNALING_KIND, data, this.P2P_SIGNAL_TTL);
+            return;
+        }
         const event = {
             kind: this.P2P_SIGNALING_KIND,
             created_at: Math.floor(Date.now() / 1000),
@@ -743,8 +813,10 @@ Object.assign(NYM.prototype, {
         this.sendToRelay(['EVENT', signedEvent]);
     },
 
-    async handleP2POffer(senderPubkey, data) {
+    async handleP2POffer(senderPubkey, data, sealed) {
         const { sdp, transferId, offerId } = data;
+
+        if (typeof transferId !== 'string' || transferId.length > 128 || this.p2pActiveTransfers.has(transferId)) return;
 
         if (!this.p2pPendingFiles.has(offerId)) {
             return;
@@ -762,11 +834,13 @@ Object.assign(NYM.prototype, {
             status: 'connecting',
             bytesSent: 0,
             startTime: Date.now(),
-            peerPubkey: senderPubkey
+            peerPubkey: senderPubkey,
+            sealed: sealed === true
         });
 
         const pc = await this.createP2PConnection(senderPubkey, transferId, false);
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        await this._p2pTakeHeldIce(pc, senderPubkey + '-' + transferId);
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
@@ -785,21 +859,42 @@ Object.assign(NYM.prototype, {
         const pc = this.p2pConnections.get(connectionId);
         if (pc) {
             await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+            await this._p2pTakeHeldIce(pc, connectionId);
+        }
+    },
+
+    async _p2pTakeHeldIce(pc, connectionId) {
+        const held = this._p2pIceIn && this._p2pIceIn.get(connectionId);
+        if (!held) return;
+        this._p2pIceIn.delete(connectionId);
+        for (const candidate of held) await this._p2pAddIce(pc, candidate);
+    },
+
+    async _p2pAddIce(pc, candidate) {
+        try {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (e) {
+            console.error('Error adding ICE candidate:', e);
         }
     },
 
     async handleP2PIceCandidate(senderPubkey, data) {
-        const { candidate, transferId } = data;
+        const { transferId } = data;
+        const candidates = (Array.isArray(data.candidates) ? data.candidates.slice(0, 40) : [data.candidate]).filter(Boolean);
         const connectionId = senderPubkey + '-' + transferId;
 
         const pc = this.p2pConnections.get(connectionId);
-        if (pc && candidate) {
-            try {
-                await pc.addIceCandidate(new RTCIceCandidate(candidate));
-            } catch (e) {
-                console.error('Error adding ICE candidate:', e);
-            }
+        if (pc && pc.remoteDescription) {
+            for (const candidate of candidates) await this._p2pAddIce(pc, candidate);
+            return;
         }
+        if (typeof transferId !== 'string' || transferId.length > 128) return;
+        if (!pc && !this.p2pPendingFiles.has(transferId.slice(0, transferId.lastIndexOf('-')))) return;
+        if (!this._p2pIceIn) this._p2pIceIn = new Map();
+        const held = this._p2pIceIn.get(connectionId) || [];
+        this._p2pIceIn.delete(connectionId);
+        this._p2pIceIn.set(connectionId, held.concat(candidates).slice(0, 40));
+        while (this._p2pIceIn.size > 50) this._p2pIceIn.delete(this._p2pIceIn.keys().next().value);
     },
 
     openP2PTransfersModal() {
@@ -884,7 +979,15 @@ Object.assign(NYM.prototype, {
         });
         transfersToCancel.forEach(transferId => this.cancelTransfer(transferId));
 
-        if (offer && this.pubkey) {
+        const chat = this.p2pOfferChats && this.p2pOfferChats.get(offerId);
+        if (chat && this.pubkey) {
+            const group = chat.groupId ? this.groupConversations.get(chat.groupId) : null;
+            const members = (chat.peer ? [chat.peer] : ((group && group.members) || [])).filter(pk => pk !== this.pubkey);
+            this.p2pOfferChats.delete(offerId);
+            if (members.length && this._canSendGiftWraps()) {
+                this._sendSealedP2P(members, this.P2P_FILE_STATUS_KIND, { offerId, status: 'unseeded' }, 86400).catch(() => { });
+            }
+        } else if (offer && this.pubkey) {
             try {
                 let tags = [
                     ['offer_id', offerId],
@@ -987,6 +1090,7 @@ Object.assign(NYM.prototype, {
             });
         } else {
             this.displaySystemMessage(this.uiText(`Creating torrent for "{name}"...`, { name: file.name }));
+            file = await this._cleanMedia(file);
             client.seed(file, { announceList: [] }, (torrent) => {
                 this.onTorrentReady(torrent, null);
             });

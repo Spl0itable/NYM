@@ -51,8 +51,8 @@
     const STRINGS = Object.freeze({
         broadcastDenied: 'Only the group owner, admins and moderators can use @here and @everyone.',
         slowmodeWait: 'Slowmode is on. You can send again in {time}.',
-        groupsNeedNet: "Encrypted groups don't travel over the Bluetooth mesh. Connect to the internet to use this.",
-        callNeedsNet: "Call links need an internet connection. Calls don't run over the Bluetooth mesh.",
+        groupsNeedNet: 'This needs an internet connection. Group messages can still travel over the mesh.',
+        callNeedsNet: 'Call links need an internet connection. You can still call people nearby from your chat with them.',
         noPublicLocation: "Location can't be shared in public channels.",
         locationNeedsNet: "You're offline. Location needs the internet or this person in Bluetooth range.",
         refusedRevoked: 'This call link was revoked.',

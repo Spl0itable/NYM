@@ -25,7 +25,9 @@ final identityVaultProvider = Provider<IdentityVault>((ref) {
 
 /// Identity encryption-at-rest settings: enable or disable, with a Password, PIN or Biometric factor.
 class VaultSettingsModal extends ConsumerStatefulWidget {
-  const VaultSettingsModal({super.key});
+  const VaultSettingsModal({super.key, this.forDuress = false});
+
+  final bool forDuress;
 
   static Future<void> open(BuildContext context) {
     return showNymSheet<void>(
@@ -34,6 +36,14 @@ class VaultSettingsModal extends ConsumerStatefulWidget {
       barrierColor: Colors.black.withValues(alpha: 0.7),
     );
   }
+
+  static Future<bool> openForDuress(BuildContext context) async =>
+      await showNymSheet<bool>(
+        context,
+        (_) => const VaultSettingsModal(forDuress: true),
+        barrierColor: Colors.black.withValues(alpha: 0.7),
+      ) ??
+      false;
 
   @override
   ConsumerState<VaultSettingsModal> createState() => _VaultSettingsModalState();
@@ -56,6 +66,10 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
   @override
   void initState() {
     super.initState();
+    if (widget.forDuress) {
+      _method = 'pin';
+      if (ref.read(identityVaultProvider).isEnabled) _view = 'off';
+    }
     _checkBiometric();
   }
 
@@ -68,7 +82,7 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
         : null;
     if (mounted) {
       setState(() {
-        _bioAvailable = supported && !taken;
+        _bioAvailable = supported && !taken && !widget.forDuress;
         _kind = kind;
       });
     }
@@ -320,6 +334,14 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
               'without unlocking.'),
           style: TextStyle(color: c.textDim, fontSize: 13, height: 1.5),
         ),
+        if (widget.forDuress) ...[
+          const SizedBox(height: 10),
+          Text(
+            tr('Step 1 of 2: choose your real PIN or password. Next, you '
+                'choose the duress PIN.'),
+            style: TextStyle(color: c.textDim, fontSize: 13, height: 1.5),
+          ),
+        ],
         const SizedBox(height: 16),
         ModalChrome.formLabel(c, tr('Method')),
         const SizedBox(height: 8),
@@ -400,7 +422,7 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
                 c, tr('Cancel'), () => Navigator.of(context).pop()),
             ModalChrome.sendButton(
               c,
-              tr('Enable'),
+              widget.forDuress ? tr('Next') : tr('Enable'),
               _busy ? null : () => _enable(vault),
               child: _busy
                   ? SizedBox(
@@ -443,6 +465,10 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       }
       if (!mounted) return;
       ref.read(settingsProvider.notifier).notePrefChanged('encryptAtRestPreferred');
+      if (widget.forDuress) {
+        Navigator.of(context).pop(true);
+        return;
+      }
       Navigator.of(context).pop();
       await showAppAlert(
         context,
@@ -525,6 +551,13 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       }
       await ref.read(duressProvider)?.duress.tidy();
       if (!mounted) return;
+      if (widget.forDuress) {
+        setState(() {
+          _busy = false;
+          _view = 'main';
+        });
+        return;
+      }
       Navigator.of(context).pop();
       await showAppAlert(context, tr('Encryption turned off.'));
     } catch (e) {

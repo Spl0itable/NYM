@@ -63,6 +63,7 @@ class MeshNotice {
 
   String get idHex => bytesToHex(id);
   String get authorHex => bytesToHex(authorKey);
+  String get key => idHex + authorHex;
   bool get isUrgent => !isTombstone && (flags & flagUrgent) != 0;
 
   static Uint8List _u64(int v) {
@@ -361,29 +362,22 @@ class NoticeStore {
           ({MeshNotice notice, BitchatPacket packet, int until, bool orphan})>
       _tombstones = {};
 
-  String _tombKey(MeshNotice n) => n.idHex + n.authorHex;
-
-  MeshNotice? post(String idHex) => _posts[idHex]?.notice;
+  MeshNotice? post(String key) => _posts[key]?.notice;
 
   Future<NoticeResult> ingest(MeshNotice notice, BitchatPacket packet) async {
     final now = _now();
     prune();
-    final key = notice.idHex;
+    final key = notice.key;
     if (notice.isTombstone) {
-      if (_tombstones.containsKey(_tombKey(notice))) {
-        return NoticeResult.duplicate;
-      }
+      if (_tombstones.containsKey(key)) return NoticeResult.duplicate;
       final held = _posts[key];
-      if (held != null && held.notice.authorHex != notice.authorHex) {
-        return NoticeResult.rejected;
-      }
       final until = held?.notice.expiresAt ??
           math.min(notice.deletedAt + MeshNotice.maxLifetimeMs,
               now + MeshNotice.maxLifetimeMs + clockSkewMs);
       if (until <= now) return NoticeResult.rejected;
       if (!await _verify(notice)) return NoticeResult.rejected;
       _posts.remove(key);
-      _tombstones[_tombKey(notice)] = (
+      _tombstones[key] = (
         notice: notice,
         packet: packet,
         until: until,
@@ -396,7 +390,7 @@ class NoticeStore {
     if (notice.expiresAt <= now ||
         notice.createdAt > now + clockSkewMs ||
         notice.expiresAt > now + MeshNotice.maxLifetimeMs + clockSkewMs ||
-        _tombstones.containsKey(_tombKey(notice)) ||
+        _tombstones.containsKey(key) ||
         !await _verify(notice)) {
       return NoticeResult.rejected;
     }
@@ -413,7 +407,7 @@ class NoticeStore {
     if (rows.length <= keep) return;
     rows.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     for (final n in rows.take(rows.length - keep)) {
-      _posts.remove(n.idHex);
+      _posts.remove(n.key);
     }
   }
 

@@ -458,7 +458,8 @@
                 if (r.channels.total > r.channels.items.length) body += more('channels', r.channels.items.length, r.channels.total);
                 if (r.join) {
                     const label = r.join.geohash ? this._us('joinGeohash', { name: r.join.key }) : this._us('joinChannel', { name: r.join.key });
-                    body += row('join', { join: r.join, rid: 'join-' + r.join.key }, label, `<span class="us-icon">+</span><span class="us-name us-join">${esc(label)}</span>`);
+                    const place = r.join.geohash && typeof this._geoPlaceLabel === 'function' ? this._geoPlaceLabel(r.join.key) : '';
+                    body += row('join', { join: r.join, rid: 'join-' + r.join.key }, place ? label + ', ' + place : label, `<span class="us-icon">+</span><span class="us-name us-join">${esc(label)}</span>${r.join.geohash ? `<span class="us-sub" data-geo-place="${esc(r.join.key)}">${esc(place)}</span>` : ''}`);
                 }
                 html += groupHtml('c', this._us('channels'), r.channels.total, body);
             }

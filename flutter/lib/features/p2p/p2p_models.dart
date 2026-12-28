@@ -19,6 +19,12 @@ class P2PConstants {
   /// `unseeded` announcements.
   static const int fileStatusKind = 25052;
 
+  static const int signalTtlSec = 300;
+
+  static const int statusTtlSec = 86400;
+
+  static const Duration iceBatch = Duration(milliseconds: 200);
+
   static const int highWater = chunkSize * 16;
 
   static const int lowWater = chunkSize * 4;
@@ -44,6 +50,7 @@ class FileOffer {
     required this.timestamp,
     this.magnetURI,
     this.infoHash,
+    this.sealed = false,
   });
 
   /// `hash[:16] + '-' + base36(now)`.
@@ -63,6 +70,8 @@ class FileOffer {
   final String? magnetURI;
   final String? infoHash;
 
+  final bool sealed;
+
   bool get isTorrent => (magnetURI ?? '').isNotEmpty;
 
   Map<String, dynamic> toJson() => {
@@ -75,6 +84,7 @@ class FileOffer {
         'timestamp': timestamp,
         if (magnetURI != null) 'magnetURI': magnetURI,
         if (infoHash != null) 'infoHash': infoHash,
+        if (sealed) 'sealed': 1,
       };
 
   factory FileOffer.fromJson(Map<String, dynamic> j) => FileOffer(
@@ -87,6 +97,7 @@ class FileOffer {
         timestamp: (j['timestamp'] as num?)?.toInt() ?? 0,
         magnetURI: j['magnetURI']?.toString(),
         infoHash: j['infoHash']?.toString(),
+        sealed: j['sealed'] == 1,
       );
 
   /// Builds an offer from raw bytes, computing hash and offerId like the PWA.
@@ -95,6 +106,7 @@ class FileOffer {
     required String name,
     required String type,
     required String seederPubkey,
+    bool sealed = false,
     DateTime? now,
   }) {
     final n = now ?? DateTime.now();
@@ -109,6 +121,7 @@ class FileOffer {
       hash: hashHex,
       seederPubkey: seederPubkey,
       timestamp: n.millisecondsSinceEpoch ~/ 1000,
+      sealed: sealed,
     );
   }
 }
@@ -132,6 +145,7 @@ class P2PTransfer {
     this.bytesSent = 0,
     required this.startTime,
     this.isOutgoing = false,
+    this.sealed = false,
     this.message,
   });
 
@@ -143,6 +157,7 @@ class P2PTransfer {
   int bytesSent;
   final int startTime;
   final bool isOutgoing;
+  final bool sealed;
 
   /// Last status detail line shown in the modal.
   String? message;
@@ -220,6 +235,16 @@ Map<String, dynamic> iceSignal({
   required String transferId,
 }) =>
     {'type': 'ice-candidate', 'candidate': candidate, 'transferId': transferId};
+
+Map<String, dynamic> iceBatchSignal({
+  required List<Map<String, dynamic>> candidates,
+  required String transferId,
+}) =>
+    {
+      'type': 'ice-candidate',
+      'candidates': candidates,
+      'transferId': transferId,
+    };
 
 /// Kind-25052 `unseeded` file-status event.
 class FileStatusPayload {

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'nick_tint.dart';
 import '../../features/duo/duo_rail.dart';
+import '../../features/ecash/ecash_sheet.dart';
 import '../../features/shortcuts/shortcuts.dart';
 import '../../features/layout/info_dock.dart';
 import '../../features/toasts/event_toast_area.dart';
@@ -438,6 +439,19 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
           rejoin: view.kind == ViewKind.group && rejoinId == view.id,
         ),
     ];
+    final people = !empty && hasChannelPeople(view);
+    final peopleOpen =
+        people && dockShowsView(ref.watch(infoDockProvider), view);
+    void showPeople() => toggleConversationInfo(context, ref);
+    final peopleBtn = people && !rail && !_peopleInMenu(context)
+        ? _ActionBtn(
+            key: const ValueKey('channelPeopleBtn'),
+            svg: NymIcons.people,
+            tooltip: tr('People in this channel'),
+            activeColor: peopleOpen ? c.primary : null,
+            onTap: showPeople,
+          )
+        : null;
     final maxShown = phone ? actions.length : 3;
     final capped = {for (final a in actions.skip(maxShown)) a.id};
     final metrics =
@@ -453,6 +467,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
       layout: '$phone:$drawer:${metrics.box}:${metrics.gap}',
       width: width - insets.left - insets.right,
       extra: (back ? metrics.pitch : 0) +
+          (peopleBtn != null ? metrics.pitch : 0) +
           badges.length * (_kBadgeGap + _kBadge) +
           (info ? _kInfoGap + _kInfo : 0),
       kind: switch (view.kind) {
@@ -487,6 +502,12 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
     return DuoRailItems(
       active: rail,
       items: [
+        if (people)
+          DuoRailItem(
+              id: 'people',
+              label: tr('People in this channel'),
+              svg: NymIcons.people,
+              onTap: showPeople),
         for (final a in actions)
           DuoRailItem(id: a.id, label: a.label, svg: a.svg, onTap: a.onTap),
         DuoRailItem(
@@ -567,6 +588,7 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
                 if (phone)
                   _HeaderActionRow(lead: side, children: [
                     if (!rail) ...[
+                      ?peopleBtn,
                       for (final a in shown) a.button,
                       if (plan.more) _moreMenu(view, overflow, empty: empty),
                       _notificationsPill(),
@@ -574,7 +596,11 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
                   ])
                 else ...[
                   _HeaderActionRow(
-                      lead: side, children: [for (final a in shown) a.button]),
+                      lead: side,
+                      children: [
+                        ?peopleBtn,
+                        for (final a in shown) a.button,
+                      ]),
                   const _HeaderDivider(),
                   _HeaderActionRow(children: [
                     _moreMenu(view, overflow, empty: empty),
@@ -1167,6 +1193,17 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
             danger: false,
           ),
     ];
+    if (hasChannelPeople(view) &&
+        !DuoScope.railOf(context) &&
+        _peopleInMenu(context)) {
+      chatItems.insert(0, (
+        id: 'chat-people',
+        label: tr('People in this channel'),
+        svg: NymIcons.people,
+        onTap: () => toggleConversationInfo(context, ref),
+        danger: false,
+      ));
+    }
     if (view.kind == ViewKind.channel) {
       final gh = _locationFor(ref.read(appStateProvider), view).geohash;
       if (gh != null) {
@@ -1186,6 +1223,10 @@ class _ChatHeaderState extends ConsumerState<_ChatHeader>
       groupId: view.kind == ViewKind.group ? view.id : null
     );
   }
+
+  bool _peopleInMenu(BuildContext context) =>
+      MediaQuery.sizeOf(context).width <
+      (context.largeTouchTargets ? 390 : 360);
 
   void _startCall(ChatView view, {required bool video}) {
     switch (view.kind) {
@@ -1828,6 +1869,12 @@ mixin _HeaderAppGroup<T extends ConsumerStatefulWidget> on ConsumerState<T> {
     final menu = mainMenuRows('desktop');
     Widget pill(String id) => switch (id) {
           'notifications' => _notificationsPill(),
+          'wallet' => _HeaderPill(
+              key: const ValueKey('menu-wallet'),
+              svg: NymIcons.wallet,
+              label: tr('Wallet'),
+              onTap: () => EcashSheet.openWallet(context),
+            ),
           'shop' => _HeaderPill(
               key: const ValueKey('menu-shop'),
               svg: NymIcons.store,

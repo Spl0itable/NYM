@@ -134,7 +134,7 @@ class MeshService {
   final Set<String> _routeSent = {};
 
   /// Peers already asked for a profile, so announce beacons don't re-request.
-  final Set<String> _profileRequested = {};
+  final Map<(String, int), DateTime> _profileSent = {};
 
   StreamSubscription<MeshInboundFrame>? _inboundSub;
   StreamSubscription<MeshLinkEvent>? _linkSub;
@@ -532,7 +532,7 @@ class MeshService {
     _peers.clear();
     _pendingPlaintext.clear();
     _pendingEncrypted.clear();
-    _profileRequested.clear();
+    _profileSent.clear();
     _routeSent.clear();
     _clearPaths();
   }
@@ -612,15 +612,19 @@ class MeshService {
 
   void leaveChannel(String channel) => _channelCrypto.removeChannel(channel);
 
+  bool takesLongText(String peerID) => (_peers[peerID]?.nymCaps ?? 0) != 0;
+
   /// Sends a private message, handshaking first if needed; chunks at 255 bytes and returns the first id.
   Future<String> sendPrivateMessage(String peerID, String content) async {
-    final chunks = _chunkContent(content);
+    final whole = takesLongText(peerID) &&
+        utf8.encode(content).length <= PrivateMessagePacket.maxLongBytes;
+    final chunks = whole ? [content] : _chunkContent(content);
     String? firstId;
     for (final chunk in chunks) {
       final messageId = _uuid.v4();
       firstId ??= messageId;
       final pm = PrivateMessagePacket(messageID: messageId, content: chunk);
-      final encoded = pm.encode();
+      final encoded = pm.encode(long: whole);
       if (encoded == null) continue;
       final plaintext =
           NoisePayload(NoisePayloadType.privateMessage, encoded).encode();
@@ -946,10 +950,10 @@ class MeshService {
         }
         break;
       case MeshMessageType.nymProfileRequest:
-        if (forUs) await _handleProfileRequest(senderPeerID, packet.payload);
+        if (forUs) unawaited(_handleProfileRequest(senderPeerID, packet.payload));
         break;
       case MeshMessageType.nymProfileResponse:
-        if (forUs) _handleProfileResponse(senderPeerID, packet.payload);
+        if (forUs) await _handleProfileResponse(packet, senderPeerID);
         break;
       case MeshMessageType.nymTyping:
         if (forUs) _handleTyping(packet, senderPeerID);
@@ -1572,36 +1576,54 @@ class MeshService {
         isBitchatVerifyMeshPacket(inner);
   }
 
-  /// Asks [peerID] once for their rich profile over the mesh.
   Future<void> requestProfile(String peerID,
-      {bool avatar = true, bool banner = false}) async {
-    if (!_running || _profileRequested.contains(peerID)) return;
-    _profileRequested.add(peerID);
+      {bool avatar = true, bool banner = false, Uint8List? have}) async {
+    if (!_running) return;
     await _sendDirected(
       peerID: peerID,
       type: MeshMessageType.nymProfileRequest,
-      payload:
-          MeshProfileRequest(wantAvatar: avatar, wantBanner: banner).encode(),
+      payload: MeshProfileRequest(
+              wantAvatar: avatar, wantBanner: banner, have: have)
+          .encode(),
     );
   }
 
   Future<void> _handleProfileRequest(
       String senderPeerID, Uint8List payload) async {
     final provider = _profileProvider;
-    if (provider == null) return;
+    final peer = _peers[senderPeerID];
+    final recipient = _peerIdBytes(senderPeerID);
+    if (provider == null ||
+        recipient == null ||
+        peer == null ||
+        !peer.isVerified ||
+        (refusesPeer?.call(peer) ?? false)) {
+      return;
+    }
     final request = MeshProfileRequest.decode(payload);
+    final now = DateTime.now();
+    _profileSent.removeWhere((_, at) => now.difference(at).inSeconds >= 60);
+    final slot = (senderPeerID, request.flags);
+    final last = _profileSent[slot];
+    if (_profileSent.length >= 30 ||
+        (last != null && now.difference(last).inSeconds < 20)) {
+      return;
+    }
+    _profileSent[slot] = now;
     final profile = await provider(request);
-    if (profile == null) return;
-    await _sendDirected(
-      peerID: senderPeerID,
+    if (profile == null || !_running) return;
+    await _sendPacket(await _buildPacket(
       type: MeshMessageType.nymProfileResponse,
       payload: profile.encode(),
-    );
+      recipientID: recipient,
+      sign: true,
+    ));
   }
 
-  void _handleProfileResponse(String senderPeerID, Uint8List payload) {
-    final profile = MeshProfile.decode(payload);
-    if (profile == null) return;
+  Future<void> _handleProfileResponse(
+      BitchatPacket packet, String senderPeerID) async {
+    final profile = MeshProfile.decode(packet.payload);
+    if (profile == null || !await _verifiedFrom(packet, senderPeerID)) return;
     final peer = _peers[senderPeerID];
     if (peer != null) {
       if (profile.nickname.isNotEmpty) peer.nickname = profile.nickname;
@@ -2811,8 +2833,8 @@ class MeshService {
     return n != null && await _postNotice(n) ? n : null;
   }
 
-  Future<bool> withdrawNotice(String idHex) async {
-    final held = notices.post(idHex);
+  Future<bool> withdrawNotice(String key) async {
+    final held = notices.post(key);
     if (held == null || !ownsNotice(held)) return false;
     return _postNotice(await MeshNotice.withdrawal(identity, held.id));
   }

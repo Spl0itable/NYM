@@ -306,6 +306,7 @@
             this._pqRootLocked = false;
             this._pqRootRecord = null;
             this._pqRootRowUnreadable = false;
+            if (typeof this.fsWipe === 'function') this.fsWipe();
             try {
                 if (typeof window !== 'undefined' && typeof window.nymSecretRemove === 'function') {
                     window.nymSecretRemove(PQ_ROOT_LS_KEY);
@@ -317,6 +318,7 @@
 
         pqRootForget(pubkey) {
             if (!pubkey || pubkey === this.pubkey) return false;
+            if (typeof this.fsForget === 'function') this.fsForget(pubkey);
             const map = this._pqRootStoredMap();
             if (map.unreadable || !map.byPubkey[pubkey]) return false;
             delete map.byPubkey[pubkey];
@@ -501,6 +503,7 @@
             this._pqSelfCache = null;
             this._pqSelfAnnouncement = null;
             this._pqSelfSignedAnnouncement = null;
+            if (typeof this._fsReset === 'function') this._fsReset();
             this._pqLastPublishAt = 0;
             this._pqLastPublishTs = 0;
             this._pqRootWaiters = [];
@@ -605,17 +608,58 @@
             return (typeof NYMCHAT_VERSION !== 'undefined') ? NYMCHAT_VERSION : '';
         },
 
+        _pqDeviceSecrets() {
+            const out = [];
+            const root = this.pqUsableRoot();
+            if (root) out.push(root);
+            if (this.privkey) out.push(this.privkey);
+            return out;
+        },
+
+        _pqRoster() {
+            const a = this._pqSelfAnnouncement;
+            if (!a) return [];
+            const plain = Array.isArray(a.devices) ? a.devices : [];
+            if (typeof a.dev !== 'string') return plain;
+            const secrets = this._pqDeviceSecrets();
+            const c = this._pqRosterCache;
+            if (c && c.dev === a.dev && c.plain === a.devices && c.n === secrets.length) return c.list;
+            const opened = window.NymCrypto.pqOpenDevices(secrets, a.dev);
+            const by = new Map();
+            for (const d of [...(opened || []), ...plain]) {
+                if (d && typeof d.id === 'string' && !by.has(d.id)) by.set(d.id, d);
+            }
+            const list = [...by.values()];
+            this._pqRosterCache = { dev: a.dev, plain: a.devices, n: secrets.length, list, opened: !!opened };
+            return list;
+        },
+
+        _pqRosterFields(roster) {
+            const a = this._pqSelfAnnouncement;
+            const secret = this._pqDeviceSecrets()[0];
+            const held = a && typeof a.dev === 'string' ? a.dev : null;
+            const known = !held || (this._pqRoster(), this._pqRosterCache && this._pqRosterCache.dev === held && this._pqRosterCache.opened);
+            const dev = secret && known ? window.NymCrypto.pqSealDevices(secret, roster) : held;
+            return {
+                ...(dev ? { dev } : {}),
+                devices: roster.filter((d) => d.pq !== 1 || d.pq2 !== 1 || d.fs !== 1).map((d) => ({
+                    id: d.id, ts: Math.floor((d.ts || 0) / 86400) * 86400,
+                    pq: d.pq === 1 ? 1 : 0, pq2: d.pq2 === 1 ? 1 : 0, ...(d.fs === 1 ? { fs: 1 } : {})
+                }))
+            };
+        },
+
         // `pq` gates hybrid self-copies (pqAllDevicesCapable), never decryption.
         _pqMergeDeviceRoster(nowSec) {
             const id = this._pqDeviceId();
-            const prev = (this._pqSelfAnnouncement && Array.isArray(this._pqSelfAnnouncement.devices))
-                ? this._pqSelfAnnouncement.devices : [];
+            const prev = this._pqRoster();
             const out = prev.filter(d => d && d.id !== id && (nowSec - (d.ts || 0)) < PQ_DEVICE_STALE_SEC);
             out.push({
                 id, ver: this._pqAppVersion(), ts: nowSec,
                 pq: this.pqCapable() ? 1 : 0,
                 // Separate from `pq`: a signer opens the layered format but never the combined one.
-                pq2: this.pqCapable() ? 1 : 0
+                pq2: this.pqCapable() ? 1 : 0,
+                ...(typeof this.fsAnnounce === 'function' ? { fs: 1 } : {})
             });
             out.sort((a, b) => (b.ts || 0) - (a.ts || 0));
             return out.slice(0, 16);
@@ -642,6 +686,7 @@
                 );
                 this._pqLastPublishTs = nowSec;
                 const exp = nowSec + PQ_TTL_SEC;
+                const roster = this._pqMergeDeviceRoster(nowSec);
                 const payload = {
                     // v:2 + src:"root" claims root-seeded entropy; without a root we are v1 (spec §3).
                     v: rootSeeded ? 2 : 1,
@@ -655,8 +700,12 @@
                         ? { pk: window.NymCrypto._b64uEncode(keys.publicKey) } : {}),
                     ...(keys ? { pk2: window.NymCrypto._b64uEncode(keys.publicKey) } : {}),
                     exp,
-                    devices: this._pqMergeDeviceRoster(nowSec)
+                    ...this._pqRosterFields(roster)
                 };
+
+                this._pqSelfAnnouncement = Object.assign({}, this._pqSelfAnnouncement, { devices: roster, dev: undefined });
+                const fs = rootSeeded && typeof this.fsAnnounce === 'function' ? this.fsAnnounce() : null;
+                if (fs) payload.fs = fs;
 
                 const event = {
                     kind: 30078,
@@ -698,6 +747,7 @@
                     if (!this.pubkey) return;
                     // A failed boot settings read leaves §6 unsettled; every connect is a chance to settle it.
                     await this.pqRootRetryIfUnsettled();
+                    if (typeof this.fsSync === 'function') this._pqWhenRootSettles(() => { this.fsSync(); });
                     // Not gated on pqEnabled(): the announcement also tells peers to skip the Bitchat wrap.
                     if (!this._pqLastPublishAt) this.publishPqAnnouncement();
                     else this.maybeRepublishPqAnnouncement();
@@ -729,7 +779,7 @@
         },
 
         // Null `pk` still means "runs Nymchat"; `root` is the §3 claim (v:2 AND src=="root").
-        _pqRecord(pubkey, pk, exp, epoch, root, fmt, at) {
+        _pqRecord(pubkey, pk, exp, epoch, root, fmt, at, fs) {
             if (!this.pqKeys) this.pqKeys = new Map();
             // Absent `fmt` means a pre-split entry: legacy format only.
             this.pqKeys.set(pubkey, {
@@ -737,7 +787,8 @@
                 pq1: fmt ? !!fmt.pq1 : true,
                 pq2: fmt ? !!fmt.pq2 : false,
                 // Announcement time for the send plan (`_pqPmPlan`); derived as exp - TTL for older entries.
-                at: at || (exp ? exp - PQ_TTL_SEC : 0)
+                at: at || (exp ? exp - PQ_TTL_SEC : 0),
+                fs: fs || null
             });
             // Persisted so a reload doesn't send classically while re-looking up keys; bounded by expiry.
             if (typeof this._persistDedupSets === 'function') this._persistDedupSets();
@@ -859,7 +910,7 @@
                     this._pqAnnouncementIsRootSeeded(payload),
                     // pk2 alone means the layered format only (a signer login).
                     { pq1: pk1 !== undefined, pq2: pk2 !== undefined },
-                    at);
+                    at, window.NymForwardSecrecy ? window.NymForwardSecrecy.readPublic(payload.fs) : null);
                 if (event.pubkey === this.pubkey) {
                     this._pqSelfAnnouncement = payload;
                     // Our own announcement tells a freshly linked device which epoch the account is on.
@@ -875,7 +926,8 @@
             // Only a sendable (`pq2`) key ends the search; keyless or stale-vs-Bitchat entries ask again (rate-limited).
             const staleVsBitchat = known && known.at > 0
                 && this.bitchatFormatSeenAt(pubkey) > known.at;
-            if (known && known.pk && known.pq2 && !staleVsBitchat) {
+            const staleDay = typeof this.fsPeerStale === 'function' && this.fsPeerStale(pubkey);
+            if (known && known.pk && known.pq2 && !staleVsBitchat && !staleDay) {
                 return Promise.resolve(known);
             }
             if (!this._pqFetches) this._pqFetches = new Map();
@@ -941,6 +993,7 @@
                 settle(this._pqEntry(pubkey));
             };
 
+            const waits = () => typeof this.fsPeerStale === 'function' && this.fsPeerStale(pubkey);
             // An EOSE only starts a short grace period; an EVENT finishes immediately.
             this._subscriptionHandlers.set(subId, (type, data) => {
                 if (type === 'EVENT' && data[0] === subId) {
@@ -949,11 +1002,12 @@
                     if (event && event.kind === 30078 && event.pubkey === pubkey) {
                         answered = true;
                         try { this.handlePqAnnouncement(event); } catch (_) { }
-                        finish();
+                        if (!waits()) finish();
+                        else if (grace === null) grace = setTimeout(finish, PQ_EOSE_GRACE_MS);
                     }
                 } else if (type === 'EOSE' && data[0] === subId) {
                     answered = true;
-                    if (this._pqEntry(pubkey)) { finish(); return; }
+                    if (this._pqEntry(pubkey) && !waits()) { finish(); return; }
                     if (grace === null) grace = setTimeout(finish, PQ_EOSE_GRACE_MS);
                 }
             });
@@ -1106,8 +1160,7 @@
 
         // An unknown device counts as incapable; an empty roster means no second device.
         pqAllDevicesCapable() {
-            const devices = (this._pqSelfAnnouncement && Array.isArray(this._pqSelfAnnouncement.devices))
-                ? this._pqSelfAnnouncement.devices : [];
+            const devices = this._pqRoster();
             if (devices.length === 0) return true;
             const nowSec = Math.floor(Date.now() / 1000);
             const selfId = this._pqDeviceId();
@@ -1139,15 +1192,16 @@
         PQ_SK_PAIRING_LIMIT: 2,
 
         // A group wrap's ECDH and KEM legs use different keys, so pair each secp secret with our ML-KEM keypair.
-        pqUnwrapCandidates(orderedSks) {
+        pqUnwrapCandidates(orderedSks, content) {
             if (!this.pqCapable()) return [];
             const epochs = this.pqSelfCandidates();
             if (!epochs.length) return [];
+            const fs = typeof this.fsKeysFor === 'function' ? this.fsKeysFor(content) : null;
             const out = [];
             for (const sk of orderedSks.slice(0, this.PQ_SK_PAIRING_LIMIT)) {
                 if (!sk) continue;
                 for (const k of epochs) {
-                    out.push({ sk, bitchat: false, kemSk: k.kemSk, kemPk: k.kemPk });
+                    out.push({ sk, bitchat: false, kemSk: k.kemSk, kemPk: k.kemPk, ...(fs ? { fs } : {}) });
                 }
             }
             return out;
@@ -1161,8 +1215,7 @@
 
         // A self-copy has to be readable by every device on the account.
         pqSelfUsesPq2() {
-            const devices = (this._pqSelfAnnouncement && Array.isArray(this._pqSelfAnnouncement.devices))
-                ? this._pqSelfAnnouncement.devices : [];
+            const devices = this._pqRoster();
             const nowSec = Math.floor(Date.now() / 1000);
             const selfId = this._pqDeviceId();
             for (const d of devices) {
@@ -1377,8 +1430,7 @@
 
         // Newest first; informational only.
         pqDeviceRoster() {
-            const devices = (this._pqSelfAnnouncement && Array.isArray(this._pqSelfAnnouncement.devices))
-                ? this._pqSelfAnnouncement.devices : [];
+            const devices = this._pqRoster();
             const selfId = this._pqDeviceId();
             return devices.map(d => ({ ...d, isSelf: d.id === selfId }));
         },
@@ -1426,7 +1478,8 @@
                     ? Math.round((Date.now() - this._pqLastPublishAt) / 1000) : null,
                 lastPublishHadKey: !!(this._pqSelfAnnouncement
                     && (this._pqSelfAnnouncement.pk2 || this._pqSelfAnnouncement.pk)),
-                devices: this.pqDeviceRoster().length
+                devices: this.pqDeviceRoster().length,
+                forwardSecret: typeof this.fsActive === 'function' && this.fsActive()
             };
             const peers = [];
             const seen = new Set();

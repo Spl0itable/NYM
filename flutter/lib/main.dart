@@ -18,6 +18,7 @@ import 'features/identity/vault_settings_modal.dart' show identityVaultProvider;
 import 'features/identity/vault_boot_unlock.dart';
 import 'features/messages/avif_guard.dart';
 import 'features/notifications/background_wake.dart';
+import 'features/onboarding/start_app.dart';
 import 'services/platform/background_refresh.dart';
 import 'services/storage/secure_store.dart';
 import 'services/tor/tor_service.dart';
@@ -31,20 +32,20 @@ Future<void> main() async {
 
   // Catch otherwise-fatal async errors (e.g. offline WebSocket DNS failures) so they don't kill the app.
   await runZonedGuarded(() async {
-    await TorService.boot();
-    final wallpaper = WallpaperCache.prime();
-    final session = await bootAccountSession();
-    await wallpaper;
-
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-
-    runApp(
-      AccountHost(
-        session: session,
-        builder: () => const _BootUnlockGate(),
-      ),
-    );
+    runApp(const StartApp(boot: _boot));
   }, _reportZoneError);
+}
+
+Future<Widget> _boot() async {
+  await TorService.boot();
+  final wallpaper = WallpaperCache.prime();
+  final session = await bootAccountSession();
+  await wallpaper;
+  return AccountHost(
+    session: session,
+    builder: () => const _BootUnlockGate(),
+  );
 }
 
 @pragma('vm:entry-point')
@@ -112,6 +113,7 @@ Future<AccountSession> bootAccountSession() async {
       prefs: prefs,
       secretOf: runtime.storedNsec,
       rootOf: (id) => runtime.storedSecret(id, SecretKeys.pqRoot),
+      chainsOf: (id) => runtime.storedSecret(id, SecretKeys.fsChain),
     ),
   );
 }

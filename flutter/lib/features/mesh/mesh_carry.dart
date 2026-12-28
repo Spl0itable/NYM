@@ -284,7 +284,7 @@ class MeshCarry {
   bool _hidden(MeshNotice n) {
     final a = authorOf(n);
     if (a.own) return false;
-    return hiddenNotices.contains(n.idHex) ||
+    return hiddenNotices.contains(n.key) ||
         _app.isPersonHidden(a.pubkey, n.nickname) ||
         _app.isMessageFiltered(Message(
           id: 'mesh-notice-${n.idHex}',
@@ -299,8 +299,8 @@ class MeshCarry {
   List<MeshNotice> get visibleNotices =>
       [for (final n in service.notices.list) if (!_hidden(n)) n];
 
-  void hideNotice(String idHex) {
-    hiddenNotices.add(idHex);
+  void hideNotice(String key) {
+    hiddenNotices.add(key);
     onChanged();
   }
 

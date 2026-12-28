@@ -16,7 +16,6 @@ class MeshPeer {
     this.nostrLinkVerified = false,
     this.avatarUrl,
     this.bannerUrl,
-    this.avatarFilePath,
     this.supportsPrivateMedia = false,
     DateTime? lastSeen,
   })  : _nickname = nickname == null ? null : nymWellFormed(nickname),
@@ -59,8 +58,6 @@ class MeshPeer {
   String? avatarUrl;
   String? bannerUrl;
 
-  /// Local path of an avatar transferred over the mesh, used when no Nostr avatar is cached.
-  String? avatarFilePath;
 
   /// True once an authenticated peer-state advertised the `privateMedia` bit.
   bool supportsPrivateMedia;

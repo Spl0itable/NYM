@@ -407,9 +407,11 @@ Object.assign(NYM.prototype, {
                 if (this.useRelayProxy && this._isAnyPoolOpen()) {
                     this._poolSendToRole('critical', ['REQ', subId, filter]);
                 } else {
+                    const lane = typeof this._privLaneRelays === 'function' ? this._privLaneRelays() : [];
+                    if (lane.length) this._privLaneDivert(['REQ', subId, filter]);
                     const req = JSON.stringify(this._normalizeReqPayload(['REQ', subId, filter]));
-                    this.relayPool.forEach(relay => {
-                        if (relay.ws && relay.ws.readyState === WebSocket.OPEN) {
+                    this.relayPool.forEach((relay, url) => {
+                        if (relay.ws && relay.ws.readyState === WebSocket.OPEN && !lane.includes(url)) {
                             this._safeWsSend(relay.ws, req, { critical: true });
                         }
                     });
@@ -665,6 +667,8 @@ Object.assign(NYM.prototype, {
             // See pqPmPlan (pq.js) for why post-quantum replaces rather than accompanies the others.
             const plan = this.pqPmPlan(recipientPubkey);
             const recipientKemPk = plan.kemPk;
+            const fsTo = recipientKemPk && plan.pq2 ? this._fsKeyOf(recipientPubkey) : null;
+            const fsSelf = this._fsKeyOf(me.pubkey);
             let wrapped;
             let bitchatMessageId = null;
             let pqEncrypted = false;
@@ -696,9 +700,7 @@ Object.assign(NYM.prototype, {
                     wrapped = bitchatWrapped;
                     this._recordGiftWrapId(nymMessageId, bitchatWrapped.id);
 
-                    if (this.activeCosmetics && this.activeCosmetics.has('cosmetic-redacted')) {
-                        setTimeout(() => { this.publishDeletionEvent(bitchatWrapped.id, 1059, claim); }, 600000);
-                }
+                    this._redactLater(nymMessageId, claim);
                 }
             } else if (plan.bitchat && viaSigner && this._peerHasBitchatEvidence(recipientPubkey)) {
                 try {
@@ -712,7 +714,7 @@ Object.assign(NYM.prototype, {
                         retryWraps.push(['EVENT', signerWrapped]);
                         wrapped = signerWrapped;
                         this._recordGiftWrapId(nymMessageId, signerWrapped.id);
-                        if (this.activeCosmetics && this.activeCosmetics.has('cosmetic-redacted')) setTimeout(() => { this.publishDeletionEvent(signerWrapped.id, 1059, claim); }, 600000);
+                        this._redactLater(nymMessageId, claim);
                         signerBitchatCopy = true;
                     }
                 } catch (_) { }
@@ -722,7 +724,7 @@ Object.assign(NYM.prototype, {
             if (plan.bitchat && viaSigner && !nymCopy) this._signerBitchatSendNotice(recipientPubkey, signerBitchatCopy);
             if (nymCopy) {
                 const lead = longPieces ? await this._botLongLead(rumor, longPieces, async (part) => {
-                    const w = await this.wrapAsSenderAsync(me, part, recipientPubkey, recipientKemPk, plan.pq2, expirationTs, supportWrapTags);
+                    const w = await this.wrapAsSenderAsync(me, part, recipientPubkey, recipientKemPk, plan.pq2, expirationTs, supportWrapTags, fsTo);
                     this.sendDMToRelays(['EVENT', w]);
                     retryWraps.push(['EVENT', w]);
                     this._recordGiftWrapId(nymMessageId, w.id);
@@ -730,13 +732,13 @@ Object.assign(NYM.prototype, {
                     return w;
                 }, async (part) => {
                     const selfKemPk = this.pqSelfKeyFor();
-                    const w = await this.wrapAsSenderAsync(me, part, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs, supportWrapTags);
+                    const w = await this.wrapAsSenderAsync(me, part, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs, supportWrapTags, fsSelf);
                     this.sendDMToRelays(['EVENT', w]);
                     retryWraps.push(['EVENT', w]);
-                    this._recordGiftWrapId(nymMessageId, w.id);
+                    this._recordGiftWrapId(nymMessageId, w.id, true);
                     this._archivePMEvent(w);
                 }) : null;
-                const nymWrapped = await this.wrapAsSenderAsync(me, rumor, recipientPubkey, recipientKemPk, plan.pq2, expirationTs, supportWrapTags);
+                const nymWrapped = await this.wrapAsSenderAsync(me, rumor, recipientPubkey, recipientKemPk, plan.pq2, expirationTs, supportWrapTags, fsTo);
                 this.sendDMToRelays(['EVENT', nymWrapped]);
                 if (plan.bitchat && viaSigner) this._signerBitchatSendNotice(recipientPubkey, signerBitchatCopy);
                 sentWrappedEvents.push(['EVENT', nymWrapped]);
@@ -748,18 +750,16 @@ Object.assign(NYM.prototype, {
                 this._recordGiftWrapId(nymMessageId, nymWrapped.id);
                 this._depositPMEvent(nymWrapped);
 
-                if (this.activeCosmetics && this.activeCosmetics.has('cosmetic-redacted')) {
-                    setTimeout(() => { this.publishDeletionEvent(nymWrapped.id, 1059, claim); }, 600000);
-                }
+                this._redactLater(nymMessageId, claim);
             }
 
             if (recipientPubkey !== me.pubkey) {
                 const selfKemPk = this.pqSelfKeyFor();
                 const selfCopy = async () => {
-                    const selfWrapped = await this.wrapAsSenderAsync(me, rumor, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs, supportWrapTags);
+                    const selfWrapped = await this.wrapAsSenderAsync(me, rumor, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs, supportWrapTags, fsSelf);
                     this.sendDMToRelays(['EVENT', selfWrapped]);
                     retryWraps.push(['EVENT', selfWrapped]);
-                    this._recordGiftWrapId(nymMessageId, selfWrapped.id);
+                    this._recordGiftWrapId(nymMessageId, selfWrapped.id, true);
                     this._archivePMEvent(selfWrapped);
                 };
                 if (me.sk) await selfCopy();
@@ -872,10 +872,20 @@ Object.assign(NYM.prototype, {
     },
 
     // Whether a wrap's payload is post-quantum, in either framing.
+    _fsKeyOf(pubkey) {
+        return typeof this.fsKeyFor === 'function' ? this.fsKeyFor(pubkey) : null;
+    },
+
+    _fsHoldUnopened(event, fromD1) {
+        if (fromD1 || typeof this.fsSynced !== 'function' || !window.NymCrypto.isPq3Payload(event.content)) return;
+        if (this.fsSynced() && !this.fsMissing(event.content)) return;
+        this._pmHoldWrap(event, null, 'retry');
+    },
+
     _isPqPayload(content) {
         const NC = window.NymCrypto;
         if (!NC || typeof content !== 'string') return false;
-        return !!((NC.isPq2Payload && NC.isPq2Payload(content))
+        return !!((NC.isPq3Payload && NC.isPq3Payload(content)) || (NC.isPq2Payload && NC.isPq2Payload(content))
             || (NC.isPqPayload && NC.isPqPayload(content)));
     },
 
@@ -1008,6 +1018,11 @@ Object.assign(NYM.prototype, {
                 let selfKems = null;
                 let usedPq = false;
                 const openPq2 = (content, senderPkHex) => {
+                    if (NC.isPq3Payload && NC.isPq3Payload(content)) {
+                        const inner = NC.pq3OpenAny(content, senderPkHex, recipPk, typeof this.fsKeysFor === 'function' ? this.fsKeysFor(content) : []);
+                        usedPq = true;
+                        return inner;
+                    }
                     if (!NC.isPq2Payload(content)) return content;
                     if (!selfKems) {
                         const cands = typeof this.pqSelfCandidates === 'function' ? this.pqSelfCandidates() : [];
@@ -1068,7 +1083,7 @@ Object.assign(NYM.prototype, {
                     ? [this.privkey, ...ephSks]
                     : [...ephSks, this.privkey];
                 const candidates = [
-                    ...this.pqUnwrapCandidates(orderedSks),
+                    ...this.pqUnwrapCandidates(orderedSks, event.content),
                     { sk: this.privkey, bitchat: true, selfId: this.pubkey },
                     ...ephSks.map(sk => ({ sk, bitchat: false }))
                 ];
@@ -1079,7 +1094,7 @@ Object.assign(NYM.prototype, {
                     try { res = window.NymCrypto.unwrapGiftWrap(event, candidates); }
                     catch (_) { res = null; }
                 }
-                if (!res) return;
+                if (!res) { if (!probe) this._fsHoldUnopened(event, fromD1); return; }
                 ({ seal, rumor } = res);
                 isPqWrap = !!res.isPq;
                 if (!probe) this._noteWrapDecrypted(event.id);
@@ -1087,7 +1102,7 @@ Object.assign(NYM.prototype, {
                 const ephSks = this._ephemeralCandidateSks(event);
                 if (!ephSks.length) return;
                 const candidates = [
-                    ...this.pqUnwrapCandidates(ephSks),
+                    ...this.pqUnwrapCandidates(ephSks, event.content),
                     ...ephSks.map(sk => ({ sk, bitchat: false }))
                 ];
                 let res = await this._cryptoCall('unwrapGiftWrap', [event, candidates],
@@ -1096,7 +1111,7 @@ Object.assign(NYM.prototype, {
                     try { res = window.NymCrypto.unwrapGiftWrap(event, candidates); }
                     catch (_) { res = null; }
                 }
-                if (!res) return;
+                if (!res) { if (!probe) this._fsHoldUnopened(event, fromD1); return; }
                 ({ seal, rumor } = res);
                 isPqWrap = !!res.isPq;
                 if (!probe) this._noteWrapDecrypted(event.id);
@@ -1104,7 +1119,9 @@ Object.assign(NYM.prototype, {
                 if (!probe) this._signerBitchatReceiveNotice();
                 return;
             } else if (remoteDecrypt) {
-                const r = await unwrapWithRemoteSigner(remoteDecrypt);
+                let r;
+                try { r = await unwrapWithRemoteSigner(remoteDecrypt); }
+                catch (e) { if (!probe) this._fsHoldUnopened(event, fromD1); throw e; }
                 ({ seal, rumor } = r);
                 isPqWrap = !!r.isPq;
                 if (!probe) this._noteWrapDecrypted(event.id);
@@ -1113,7 +1130,7 @@ Object.assign(NYM.prototype, {
             }
 
             // Accept kinds 14, 15, 69420 (receipt), 7, 9735, 30078 (settings sync) and CALL_SIGNALING_KIND.
-            if (!rumor || (rumor.kind !== 14 && rumor.kind !== 15 && rumor.kind !== 69420 && rumor.kind !== 7 && rumor.kind !== 9735 && rumor.kind !== 30078 && rumor.kind !== this.CALL_SIGNALING_KIND && rumor.kind !== this.FRIEND_PRESENCE_KIND)) {
+            if (!rumor || (rumor.kind !== 14 && rumor.kind !== 15 && rumor.kind !== 69420 && rumor.kind !== 7 && rumor.kind !== 9735 && rumor.kind !== 30078 && rumor.kind !== this.CALL_SIGNALING_KIND && rumor.kind !== this.FRIEND_PRESENCE_KIND && rumor.kind !== this.P2P_SIGNALING_KIND && rumor.kind !== this.P2P_FILE_STATUS_KIND)) {
                 return;
             }
 
@@ -1149,6 +1166,11 @@ Object.assign(NYM.prototype, {
             // Friend-presence rumors ("Friends only" mode); verified senders only.
             if (rumor.kind === this.FRIEND_PRESENCE_KIND) {
                 if (senderVerified) this.handleFriendPresenceRumor(rumor, rumor.pubkey);
+                return;
+            }
+
+            if (rumor.kind === this.P2P_SIGNALING_KIND || rumor.kind === this.P2P_FILE_STATUS_KIND) {
+                if (senderVerified && !anonCandidates.length) this.handleSealedP2PRumor(rumor, event.id);
                 return;
             }
 
@@ -1394,7 +1416,9 @@ Object.assign(NYM.prototype, {
 
             // Archive only durable content; settings/signaling/typing/receipts already returned.
             const groupTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'g' && typeof t[1] === 'string');
-            if (!fromD1 && !blockedSender && !groupTag) this._archivePMEvent(event);
+            const dayKeyed = !!(window.NymCrypto.isPq3Payload && window.NymCrypto.isPq3Payload(event.content));
+            if (!blockedSender && dayKeyed && this.keepsServerHistory()) this.fsKeep(event, seal);
+            else if (!fromD1 && !blockedSender && !groupTag) this._archivePMEvent(event);
 
             if (!isOwn && !blockedSender && !groupTag && this._giNoMedia && this._giNoMedia.has(senderPubkey)) this._giReleaseMedia(senderPubkey);
             if (opts && typeof opts.releaseDecryptSlot === 'function') opts.releaseDecryptSlot();
@@ -1470,7 +1494,11 @@ Object.assign(NYM.prototype, {
                 if (!senderVerified) return;
                 const eTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'e' && t[1]);
                 const boltTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'bolt11' && t[1]);
-                if (eTag && boltTag) {
+                if (!eTag) {
+                    this._handlePrivateProfileZap(rumor, senderPubkey, event.id);
+                    return;
+                }
+                if (boltTag) {
                     const zapMessageId = eTag[1];
                     const amount = this.parseAmountFromBolt11(boltTag[1]);
                     const dedupKey = 'b:' + boltTag[1].toLowerCase();
@@ -2026,6 +2054,7 @@ Object.assign(NYM.prototype, {
         const addressedToMe = (event.tags || []).some(t =>
             Array.isArray(t) && t[0] === 'p' && t[1] === this.pubkey);
         if (!addressedToMe) return;
+        if (typeof this.fsKeep === 'function' && window.NymCrypto.isPq3Payload(event.content) && this.keepsServerHistory()) return this.fsKeep(event);
         if (!this._pmArchivedIds) this._pmArchivedIds = new Set();
         if (this._pmArchivedIds.has(event.id)) return;
         this._pmArchivedIds.add(event.id);
@@ -2056,6 +2085,14 @@ Object.assign(NYM.prototype, {
                 this._flushPMArchive();
             }, 4000);
         }
+    },
+
+    _redactLater(messageId, claim) {
+        if (!messageId || !this.activeCosmetics || !this.activeCosmetics.has('cosmetic-redacted')) return;
+        if (!this._redactIds) this._redactIds = new Set();
+        if (this._redactIds.has(messageId)) return;
+        this._redactIds.add(messageId);
+        setTimeout(() => { this._redactIds.delete(messageId); this.publishDeletionEvent(messageId, 1059, claim); }, 600000);
     },
 
     // Deposited into the recipient's D1 inbox so they can restore it even if offline when sent.
@@ -2280,7 +2317,7 @@ Object.assign(NYM.prototype, {
         this._pmDepositQueue = this._pmDepositQueue.filter(e => !sending.has(e));
         this._pmDepositInflight = batch;
         try {
-            await this._storageApiRequest('pm-deposit', { events: batch.map(e => e.ev) });
+            await this._storageApiRequest('pm-deposit', { events: batch.map(e => e.ev) }, false);
             this._pmDepositInflight = null;
             this._pmDepositFailStreak = 0;
             this._pmDepositPersistSoon();
@@ -2513,6 +2550,10 @@ Object.assign(NYM.prototype, {
         if (this._isPqPayload(ev.content)) {
             if (typeof this.pqRootSettled === 'function' && !this.pqRootSettled()) return 'hold';
             if (typeof this.pqRootLocked === 'function' && this.pqRootLocked()) return 'retry';
+            if (typeof this.fsSynced === 'function' && window.NymCrypto.isPq3Payload(ev.content)) {
+                if (!this.fsSynced()) return 'hold';
+                if (this.fsMissing(ev.content)) return 'retry';
+            }
         }
         return false;
     },
@@ -2557,7 +2598,7 @@ Object.assign(NYM.prototype, {
         this._restoreFromD1Depth = (this._restoreFromD1Depth || 0) + 1;
         try {
             for (let k = 0; k < events.length; k++) {
-                const ev = events[k];
+                const ev = typeof this.fsAlias === 'function' ? this.fsAlias(events[k]) : events[k];
                 if (!ev || typeof ev.id !== 'string') continue;
                 if (this._pmArchivedIds.has(ev.id)) continue;
                 this._pmArchivedIds.add(ev.id);
@@ -4122,16 +4163,6 @@ Object.assign(NYM.prototype, {
             pmItem.remove();
             this.insertPMInOrder(pmItem, pmList);
 
-            const searchInput = document.getElementById('pmSearch');
-            if (searchInput && searchInput.value.trim().length > 0) {
-                const term = searchInput.value.toLowerCase();
-                const pmNameEl = pmItem.querySelector('.pm-name');
-                const pmName = pmNameEl ? pmNameEl.textContent.toLowerCase() : '';
-                if (!pmName.includes(term)) {
-                    pmItem.style.display = 'none';
-                    pmItem.classList.add('search-hidden');
-                }
-            }
         }
     },
 
@@ -4424,16 +4455,6 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
             const unread = this.unreadCounts.get(convKey) || 0;
             if (unread > 0) this._renderUnreadBadge(convKey, unread);
 
-            const searchInput = document.getElementById('pmSearch');
-            if (searchInput && searchInput.value.trim().length > 0) {
-                const term = searchInput.value.toLowerCase();
-                const pmNameEl = item.querySelector('.pm-name');
-                const pmName = pmNameEl ? pmNameEl.textContent.toLowerCase() : '';
-                if (!pmName.includes(term)) {
-                    item.style.display = 'none';
-                    item.classList.add('search-hidden');
-                }
-            }
 
             this.updateViewMoreButton('pmList');
 
@@ -4461,7 +4482,8 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
     },
 
     _nickTint(pubkey) {
-        if (!pubkey || pubkey === this.pubkey) return '';
+        if (!pubkey) return '';
+        if (pubkey === this.pubkey) return this.getUserColorClass(pubkey);
         if (typeof this._personMask === 'function' && this._personMask(pubkey)) return '';
         return this.getUserColorClass(pubkey) || '';
     },
@@ -4469,7 +4491,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
     _tintNick(el, pubkey) {
         if (!el) return;
         const want = this._nickTint(pubkey);
-        const stale = [...el.classList].filter((cls) => cls.startsWith('bitchat-user-') && cls !== want);
+        const stale = [...el.classList].filter((cls) => (cls.startsWith('bitchat-user-') || cls === 'bitchat-theme') && cls !== want);
         if (stale.length) el.classList.remove(...stale);
         if (want && !el.classList.contains(want)) el.classList.add(want);
     },
@@ -4490,7 +4512,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
         const name = pk ? item.querySelector('.pm-name') : null;
         if (!name) return;
         const want = this.getUserColorClass(pk);
-        const stale = [...name.classList].filter((cls) => cls.startsWith('bitchat-user-') && cls !== want);
+        const stale = [...name.classList].filter((cls) => (cls.startsWith('bitchat-user-') || cls === 'bitchat-theme') && cls !== want);
         if (stale.length) name.classList.remove(...stale);
         if (want && !name.classList.contains(want)) name.classList.add(want);
     },
@@ -4545,6 +4567,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
             this.switchChannel('nymchat', 'nymchat');
         }
 
+        if (typeof this._vcForget === 'function') this._vcForget('pm-' + pubkey);
         this.displaySystemMessage('PM conversation deleted');
     },
 
@@ -4570,6 +4593,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
         if (this.inPMMode && this.currentPM === pubkey) {
             this.switchChannel('nymchat', 'nymchat');
         }
+        if (typeof this._vcForget === 'function') this._vcForget('pm-' + pubkey);
         this.displaySystemMessage('PM conversation deleted');
     },
 
@@ -4800,31 +4824,6 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
         }
     },
 
-    filterPMs(searchTerm) {
-        const items = document.querySelectorAll('.pm-item');
-        const term = searchTerm.toLowerCase();
-        const list = document.getElementById('pmList');
-
-        const wrapper = document.getElementById('pmSearchWrapper');
-        if (wrapper) {
-            wrapper.classList.toggle('has-value', term.length > 0);
-        }
-
-        items.forEach(item => {
-            const pmNameEl = item.querySelector('.pm-name');
-            const pmName = pmNameEl ? pmNameEl.textContent.toLowerCase() : '';
-            if (term.length === 0 || pmName.includes(term)) {
-                item.style.display = 'flex';
-                item.classList.remove('search-hidden');
-            } else {
-                item.style.display = 'none';
-                item.classList.add('search-hidden');
-            }
-        });
-
-        this.updateViewMoreButton('pmList');
-    },
-
     async sendEditedPM(newContent, originalMessageId, recipientPubkey, originalNymMessageId, claim) {
         if (/^mesh:/.test(String(recipientPubkey || ''))) return false;
         try {
@@ -4860,7 +4859,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
                 const recipientKemPk = plan.kemPk;
 
                 if (plan.nym) {
-                    const nymWrapped = await this.wrapAsSenderAsync(me, rumor, recipientPubkey, recipientKemPk, plan.pq2, expirationTs);
+                    const nymWrapped = await this.wrapAsSenderAsync(me, rumor, recipientPubkey, recipientKemPk, plan.pq2, expirationTs, null, recipientKemPk && plan.pq2 ? this._fsKeyOf(recipientPubkey) : null);
                     this.sendDMToRelays(['EVENT', nymWrapped]);
                     this._recordGiftWrapId(nymMessageId, nymWrapped.id);
                     this._depositPMEvent(nymWrapped);
@@ -4869,9 +4868,9 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
                 if (recipientPubkey !== me.pubkey) {
                     const selfKemPk = this.pqSelfKeyFor();
                     const selfCopy = async () => {
-                        const selfWrapped = await this.wrapAsSenderAsync(me, rumor, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs);
+                        const selfWrapped = await this.wrapAsSenderAsync(me, rumor, me.pubkey, selfKemPk, this.pqSelfUsesPq2(), expirationTs, null, this._fsKeyOf(me.pubkey));
                         this.sendDMToRelays(['EVENT', selfWrapped]);
-                        this._recordGiftWrapId(nymMessageId, selfWrapped.id);
+                        this._recordGiftWrapId(nymMessageId, selfWrapped.id, true);
                         this._archivePMEvent(selfWrapped);
                     };
                     if (me.sk) await selfCopy();

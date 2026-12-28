@@ -343,61 +343,17 @@ class FlairBadge extends StatelessWidget {
   }
 }
 
-/// Gold trophy plus "SUPPORTER" pill.
+/// Gold trophy beside a nym.
 class SupporterBadge extends StatelessWidget {
-  const SupporterBadge({super.key, this.height = 18, this.fit = false});
+  const SupporterBadge({super.key, this.height = 20});
 
   final double height;
-  final bool fit;
-
-  static const Color _gold = Color(0xFFFFD700);
 
   @override
-  Widget build(BuildContext context) {
-    // Light mode uses a darker amber pill so the gold reads on a light surface.
-    final isLight = context.nym.isLight;
-    final gradient = isLight
-        ? const [Color(0x26B48C00), Color(0x14B48C00)]
-        : const [Color(0x1FFFD700), Color(0x0FFFD700)];
-    final border = isLight ? const Color(0xFFB8960A) : const Color(0x4DFFD700);
-    final textColor = isLight ? const Color(0xFF7A5C00) : _gold;
-    final iconColor = isLight ? const Color(0xFF9A7800) : _gold;
-    final label = Text(
-      tr('SUPPORTER'),
-      maxLines: fit ? 1 : null,
-      softWrap: fit ? false : null,
-      overflow: fit ? TextOverflow.ellipsis : null,
-      style: TextStyle(
-        color: textColor,
-        fontSize: 11,
-        letterSpacing: 1,
-        // No declared weight, so 400.
-        fontWeight: FontWeight.w400,
-      ),
-    );
-    return Container(
-      margin: const EdgeInsets.only(left: 5),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: gradient,
-        ),
-        border: Border.all(color: border),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Gold glow behind the trophy, kept in light mode.
-          _TrophyGlow(size: 14, color: iconColor),
-          const SizedBox(width: 5),
-          if (fit) Flexible(child: _NoMinWidth(child: label)) else label,
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(left: 5),
+        child: SupporterMark(size: height),
+      );
 }
 
 class _TrophyGlow extends StatelessWidget {
@@ -432,18 +388,6 @@ class _TrophyGlow extends StatelessWidget {
   }
 }
 
-class _NoMinWidth extends SingleChildRenderObjectWidget {
-  const _NoMinWidth({required super.child});
-
-  @override
-  RenderObject createRenderObject(BuildContext context) => _RenderNoMinWidth();
-}
-
-class _RenderNoMinWidth extends RenderProxyBox {
-  @override
-  double computeMinIntrinsicWidth(double height) => 0;
-}
-
 class SupporterMark extends StatelessWidget {
   const SupporterMark({super.key, this.size = 18});
 
@@ -465,7 +409,7 @@ class SupporterMark extends StatelessWidget {
               size: size,
               color: context.nym.isLight
                   ? const Color(0xFF9A7800)
-                  : SupporterBadge._gold,
+                  : const Color(0xFFFFD700),
             ),
           ),
         ),

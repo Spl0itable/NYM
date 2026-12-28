@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/mesh/mesh_avatar_registry.dart';
 import '../../services/storage/account_scope.dart';
 import '../../services/storage/at_rest_cipher.dart';
 import '../../services/storage/cache_store.dart';
@@ -144,6 +145,8 @@ class AccountRuntime {
     AccountScope.namespace = ns;
     AtRestCipher.instance = AtRestCipher(SecureAtRestKeyStore());
     MeshFileStore.instance = MeshFileStore(account: ns);
+    MeshAvatarRegistry.instance.clear();
+    MeshAvatarRegistry.banners.clear();
   }
 
   String newId() {

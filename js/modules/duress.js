@@ -134,6 +134,8 @@
                 nym_encrypt_at_rest_pref: '1',
                 nym_tutorial_seen: 'true',
                 nym_pq_notice_quiet: '1',
+                nym_botpm_welcomed: 'true',
+                [window.NymDecoyChats.KEY]: '{}',
             };
             data['nym_nickname_' + pubkey] = nym;
             for (const k of LOOK_KEYS) {
@@ -184,6 +186,82 @@
             await this.duressTurnOff();
         },
 
+        async duressChats() {
+            const D = window.NymDecoyChats;
+            if (!D || !this.pubkey || !this._pmCacheHydrated || this._pmCacheOff() || this._duressChatsRun === this.pubkey) return;
+            this._duressChatsRun = this.pubkey;
+            let state = null;
+            try { state = JSON.parse(localStorage.getItem(D.KEY) || 'null'); } catch (_) { state = null; }
+            const covered = this.duressCovered();
+            if (!state && !covered) return;
+            this._loadGroupConversations();
+            if (!state) {
+                const bot = this.verifiedBot && this.getPMConversationKey(this.verifiedBot.pubkey);
+                if (this.groupConversations.size || [...this.pmMessages.keys()].some((k) => k !== bot)) return;
+                state = {};
+            }
+            const now = Date.now();
+            const save = (st) => { if (covered) localStorage.setItem(D.KEY, JSON.stringify(st)); else localStorage.removeItem(D.KEY); };
+            const someone = () => {
+                const pubkey = window.NostrTools.getPublicKey(window.NostrTools.generateSecretKey());
+                const nym = String(this.generateRandomNym()).replace(/#[0-9a-f]{4}$/i, '') + '#' + pubkey.slice(-4);
+                this.users.set(pubkey, { nym, pubkey, lastSeen: 0, status: 'offline', channels: new Set() });
+                if (typeof this.persistProfile === 'function') this.persistProfile(pubkey);
+                return { pubkey, nym };
+            };
+            const me = { pubkey: this.pubkey, nym: this.nym };
+            const say = (key, lines, from, extra) => {
+                const list = (this.pmMessages.get(key) || []).slice();
+                for (const l of lines) {
+                    const p = l.who ? from(l.who) : me;
+                    const id = this._generateSharedEventId();
+                    list.push(Object.assign({
+                        id, nymMessageId: id, author: p.nym, pubkey: p.pubkey, content: this.uiText(l.text),
+                        created_at: Math.floor(l.at / 1000), _ms: l.at, _seq: ++this._msgSeq, timestamp: new Date(l.at),
+                        isOwn: p === me, isPM: true, conversationKey: key, eventKind: 1059, isHistorical: true, senderVerified: true
+                    }, extra, p === me ? { deliveryStatus: extra.isGroup ? 'sent' : 'read' } : {}));
+                }
+                list.sort((a, b) => this._compareMessages(a, b));
+                this.pmMessages.set(key, list);
+                this.channelLastRead.set(key, list[list.length - 1].created_at);
+                this.persistPMMessages(key);
+            };
+            const chat = (p, lines) => {
+                say(this.getPMConversationKey(p.pubkey), lines, () => p, { conversationPubkey: p.pubkey });
+                const last = lines[lines.length - 1].at;
+                this.addPMConversation(p.nym, p.pubkey, last);
+                this.movePMToTop(p.pubkey, last);
+            };
+            const roll = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+            if (!state.v) {
+                const plan = D.first(now, roll);
+                for (const c of plan.people) chat(someone(), c.lines);
+                for (const r of plan.rooms) {
+                    const others = Array.from({ length: r.others }, someone);
+                    const nonce = this._generateSharedEventId();
+                    const id = this._groupGenesisId(others[0].pubkey, nonce);
+                    const last = r.lines[r.lines.length - 1].at;
+                    this.addGroupConversation(id, this.uiText(r.name), others.map((p) => p.pubkey).concat(me.pubkey), last,
+                        { createdBy: others[0].pubkey, genesisOwner: others[0].pubkey, genesisNonce: nonce, memberAt: Math.floor(r.lines[0].at / 1000) });
+                    say(this.getGroupConversationKey(id), r.lines, (n) => others[n - 1], { isGroup: true, groupId: id, conversationPubkey: null });
+                }
+                this._saveGroupConversations();
+                save(plan.state);
+            } else {
+                const known = [];
+                for (const list of this.pmMessages.values()) {
+                    const m = Array.isArray(list) && list.find((x) => x && !x.isGroup && x.conversationPubkey && x.pubkey === x.conversationPubkey);
+                    if (m) known.push({ pubkey: m.pubkey, nym: m.author });
+                }
+                const more = D.next(state, now, roll, known.length);
+                if (!more) return;
+                if (more.lines.length) chat(known[more.to], more.lines);
+                save(more.state);
+            }
+            this._persistUnreadCounts(true);
+            this.recomputeAllUnreadCounts();
+        },
+
         async duressOpenNames() {
             const N = A();
             if (!N || this.duressCovered()) return [];
@@ -196,7 +274,7 @@
             return out;
         },
 
-        async openDuressSettings() {
+        async openDuressSettings(opts) {
             const o = this._vaultOverlay();
             o.box.parentNode.setAttribute('data-sheet', '');
             o.box.parentNode.id = 'duressModal';
@@ -267,15 +345,13 @@
             const close = { id: 'duressClose', text: t('Close'), close: true, run: o.close };
 
             const needVault = () => {
-                paint([
+                const parts = [
                     text('A duress PIN opens a decoy identity instead of yours. Use it when someone makes you unlock Nymchat.'),
-                    text('It needs identity encryption with a password or PIN, so there is an unlock screen to type it on.')
-                ], [close, {
-                    id: 'duressVault', text: t('Set up encryption'), cls: 'send-btn', run: async () => {
-                        o.close();
-                        if (this.vaultEnabled()) await this._vaultAlert(t('Turn off the passkey or biometric unlock first, then turn encryption back on with a password or PIN.'));
-                        this.openVaultSettings();
-                    }
+                    text('It takes two steps. First you turn on identity encryption with a PIN or password, so there is an unlock screen. Then you choose the duress PIN.')
+                ];
+                if (this.vaultEnabled()) parts.push(text('You unlock with a passkey or biometrics now. A duress PIN needs something to type, so you turn that off first and then choose a PIN or password.'));
+                paint(parts, [Object.assign({}, close, { text: t('Cancel') }), {
+                    id: 'duressVault', text: t('Next'), cls: 'send-btn', run: () => { o.close(); this.openVaultSettings({ forDuress: true }); }
                 }]);
             };
 
@@ -287,9 +363,12 @@
                 const pin2 = field('duressPin2', 'Confirm', 'password');
                 const mode = modeField(1);
                 const parts = [
-                    text('A second PIN that opens a decoy identity instead of yours. Use it when someone makes you unlock Nymchat.'),
+                    text(opts && opts.step === 2
+                        ? 'Step 2 of 2: choose the duress PIN. It opens a decoy identity instead of yours. Use it when someone makes you unlock Nymchat.'
+                        : 'A second PIN that opens a decoy identity instead of yours. Use it when someone makes you unlock Nymchat.'),
                     nym.g, pin.g, pin2.g, mode.g
                 ];
+                if (!this.duressCovered()) parts.push(text('The decoy opens with a few made-up private chats and groups, so it does not look empty.'));
                 const open = await this.duressOpenNames();
                 if (open.length) parts.push(text('These identities open without a PIN, so the duress PIN can\'t protect them while they are active: {names}', { names: open.join(', ') }));
                 parts.push(text('This fools someone looking through your phone. It does not fool a forensic lab.'));
@@ -322,7 +401,7 @@
                 if (st.shown) parts.push(text('A second PIN that opens a decoy identity instead of yours. Use it when someone makes you unlock Nymchat.'));
                 else {
                     parts.push(text('Your duress PIN opens {nym}. Your real identities don\'t show anywhere while it is open.', { nym: st.nym }));
-                    parts.push(text('Open the decoy now and then and chat as it, so it looks lived in. To change its PIN, open it and use Identity Encryption. To get back, enter your real PIN on the unlock screen, or in the key field if the decoy is signed out.'));
+                    parts.push(text('The chats in it are made up, and anyone who knows Nymchat well could recognise them. Open the decoy now and then and chat as it, so it looks lived in. To change its PIN, open it and use Identity Encryption. To get back, enter your real PIN on the unlock screen, or in the key field if the decoy is signed out.'));
                 }
                 parts.push(mode.g);
                 mode.s.addEventListener('change', async () => {

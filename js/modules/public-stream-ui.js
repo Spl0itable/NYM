@@ -24,21 +24,11 @@ Object.assign(NYM.prototype, {
         try { localStorage.setItem(P.LOCAL_KEY, mode); } catch (_) { }
         if (!o.fromSync && typeof this.notePrefChanged === 'function') this.notePrefChanged(P.SETTING);
         if (prev !== mode) {
-            if (mode === 'stream') this._psCloseSearch();
             this._psShown = P.FIRST;
             this._psHold = null;
         }
         this._psApply();
         return true;
-    },
-
-    _psCloseSearch() {
-        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
-        const input = document.getElementById('channelSearch');
-        const wrap = document.getElementById('channelSearchWrapper');
-        const open = !!(wrap && wrap.classList && wrap.classList.contains('active'));
-        if ((open || (input && input.value)) && typeof window.clearSearch === 'function') window.clearSearch('channelSearch');
-        if (wrap && wrap.classList) wrap.classList.remove('active', 'has-value');
     },
 
     _psSection() {

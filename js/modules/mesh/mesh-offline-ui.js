@@ -3,7 +3,7 @@
     const N = () => window.NymMeshNotices;
     const K = () => window.NymMeshLinks;
     const P = () => window.NymMeshProtocol;
-    const DB_NAME = 'nym-mesh-store';
+    const DB_NAME = (window.NymAccounts && typeof window.NymAccounts.pageDb === 'function') ? window.NymAccounts.pageDb('nym-mesh-store') : 'nym-mesh-store';
     const GATEWAY_KEY = 'nym_mesh_gateway';
     const COVER_KEY = 'nym_mesh_cover';
     const GW_SUB = 'mesh-gw-';
@@ -73,6 +73,7 @@
                 events: () => mesh.events.export(),
                 notices: () => mesh.exportNotices(),
                 courier: () => mesh.couriers.export(),
+                faces: () => this._meshExportFaces(),
             };
             for (const kind of due) if (rows[kind]) await kv('readwrite', (s) => s.put(rows[kind](), kind));
         },
@@ -82,6 +83,7 @@
             this._meshSaveTimer = null;
             this._meshSaveDue = null;
             if (this._mesh && this._mesh.events) this._mesh.events.clear();
+            this._meshForgetFaces();
             try { indexedDB.deleteDatabase(DB_NAME); } catch (_) { }
         },
 
@@ -89,10 +91,11 @@
             const mesh = this._mesh;
             if (!mesh || this._meshStoresRestored) return;
             this._meshStoresRestored = true;
-            const [events, notices, courier] = await Promise.all(['events', 'notices', 'courier'].map((k) => kv('readonly', (s) => s.get(k))));
+            const [events, notices, courier, faces] = await Promise.all(['events', 'notices', 'courier', 'faces'].map((k) => kv('readonly', (s) => s.get(k))));
             mesh.events.restore(events);
             await mesh.restoreNotices(notices);
             mesh.couriers.restore(courier);
+            await this._meshRestoreFaces(faces);
         },
 
         meshGatewayOn() {
@@ -269,7 +272,7 @@
         _meshNoticeHidden(n) {
             const a = this._meshNoticeAuthor(n);
             if (a.own) return false;
-            if (this._meshHiddenNotices && this._meshHiddenNotices.has(P().toHex(n.id))) return true;
+            if (this._meshHiddenNotices && this._meshHiddenNotices.has(P().toHex(n.id) + P().toHex(n.authorKey))) return true;
             if (typeof this.isPersonHidden === 'function' && this.isPersonHidden(a.pubkey || '', n.nickname || '')) return true;
             return typeof this.isContentHidden === 'function' && this.isContentHidden({ id: 'mesh-notice-' + P().toHex(n.id), content: n.content, author: n.nickname || '', pubkey: a.pubkey || '', isOwn: false });
         },
@@ -355,60 +358,105 @@
             const mesh = this._mesh;
             const section = (title) => `<div class="nav-title mesh-sec"><span class="nav-title-text">${title}</span></div>`;
             const tile = (i) => `<span class="channel-tile" aria-hidden="true">${icon(ICONS[i], 12)}</span>`;
-            const act = (id, i, name, sub) => `<div class="mesh-row mesh-tappable" role="button" tabindex="0" data-action="${id}">${tile(i)}<span class="mesh-row-text"><span class="mesh-row-name">${name}</span><span class="mesh-row-sub">${sub}</span></span></div>`;
+            const act = (id, i, name, sub) => `<button type="button" class="mesh-act" data-action="${id}" title="${sub}"><span class="mesh-act-icon" aria-hidden="true">${icon(ICONS[i], 18)}</span><span class="mesh-act-name">${name}</span></button>`;
+            const line = (id, i, name, sub) => `<div class="mesh-row mesh-tappable" role="button" tabindex="0" data-action="${id}">${tile(i)}<span class="mesh-row-text"><span class="mesh-row-name">${name}</span><span class="mesh-row-sub">${sub}</span></span></div>`;
             const list = this._meshNoticeList();
-            const rows = list.map((n) => {
+            const card = (n) => {
                 const a = this._meshNoticeAuthor(n);
                 const sos = N().parseSos(n.content);
                 const place = N().noticePlace(n.content);
-                const id = P().toHex(n.id);
+                const id = P().toHex(n.id) + (a.own ? '' : P().toHex(n.authorKey));
                 const who = window.NymSuffix.sqHtml(a.name, a.suffix);
                 const go = place ? `<button type="button" class="mesh-place" data-action="meshOpenPlace" data-lat="${place.lat}" data-lon="${place.lon}">${icon(ICONS.nav, 12)}<span>${esc(this._meshPlaceText(place))}</span></button>` : '';
                 return `<div class="mesh-notice${N().isUrgent(n) ? ' urgent' : ''}" data-notice-id="${id}">
                     <div class="mesh-notice-top"><span class="mesh-notice-who">${who}</span><span class="mesh-notice-age">${esc(this._meshNoticeAge(n))}</span>
                     <button type="button" class="mesh-icon-btn" data-action="${a.own ? 'meshWithdrawNotice' : 'meshHideNotice'}" data-notice-id="${id}" aria-label="${u(a.own ? 'Remove notice' : 'Hide notice')}">${icon(ICONS.close, 14)}</button></div>
                     <div class="mesh-notice-text">${sos ? '<b>SOS</b> ' : ''}${esc(N().noticeWords(sos ? sos.text : n.content))}</div>${go}</div>`;
-            }).join('');
+            };
+            const urgent = list.filter((n) => N().isUrgent(n));
+            const calm = list.filter((n) => !N().isUrgent(n));
             const carrying = mesh && mesh.events ? [...mesh.events.rows.values()].filter((r) => !r.own).length + mesh.couriers.size : 0;
             const helpers = running && mesh.eventCarriers ? mesh.eventCarriers.filter((p) => p.nymCaps & V().CAP_INTERNET).length : 0;
             const box = running && peers.some((p) => (p.nymCaps || 0) & V().CAP_BOX);
-            const map = running && peers.length && typeof mesh.meshEdges === 'function' ? section(u('Mesh map')) + this._meshMapHtml(peers) : '';
+            const map = running && mesh.peerID && typeof mesh.meshEdges === 'function' ? section(u('Mesh map')) + this._meshMapHtml(peers) : '';
             return {
-                notices: section(u('Notices nearby')) + rows +
-                    act('meshOpenSos', 'sos', u('Send an SOS'), u('Alerts every phone in reach, with your place')) +
-                    act('meshOpenNotice', 'pin', u('Pin a notice'), u('Stays up to 7 days, also for late arrivals')),
+                urgent: urgent.map(card).join(''),
+                notices: calm.length ? section(u('Notices nearby')) + calm.map(card).join('') : '',
                 map,
-                carry: section(u('Messages without internet')) +
-                    `<p class="mesh-hint">${u(helpers ? 'Someone nearby has internet and is passing your messages on.' : box ? 'There is a drop box nearby. It keeps messages for up to 6 days and hands them on to people who pass by.' : 'Private messages and groups travel from phone to phone until they arrive.')}</p>` +
-                    act('meshExportPack', 'out', u('Save a mail pack'), carrying ? esc(this.uiText('Carrying {count} for others', { count: carrying })) : u('A file of sealed messages to hand over any way you like')) +
-                    act('meshImportPack', 'in', u('Open a mail pack'), u('Reads your messages and carries the rest')),
-                link: act('meshOpenLink', 'qr', u('Link phones by code'), u('Over the same Wi-Fi or hotspot, no internet needed')),
+                acts: `<div class="mesh-acts">` +
+                    act('meshOpenSos', 'sos', u('Send an SOS'), u('Alerts every phone in reach, with your place')) +
+                    act('meshOpenNotice', 'pin', u('Pin a notice'), u('Stays up to 7 days, also for late arrivals')) +
+                    act('meshExportPack', 'out', u('Save a mail pack'), u('A file of sealed messages to hand over any way you like')) +
+                    act('meshImportPack', 'in', u('Open a mail pack'), u('Reads your messages and carries the rest')) + '</div>' +
+                    `<p class="mesh-hint" id="meshCarryHint">${u(helpers ? 'Someone nearby has internet and is passing your messages on.' : box ? 'There is a drop box nearby. It keeps messages for up to 6 days and hands them on to people who pass by.' : 'Private messages and groups travel from phone to phone until they arrive.')}${carrying ? ' ' + esc(this.uiText('Carrying {count} for others', { count: carrying })) + '.' : ''}</p>`,
+                link: line('meshOpenLink', 'qr', u('Link phones by code'), u('Over the same Wi-Fi or hotspot, no internet needed')),
             };
         },
 
         _meshMapHtml(peers) {
             const mesh = this._mesh;
-            const size = 280;
+            const size = 300;
+            const wide = 360;
+            const caps = (p) => (p && p.nymCaps) || 0;
             const names = new Map(peers.map((p) => [p.peerID, p.nickname || p.peerID.slice(0, 6)]));
             const shown = new Set([mesh.peerID, ...peers.map((p) => p.peerID)]);
             const edges = mesh.meshEdges().filter((e) => shown.has(e.a) && shown.has(e.b));
             const at = new Map(window.NymMeshTopology.layoutMap(mesh.peerID, [...shown].slice(0, 40), edges, size).map((d) => [d.id, d]));
             const esc = (s) => this.escapeHtml(String(s));
-            const lines = edges.filter((e) => at.has(e.a) && at.has(e.b)).map((e) => {
-                const a = at.get(e.a), b = at.get(e.b);
-                return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"${e.mutual ? '' : ' class="weak"'}></line>`;
-            }).join('');
-            const dots = [...at.values()].map((d) => {
-                const self = d.id === mesh.peerID;
-                const name = self ? this.uiText('You') : names.get(d.id) || d.id.slice(0, 6);
-                const p = self ? null : peers.find((x) => x.peerID === d.id);
-                const net = p && p.nymCaps & V().CAP_INTERNET;
-                return `<g class="${self ? 'me' : ''}${net ? ' net' : ''}"><circle cx="${d.x.toFixed(1)}" cy="${d.y.toFixed(1)}" r="${self ? 9 : 7}"></circle><text x="${d.x.toFixed(1)}" y="${(d.y + 20).toFixed(1)}">${esc(Array.from(name).slice(0, 12).join(''))}</text></g>`;
-            }).join('');
+            const f = (n) => n.toFixed(1);
+            const me = at.get(mesh.peerID);
+            const far = [...at.values()].find((d) => d.hops > 0);
+            const hop = far ? Math.hypot(far.x - me.x, far.y - me.y) / far.hops : size * 0.24;
+            const r = at.size > 18 ? 9 : at.size > 9 ? 12 : 16;
             const ys = [...at.values()].map((d) => d.y);
-            const top = Math.min(...ys) - 24;
-            const tall = Math.max(...ys) + 36 - top;
-            return `<div class="mesh-map"><svg viewBox="0 ${top.toFixed(1)} ${size} ${tall.toFixed(1)}" role="img" aria-label="${esc(this.uiText('Map of who hears whom'))}">${lines}${dots}</svg></div>`;
+            let top = Math.min(...ys) - r - 22;
+            let tall = Math.max(...ys) + r + 30 - top;
+            if (tall < 230) { top -= (230 - tall) / 2; tall = 230; }
+            const left = (size - wide) / 2;
+            const reach = Math.hypot(Math.max(me.x - left, left + wide - me.x), Math.max(me.y - top, top + tall - me.y));
+            let rings = '';
+            for (let i = 1; i * hop < reach && i < 12; i++) rings += `<circle class="mm-ring" cx="${f(me.x)}" cy="${f(me.y)}" r="${f(i * hop)}" opacity="${f(Math.max(0.15, 1 - i * 0.2))}"></circle>`;
+            const axis = `<path class="mm-axis" d="M${left} ${f(me.y)}H${left + wide}M${f(me.x)} ${f(top)}V${f(top + tall)}"></path>`;
+            const lines = edges.filter((e) => at.has(e.a) && at.has(e.b)).map((e) => {
+                const [a, b] = at.get(e.a).hops <= at.get(e.b).hops ? [at.get(e.a), at.get(e.b)] : [at.get(e.b), at.get(e.a)];
+                const d = `M${f(a.x)} ${f(a.y)}Q${f((a.x + b.x) / 2 - (b.y - a.y) * 0.12)} ${f((a.y + b.y) / 2 + (b.x - a.x) * 0.12)} ${f(b.x)} ${f(b.y)}`;
+                return e.mutual
+                    ? `<path class="mm-glow" d="${d}"></path><path class="mm-link" d="${d}"></path><path class="mm-flow" pathLength="100" d="${d}"></path>`
+                    : `<path class="mm-link weak" d="${d}"></path>`;
+            }).join('');
+            const dots = [...at.values()].sort((a, b) => b.hops - a.hops).map((d, i) => {
+                const self = d.id === mesh.peerID;
+                const p = self ? null : peers.find((x) => x.peerID === d.id);
+                const box = !!(caps(p) & V().CAP_BOX);
+                const net = !!(caps(p) & V().CAP_INTERNET);
+                const pk = self ? this.pubkey : this._meshLinkedKey(p);
+                const name = self ? this.uiText('You') : names.get(d.id) || d.id.slice(0, 6);
+                const n = self ? r + 3 : r;
+                const x = f(d.x), y = f(d.y);
+                const open = !self && pk ? ` data-action="meshOpenPeer" data-peer-id="${esc(d.id)}"` : '';
+                const face = box
+                    ? `<g transform="translate(${f(d.x - n * 0.6)} ${f(d.y - n * 0.6)}) scale(${(n * 1.2 / 24).toFixed(3)})" class="mm-box">${ICONS.out}</g>`
+                    : `<clipPath id="mm-c${i}"><circle cx="${x}" cy="${y}" r="${n - 1.5}"></circle></clipPath><image href="${esc(this.getAvatarUrl(pk || d.id))}" x="${f(d.x - n)}" y="${f(d.y - n)}" width="${n * 2}" height="${n * 2}" preserveAspectRatio="xMidYMid slice" clip-path="url(#mm-c${i})"></image>`;
+                const globe = net ? `<g class="mm-net" transform="translate(${f(d.x + n * 0.7)} ${f(d.y + n * 0.7)})"><circle r="6"></circle><path d="M-3.4 0H3.4M0-3.4C1.9-1.6 1.9 1.6 0 3.4C-1.9 1.6-1.9-1.6 0-3.4"></path></g>` : '';
+                return `<g class="mm-node${self ? ' me' : ''}${net ? ' net' : ''}"${open}>${self ? `<circle class="mm-ping" cx="${x}" cy="${y}" r="${n}"></circle>` : `<circle class="mm-blip" data-turn="${(Math.atan2(d.x - me.x, me.y - d.y) / (2 * Math.PI)).toFixed(3)}" cx="${x}" cy="${y}" r="${n}"></circle>`}<circle class="mm-disc" cx="${x}" cy="${y}" r="${n}"></circle>${face}<circle class="mm-edge" cx="${x}" cy="${y}" r="${n}"></circle>${globe}<text x="${x}" y="${f(d.y + n + 13)}">${esc(Array.from(name).slice(0, 12).join(''))}</text></g>`;
+            }).join('');
+            const sweep = `<span class="mm-sweep" data-left="${f((me.x - left) / wide * 100)}" data-top="${f((me.y - top) / tall * 100)}"></span>`;
+            const key = peers.some((p) => caps(p) & V().CAP_INTERNET) ? `<span class="mm-key"><i></i>${esc(this.uiText('has internet'))}</span>` : '';
+            return `<div class="mesh-map">${sweep}<svg viewBox="${left} ${f(top)} ${wide} ${f(tall)}" role="img" aria-label="${esc(this.uiText('Map of who hears whom'))}">${axis}${rings}${lines}${dots}</svg>${key}</div>`;
+        },
+
+        _meshMapMotion(root) {
+            const map = root.querySelector('.mesh-map');
+            if (!map) return;
+            const phase = (performance.now() % 6000) / 1000;
+            map.style.setProperty('--mm-t', `-${phase.toFixed(2)}s`);
+            const sweep = map.querySelector('.mm-sweep');
+            sweep.style.left = sweep.dataset.left + '%';
+            sweep.style.top = sweep.dataset.top + '%';
+            for (const b of map.querySelectorAll('.mm-blip')) {
+                const turn = (Number(b.getAttribute('data-turn')) + 1) % 1;
+                b.style.animationDelay = `${(turn * 6 - 6 - phase).toFixed(2)}s`;
+            }
         },
 
         meshOpenPlace(lat, lon) {
