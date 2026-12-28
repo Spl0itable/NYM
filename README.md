@@ -1,292 +1,302 @@
-```
-                                            ##\                  ##\     
-                                            ## |                 ## |    
-#######\  ##\   ##\ ######\####\   #######\ #######\   ######\ ######\   
-##  __##\ ## |  ## |##  _##  _##\ ##  _____|##  __##\  \____##\\_##  _|  
-## |  ## |## |  ## |## / ## / ## |## /      ## |  ## | ####### | ## |    
-## |  ## |## |  ## |## | ## | ## |## |      ## |  ## |##  __## | ## |##\ 
-## |  ## |\####### |## | ## | ## |\#######\ ## |  ## |\####### | \####  |
-\__|  \__| \____## |\__| \__| \__| \_______|\__|  \__| \_______|  \____/ 
-          ##\   ## |                                                     
-          \######  |                                                     
-           \______/                                                      
+<p align="center">
+  <a href="https://web.nymchat.app"><img src="images/readme/nymchat.webp" alt="Nymchat on a desktop and two phones: a geohash channel, a private message with quantum-resistant encryption, and the Bluetooth mesh map" width="100%"></a>
+</p>
 
-```
+<h1 align="center">Nymchat</h1>
 
-# Nymchat - Geohash Mesh Chat
+<p align="center">
+  Chat by place or by topic, with a nym instead of an account.<br>
+  It runs on <a href="https://github.com/nostr-protocol/nostr">Nostr</a> when you're online and on a Bluetooth mesh when you're not.
+</p>
 
-A feature-rich, ephemeral geohash and bluetooth mesh chat client built on the [Nostr](https://github.com/nostr-protocol/nostr) protocol and bridged with [Bitchat](https://bitchat.free) for pseudonymous, temporary messaging. Learn more in the [knowledge base](https://nymchat.app/docs/).
+<p align="center">
+  <a href="https://web.nymchat.app"><img src="https://img.shields.io/badge/Open_the_web_app-0b7a2f?style=for-the-badge&logo=pwa&logoColor=white" alt="Open the web app" height="28"></a>
+  <a href="https://testflight.apple.com/join/k8FS8Mm3"><img src="https://img.shields.io/badge/iOS_TestFlight-1c1c1e?style=for-the-badge&logo=apple&logoColor=white" alt="Join the iOS TestFlight" height="28"></a>
+  <a href="https://play.google.com/store/apps/details?id=com.nym.bar"><img src="https://img.shields.io/badge/Google_Play-1c1c1e?style=for-the-badge&logo=googleplay&logoColor=white" alt="Get it on Google Play" height="28"></a>
+  <a href="https://zapstore.dev/apps/com.nym.bar"><img src="https://img.shields.io/badge/Zapstore-1c1c1e?style=for-the-badge&logo=lightning&logoColor=white" alt="Get it on Zapstore" height="28"></a>
+  <a href="https://download.nostrservices.com/apk/nymchat/app-release.apk"><img src="https://img.shields.io/badge/Android_APK-1c1c1e?style=for-the-badge&logo=android&logoColor=white" alt="Download the Android APK" height="28"></a>
+</p>
 
-## Overview
+<p align="center">
+  <a href="https://github.com/Spl0itable/NYM/releases"><img src="https://img.shields.io/github/v/release/Spl0itable/NYM?label=release&color=0b7a2f" alt="Latest release"></a>
+  <a href="https://github.com/Spl0itable/NYM/actions/workflows/build-provenance.yml"><img src="https://img.shields.io/github/actions/workflow/status/Spl0itable/NYM/build-provenance.yml?branch=main&label=reproducible%20build" alt="Build provenance status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Spl0itable/NYM?color=0b7a2f" alt="License: AGPL-3.0"></a>
+  <a href="https://github.com/Spl0itable/NYM/commits/main"><img src="https://img.shields.io/github/last-commit/Spl0itable/NYM?color=0b7a2f" alt="Last commit"></a>
+  <a href="https://github.com/Spl0itable/NYM/stargazers"><img src="https://img.shields.io/github/stars/Spl0itable/NYM?style=flat&color=0b7a2f" alt="GitHub stars"></a>
+  <a href="#encryption"><img src="https://img.shields.io/badge/post--quantum-ML--KEM--768-7c5cff" alt="Post-quantum: ML-KEM-768"></a>
+</p>
 
-Nymchat, also known as NYM (Nostr Ynstant Messenger), is a Progressive Web App (PWA) and native iOS/Android chat messenger. It uses [Nostr](https://github.com/nostr-protocol/nostr) ephemeral events for channels (kind 20000 for geohash channels and kind 23333 for non-geohash, named channels) and [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) gift-wrapped events (kind 1059) for private messages and group chats. No registration is required. Pick a nym and start chatting, or log in with an existing Nostr account if you want a persistent identity.
+<p align="center">
+  <a href="https://nymchat.app">Website</a> ·
+  <a href="https://nymchat.app/docs/">Knowledge base</a> ·
+  <a href="https://nymchat.app/docs/comparison/">Comparison</a> ·
+  <a href="flutter/CHANGELOG.md">Changelog</a> ·
+  <a href="#verify-build">Verify the build</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
 
-The web app is served as static files plus a set of Cloudflare Pages Functions under `functions/api/`. The Functions act as a privacy proxy for relays and media, generate link previews, run the Nymbot, and store the flair shop and encrypted settings.
+---
 
-![Nymchat Screenshot](https://nymchat.app/images/nymchat-app.png)
+Open Nymchat, pick a nym, and you're in a channel. There is no phone number or email to give, because there is no account: your identity is a key made on your device. Keep it, throw it away, or sign in with a Nostr key you already have.
 
-## Features
+Channels are public. Some are places, like `#9q5` for Los Angeles, and some are topics, like `#bitcoin`. Private messages, group chats and calls are end-to-end encrypted. When the internet is gone, phones pass messages to each other over Bluetooth or a shared Wi-Fi network, on the same mesh that [Bitchat](https://bitchat.free) uses, so the two apps can talk to each other.
 
-### Identity
-- **Ephemeral Identity**: Generate a temporary keypair and pseudonym per session.
-- **Auto-Ephemeral Mode**: Auto-start an ephemeral session without a welcome screen.
-- **Login with a Nostr Account**: Use a persistent identity via a NIP-07 browser extension (Alby, nos2x, and similar), a NIP-46 remote signer, or by entering an nsec.
-- **Optional Identity Encryption**: Encrypt your saved identity's (nsec) private key on a device so it cannot be read from local storage without unlocking. Group chats' ephemeral secret keys are encrypted at rest under the same vault key too. You pick the unlock factor per device: a password, a PIN, a passkey, or a biometric (Face/Touch ID, Windows Hello, Android biometric, or a hardware security key). Passkey and biometric unlock use WebAuthn with the PRF extension to derive the key; password and PIN use PBKDF2. The key stays in memory only for the session and the plaintext key is never written to disk while encryption is on. This is a per-device setting and is not synced, because the unlock factor and the stored key are local to each device, so you enable it separately on each device. After you enable it, the app confirms an unlock right away so you are not locked out if an authenticator turns out not to support PRF. Only a non-sensitive on/off preference syncs across devices, so a new device can offer to set it up too. No password, salt, or credential is ever synced.
+There's a web app and native apps for Android and iOS. All of the code is in this repository.
 
-### Channels
-- **Geohash Channels**: Location-based channels using geohash encoding (kind 20000).
-- **Non-Geohash Channels**: Named topic channels (kind 23333).
-- **Geohash Explorer**: Browse location channels on an interactive globe.
-- **Channel Sharing**: Generate shareable URLs for channels.
-- **Channel Favoriting**: Favorite frequently used channels to the top of the list.
-- **Proximity Sorting**: Sort geohash channels by distance from your location.
+## Contents
 
-### Messaging
-- **Private Messages**: End-to-end encrypted 1:1 PMs using [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) (kind 14 rumor) wrapped in NIP-59 gift wraps.
-- **Private Group Chats**: End-to-end encrypted multi-party group chats via [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) and [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) with rotating ephemeral recipient keys and automatic post-compromise recovery. Each message is individually gift-wrapped per member using one-time pubkeys so relays cannot correlate group membership, timing, or real identities. Groups are capped at 100 members to keep the per-message fan-out bounded.
-- **Group History Sharing**: Owner-controlled option ("Share history with new members", off by default) to give newly added members the group's recent chat history. The member who adds someone forwards up to the last 50 messages in a single encrypted blob to the new member only; forwarded messages are marked as unverified since the original authors' signatures cannot be re-checked.
-- **Group Key Resync**: A client returning after a multi-day offline gap automatically re-exchanges current ephemeral keys with each group (rate-limited), so missed key rotations that expired off relays can't leave members unable to decrypt each other.
-- **Group Invite Links**: Optional shareable invite links for group chats. Joining via link is off by default; the owner turns on "Allow joining via invite link" from the group context menu, after which the link appears there for the owner (and for members too when "allow members to add others" is on). A brand-new user who opens a link is prompted to pick a nym or log in first, then the join resumes automatically. The owner can "Reset Invite Link" to revoke every link shared so far.
-- **Quantum-Resistant Encryption**: Hybrid post-quantum key agreement for PMs, group chats and synced settings between Nymchat users. Automatic, with no setting. Every message's key exchange combines the standard NIP-44 secp256k1 ECDH with [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) (FIPS 203), so both would have to be broken to read it. This defeats "harvest now, decrypt later" — traffic recorded today cannot be decrypted by a future quantum computer. Bitchat users and other Nostr clients are unaffected and keep receiving standard NIP-17.
-- **Forward Secrecy**: PMs and group messages between Nymchat users are locked with an extra hybrid key that changes every day and is deleted after two weeks, so a recorded copy older than that can't be opened even with the long-term keys. Automatic once every device in use supports it. The encrypted history kept on the server for new devices opens with the long-term keys; "Keep Message History On Server" turns it off and deletes it. See [docs/FORWARD-SECRECY-SPEC.md](docs/FORWARD-SECRECY-SPEC.md).
-- **Disappearing Messages**: Optional expiration for DMs with a configurable message time-to-live.
-- **Read Receipts and Typing Indicators**: Optional, with per-scope control (everyone, friends only, or off).
-- **Rich Text**: Markdown for bold, italic, strikethrough, code blocks, and quotes.
-- **Message Threads**: Reply threads in channels, PMs, and group chats. Clicking a message (or its reply-count row) swaps the current view to the thread. On by default and can be disabled in Settings, which restores the classic flat view. Channel replies carry a NIP-10 marked `['e', rootId, '', 'root']` tag so other clients still see a normal message; PM/group replies carry a `['nymthread', rootNymMessageId]` tag inside the encrypted rumor.
-- **Message Reactions**: React to messages with emoji ([NIP-25](https://github.com/nostr-protocol/nips/blob/master/25.md)).
-- **Custom Emoji**: NIP-30 custom emoji pack discovery and rendering.
-- **Polls**: Create and vote on polls in channels.
-- **Message Translation**: Translate received messages on demand.
-- **Auto-Reply**: Set an away message with the `/brb` command.
-- **Image and Video Sharing**: Upload and share images or video.
-- **Peer-to-Peer File Sharing**: Send files directly over WebRTC data channels, with WebTorrent for larger transfers.
+- [What it does](#what-it-does)
+- [How it works](#how-it-works)
+- [Commands](#commands)
+- [Nymbot](#nymbot)
+- [Run it yourself](#run-it-yourself)
+- [Verify Build](#verify-build)
+- [Warrant canary](#warrant-canary)
+- [Contributing](#contributing)
+- [License](#license)
 
-### Bluetooth Mesh (Android, iOS, and Chromium browsers)
-- **Offline Messaging**: A Bluetooth LE mesh carries public channels and private messages with no internet, cell service, or infrastructure. Nearby devices link directly and relay store-and-forward, so a message reaches peers beyond radio range by hopping through the devices between.
-- **Bitchat Bridged**: Wire-compatible with Bitchat, so both apps share one mesh. Noise XX handshakes give per-peer encrypted sessions; announces carry a `nostrLink` so a mesh peer can be matched to its real Nostr identity.
-- **Automatic Transport**: Online sends take the internet route and fall back to Bluetooth when it is unavailable. Peers reachable only over the radio stay on the mesh either way.
-- **Ghost Mode**: An opt-in "anonymity mode" for the mesh. Every identifier an announce carries — the Noise static key (which the peer ID and fingerprint derive from), the Ed25519 signing key, the advertised Bluetooth name, the nickname, and the `nostrLink` — is replaced with a throwaway value and rotated together on a jittered ~15 minute epoch. The `nostrLink` stays real but ephemeral, so peers can still reach the device without anything resolving to the user's npub. Avatar and banner sharing is refused while active, since a repeated image relinks two epochs faster than any key. Retired identities stay decryptable for up to 8 rotations so late replies still arrive, and a conversation started while ghosted is pinned to the mesh for good.
-
-- **Web Bluetooth**: The PWA joins the same mesh from a laptop or desktop on a Chromium browser (Chrome, Edge, Opera, Brave). The wire format is identical to the mobile apps and Bitchat — the same packets, Noise XX sessions, padding, fragmentation and Ghost Mode. The mesh controls are hidden entirely on browsers that cannot run it (Safari, Firefox).
-
-> A browser can only take the Bluetooth central role: it cannot advertise itself, so it joins as a leaf rather than a full peer. You pick each nearby device once through the browser's own device chooser, after which it reconnects on its own; the phones you are linked to relay for you. Two browsers cannot link to each other directly.
-
-> Ghost Mode makes a device much harder to follow across places and sessions. It is not fully anonymous: the Bluetooth hardware address is controlled by the operating system rather than the app, and timing and social patterns remain correlatable.
-
-### Voice and Video Calls
-- **1:1 and Group Calls**: Audio and video calling for private messages and group chats. Call signaling is exchanged over NIP-17 gift wraps and media flows peer-to-peer over WebRTC.
-
-### Lightning Integration
-- **Lightning Zaps**: Send Lightning payments to messages and user profiles ([NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md)).
-- **Lightning Addresses**: Set your Lightning address to receive zaps.
-- **Flair Shop**: Buy cosmetic message styles, nickname flair, avatar rings, and a supporter badge with Bitcoin over Lightning. Items can be gifted or transferred and recovered with a redeem code.
-
-### Moderation & Privacy
-- **User Blocking**: Block unwanted users and channels.
-- **Keyword Filtering**: Block messages containing specific keywords or phrases.
-- **Flood Protection**: Automatic spam prevention.
-- **Image Blur**: Option to blur images from other users until clicked.
-- **Group Roles**: Owners and moderators can kick, ban, unban, promote and demote moderators, and transfer ownership. Role checks run both when sending and on every received moderation event.
-- **Delete account**: Settings → Data & Backup → "Delete account data and wipe device" deletes every saved identity's account data from our servers (including Nymbot credits, purchase records, filed reports and spam-filter records), one identity at a time and each signed by its own key, then wipes the device and confirms "Account data deleted". A signed marker left for each identity makes its other devices wipe it too. Posts already on public relays stay there, and any remaining Nymbot credits are lost.
-- **Panic Wipe**: Press and hold the "Your Nym" section for 2 seconds to immediately destroy all local data on the device. There is no confirmation, so it can be triggered fast. It encrypts every local storage value with a random one-time key that is then discarded, overwrites the values with junk, clears localStorage and sessionStorage, overwrites and deletes all IndexedDB databases, clears the caches, unregisters the service worker, and reloads to a fresh first-run state. A short animation shows the progress. A normal single tap still opens the nick editor. If you also use Identity Encryption, any bytes that survive deletion are ciphertext under a key nobody holds.
-
-### Customization
-- **Multiple Themes**: Bitchat (Multicolor), Matrix Green, Amber Terminal, Cyberpunk, Hacker Blue, and Ghost (B&W).
-- **Chat Layout**: IRC-style or bubble layout, with adjustable text size.
-- **Wallpapers**: Built-in patterns or a custom image.
-- **Notification Sounds**: Classic Beep, ICQ Uh-Oh, MSN Alert, or Silent.
-- **Time Format**: 12-hour or 24-hour display.
-- **Auto-Scroll**: Toggle automatic message scrolling.
-
-## Protocol Implementation
+## What it does
 
 ### Channels
-- Geohash channels: event `kind 20000` with a `['g', geohash]` tag.
-- Named (non-geohash) channels: event `kind 23333` with a `['d', channel]` tag.
-- Tag `['n', nym]` for the nickname.
-- Reactions to channel messages carry a `['k', originalKind]` tag of `20000` or `23333` so the reaction is categorized to the right channel type.
 
-### Private Messages & Group Chats (NIP-17)
-- NIP-17 `kind 14` rumor (message content and metadata) sealed inside NIP-59 `kind 1059` gift wraps.
-- Each gift wrap uses a one-time ephemeral sender key. The `created_at` timestamp is randomized by up to two hours using a cryptographically secure RNG so relays cannot correlate senders, recipients, or timing.
-- Group chats send one gift wrap per member, each individually encrypted to that member's public key.
+- Join a geohash channel to talk to people around a place, or any `#name` to talk about a subject. If a name isn't in use yet, joining it creates it.
+- Find busy places on the geohash explorer, a map with activity, day and night, and the geohash grid.
+- See who is in the channel right now.
+- Sort location channels by distance, keep favorites at the top, and share a channel as a link.
 
-#### Hybrid Post-Quantum Encryption
+### Messages
 
-NIP-44 v2's symmetric layer (ChaCha20 + HMAC-SHA256 + HKDF-SHA256) has adequate post-quantum margins, but the secp256k1 ECDH that produces its 32-byte conversation key does not — Shor's algorithm solves the elliptic-curve discrete logarithm outright, which would expose every message ever encrypted under a recovered key. Nymchat therefore leaves the NIP-44 payload format untouched and replaces only that derivation.
+- Private messages and group chats of up to 100 people, with owners, admins and moderators.
+- Threads, quotes, reactions, polls, edits, custom emoji, GIFs, voice messages and short round video notes.
+- Photos, videos and view-once media. Location, camera model and other hidden details are removed before a file leaves your device.
+- Files up to 2 GB sent straight to the other person's device.
+- Disappearing messages, messages scheduled up to 30 days ahead, and anonymous posts in public channels from a one-time key.
+- Location sharing, once or live, and group events with RSVPs.
+- Translation, when you ask for it. The app itself comes in more than 130 languages.
+- Search across channels, people and messages. On a wide screen, open several chats side by side in columns.
 
-- **Hybrid key agreement**: the conversation key becomes `HKDF-Extract(salt = "nymchat-pq-v1", ecdh_x || mlkem_shared_secret || mlkem_ciphertext || recipient_mlkem_pubkey || sender_pubkey || recipient_pubkey)`. Folding the KEM ciphertext and both public keys into the input — rather than just concatenating the two shared secrets — makes the combiner transcript-binding in the style of X-Wing and Signal's PQXDH, which blocks KEM re-encapsulation attacks. Security is `max(classical, PQ)`: as strong as today's NIP-44 even if ML-KEM is later broken, and quantum-safe if secp256k1 is.
-- **Wire format**: `pq1.<base64url(kem_ciphertext)>.<standard NIP-44 v2 payload>`, used identically at both the seal (`kind 13`) and gift wrap (`kind 1059`) layers. The ciphertext rides in the content rather than a tag, so the event's tag surface stays byte-identical to vanilla NIP-17 and relay filters are unaffected.
-- **Capability announcement**: every Nymchat client publishes a signed, replaceable `kind 30078` event tagged `nym-pq` with a NIP-40 expiration, carrying an ML-KEM-768 public key only when post-quantum is possible and enabled. Its *presence* is unforgeable proof the pubkey runs Nymchat; the key's presence separately signals post-quantum. Holding a peer's valid announcement *is* the negotiation — there is no in-band capability exchange and therefore no downgrade surface.
-- **Bitchat wrap suppression**: the Bitchat-format wrap exists to reach a peer who might be running Bitchat. A live announcement proves they are not, so it is dropped and only the post-quantum message is sent. A peer with **no** announcement receives both formats exactly as before, so no send can become undeliverable on an inference — which is why this keys on the signed announcement rather than inferring the client from public channel activity, where being wrong means sending someone a message their app cannot open, with no error and no retry. This is automatic and has no setting.
-- **Deterministic keys**: the ML-KEM keypair derives from the `nsec` via HKDF, so there is nothing new to back up and every device sharing an identity derives the same key — which is what makes a single replaceable announcement per identity correct.
-- **Group chats**: because fan-out already builds an independent wrap per member, a group can mix post-quantum and classical recipients with no protocol change. The classical leg still encrypts to the member's rotating ephemeral pubkey (preserving the metadata protection below) while the KEM leg encapsulates to their identity key, so no new per-message tags are added. A group message is only reported as quantum-resistant when *every* member received a post-quantum wrap.
-- **Self-addressed copies**: on an nsec login, the copy of every message kept for your own other devices is post-quantum too, as is the D1 archive behind it — otherwise the archive would be the weakest link, readable by anyone who breaks secp256k1 regardless of how the outbound copy was sealed. The same applies to synced settings, which travel as self-addressed gift wraps of the same shape and carry the conversation list, the group ephemeral keys and the history categories. A settings category close to the 65000-byte relay frame limit falls back to NIP-44 rather than going unpublished, since losing the sync would be a worse trade than losing the post-quantum layer.
-- **Fallback**: a post-quantum wrap *replaces* the classical one rather than accompanying it — sending both would hand an attacker the weaker copy. Peers without an announcement (Bitchat, other Nostr clients, older Nymchat builds) receive standard NIP-17, unchanged.
-- **Scope**: this protects **confidentiality, not authentication**. Event signatures are still secp256k1/Schnorr, so an adversary who already possessed a cryptographically relevant quantum computer could forge one. What the hybrid exchange defeats is harvest-now-decrypt-later, which is the threat that exists today. This is the same posture as Signal's PQXDH.
-- **Requirements**: sending and receiving have different requirements, and the difference is what browser-extension (NIP-07) and remote-signer (NIP-46) logins can do. A NIP-17 message is a *seal* under the identity key inside a *wrap* under a throwaway key the client generates on every send. Only the seal needs the signer, so those logins hybridize the **wrap** — which is the layer that matters, because the wrap is what a recorder stores and reaching the seal means breaking it first. **Receiving** works too: the ML-KEM keypair derives from the account's post-quantum root, which the device holds itself, so the client strips the post-quantum layer locally and only the inner NIP-44 goes to the signer. A signer login therefore announces its own key and sends and receives in the layered format. Group messages sealed to its rotating group key open entirely on the device, without the signer. What a signer login cannot do is exchange PMs with Bitchat over Nostr: Bitchat's PM format needs raw ECDH with the identity key, which neither NIP-07 nor NIP-46 offers. Such a PM is reported once per session instead of being dropped silently, and a PM to a peer who may be on Bitchat says that only the standard copy was sent. Logging in with the nsec on the device lifts this.
-- **Copies addressed to yourself are the exception**: self-wraps, the D1 archive and synced settings are addressed to *us*, so encrypting them post-quantum from a login that cannot decapsulate would lock that device out of its own history. The sharp edge is that a second device holding the nsec may already have announced a key for the same npub — so the key exists and looks usable. The self-key accessor asks the receive-side question rather than the key-exists one.
-- **Migration**: unconditional — there is no user setting, only a read-only status line under Privacy & Security. It is all-or-nothing per identity, since once a key is announced other clients encrypt to it, so a second device on the same npub running an older build stops receiving messages until it updates. That device publishes no announcement and is therefore undetectable, so upgrades show a one-time informational notice. `nym_pq_mode` remains an undocumented storage escape hatch, never written by the app, so a field bug can be defused without an emergency release.
-- **Cost**: a post-quantum wrap is ~3.6 KB larger per recipient than a classical one, so a 100-member group send grows by roughly 360 KB.
+### Without the internet
 
-The implementation is verified against the official NIST ACVP vectors for ML-KEM-768, and the PWA and Flutter apps are held to a shared, committed test fixture so the two can never silently diverge.
+- Phones find each other over Bluetooth, or over a Wi-Fi network or hotspot they share. Messages hop through the phones in between, up to seven hops.
+- If the person you're writing to isn't in range, other Nymchat phones carry your sealed message until they meet someone closer. They can't open it. Private and group messages are carried for up to 3 days.
+- One phone with a signal can post for everyone around it and bring back their messages.
+- Voice calls work over Bluetooth in the mobile apps. Video needs both people on the same Wi-Fi or hotspot.
+- Send an SOS with your location to every phone in reach, or pin a notice for people who turn up later. An SOS doesn't contact emergency services.
+- Save the messages your phone is carrying to a file (a "mail pack") and hand it over on a memory card, or leave an old phone plugged in somewhere as a drop box.
+- Ghost Mode swaps every identifier your radio announces about every 15 minutes, so you're harder to follow. It isn't full anonymity: the phone's operating system controls the Bluetooth address, not the app.
 
-#### Enhanced Group Chat Security
-Nymchat group chats go beyond standard NIP-17 with rotating ephemeral recipient keys to reduce timing-based metadata attacks.
-
-- **Timing-Attack Resistance**: In standard NIP-17, an observer watching relay traffic can see N gift wraps appear at once to N different pubkeys and infer group membership. Nymchat reduces this by rotating recipient pubkeys on every message. Each member generates a fresh ephemeral keypair when they send, advertises the new public key inside the encrypted rumor (`ephemeral_pk` tag), and all future messages to that member are addressed to their ephemeral key instead of their real pubkey. To an outside observer, every message appears to go to and from never-before-seen one-time pubkeys with no link to real identities.
-- **Post-Compromise Recovery**: If a device is compromised, the user simply sends a new message. The fresh random ephemeral keypair advertised inside the encrypted rumor (`ephemeral_pk` tag) automatically replaces the old key for all group members, with no out-of-band resync needed.
-
-### Reactions & Zaps
-- Reaction events `kind 7` (NIP-25) with a `['k', originalKind]` tag for categorization.
-- Lightning zaps `kind 9735` (NIP-57) with invoice generation and payment tracking.
+The web app can join the Bluetooth mesh from Chrome, Edge, Opera or Brave. Browsers can't advertise themselves over Bluetooth, so a browser has to connect to a phone. It can also link to another device by scanning a code, in any browser with a camera.
 
 ### Calls
-- Call setup and signaling are carried inside NIP-17 gift wraps. Audio and video media then flow directly between peers over WebRTC.
 
-## Available Commands
+Voice and video, one to one or in a group, sent directly between devices over WebRTC. You can make a call link for someone who isn't in the chat, and you admit each person who opens it.
 
-**Basic Commands:**
-- `/help` - Show available commands
-- `/join <channel>` - Join a channel (e.g. /join #9q5)
-- `/j` - Shortcut for /join
-- `/pm <nym>` - Open a 1:1 private message (e.g. /pm nym or /pm nym#xxxx)
-- `/nick <nym>` - Change your nym
-- `/who` - List online nyms in the current channel
-- `/w` - Shortcut for /who
-- `/clear` - Clear chat messages
-- `/leave` - Leave the current channel or group chat
-- `/quit` - Disconnect from Nymchat
+### Money
 
-**Group Chat Commands:**
-- `/group @user1 @user2 [name]` - Create a new private group
-- `/invite @nym` - In a channel: invite a user to the channel. In a group chat: add a new member
-- `/addmember @nym` - Add a member to the current group chat
-- `/groupinfo` - Show members of the current group
-- `/leave` - Leave and remove yourself from the current group chat
+- Zap a message or a person over Lightning. Link your own wallet with Nostr Wallet Connect to pay in one tap.
+- Keep up to 100,000 sats in an ecash pocket, at a mint you choose, and send them in private chats or to people nearby with no internet. The mint holds the bitcoin, so treat it like cash in your pocket.
+- Lightning invoices pasted into a message turn into a card you can pay.
+- The flair shop sells cosmetic styles for your messages and nickname. No feature is locked behind it.
 
-**Group Moderation Commands:**
-- `/kick @nym` - Remove a member from the current group
-- `/ban @nym` - Ban a member from the current group
-- `/unban @nym` - Lift a ban
-- `/addmod @nym` - Promote a member to moderator
-- `/removemod @nym` - Demote a moderator
-- `/transferowner @nym` - Transfer ownership of the group
+### Privacy and safety
 
-**Moderation Commands:**
-- `/block [nym|#channel]` - Block a user or channel
-- `/unblock <nym|#channel>` - Unblock a user or channel
+- Relays see Nymchat's proxy and not your IP address. The proxy does see it, so the mobile apps also have Tor built in (Android 8 or iOS 16 and later), and the web app works in Tor Browser.
+- Decoy Traffic sends fake messages at random times, so someone watching your connection has a harder time telling when you wrote a real one.
+- Lock your key with a password, PIN, passkey or fingerprint. You can also lock single chats.
+- A duress PIN opens a decoy identity, and can erase the real ones.
+- Hold your nym for two seconds to wipe the app. There is no confirmation, so be careful with it. You can have it wipe your other devices too.
+- A dead man's switch can send messages you wrote in advance, or delete your data, if you stop opening the app.
+- Block people, channels and words. Images from strangers stay blurred until you tap them.
+- Delete everything our server holds about you from inside the app.
 
-**Social Commands:**
-- `/slap <nym>` - Slap someone with a trout
-- `/hug <nym>` - Give a warm hug
-- `/me <action>` - Action message (e.g. /me is coding)
-- `/shrug` - Send a shrug
-- `/brb <message>` - Set an away message
-- `/back` - Clear the away message
-- `/poll` - Create a poll
+Tor, Decoy Traffic, the duress PIN and the dead man's switch are off until you turn them on.
 
-**Formatting Commands:**
-- `/bold <text>` or `/b` - Send bold text
-- `/italic <text>` or `/i` - Send italic text
-- `/strike <text>` or `/s` - Send strikethrough text
-- `/code <text>` or `/c` - Send a code block
-- `/quote <text>` or `/q` - Send quoted text
+### Looks
 
-**Lightning Commands:**
-- `/zap <nym>` - Send a Lightning zap to a user profile
+Six themes, each in light and dark. Chat bubbles or IRC-style lines. Wallpapers, text size, and notification sounds that include the ICQ "uh-oh" and a dial-up modem.
 
-**Channel Commands:**
-- `/share` - Share the current channel URL
+## How it works
+
+| | Event | Tags |
+| --- | --- | --- |
+| Geohash channel | `kind 20000`, ephemeral | `['g', geohash]`, `['n', nym]` |
+| Named channel | `kind 23333`, ephemeral | `['d', channel]`, `['n', nym]` |
+| Private and group messages | `kind 14` inside a `kind 13` seal inside a `kind 1059` gift wrap ([NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md), [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md)) | |
+| Reactions | `kind 7` ([NIP-25](https://github.com/nostr-protocol/nips/blob/master/25.md)) | `['k', originalKind]` |
+| Zaps | `kind 9734` / `9735` ([NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md)) | |
+
+The [protocol page](https://nymchat.app/docs/protocol/) lists every event kind and NIP in use.
+
+The web app is static files plus Cloudflare Pages Functions in `functions/api/`. The functions proxy relays and media, make link previews, run Nymbot and the flair shop, and store encrypted settings and message archives. Every channel message is a signed Nostr event, so other clients can read and answer it.
+
+### Encryption
+
+Each private message is wrapped with a key used only once, and its timestamp is moved back by up to two hours. A relay sees that something arrived for a public key. It doesn't see who sent it, or exactly when.
+
+Between Nymchat users there is more. None of it needs switching on, and people on Bitchat or other Nostr apps keep getting plain NIP-17.
+
+- Every message has a second key exchange, [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final), around the usual NIP-44 encryption. Someone recording traffic now for a future quantum computer would have to break both.
+- The outer layer uses a key that changes every day and is deleted after two weeks. After that, a saved copy can't be opened, even with your long-term keys. Strict Forward Secrecy cuts it to two days and keeps no history on the server.
+- Group messages go to one-time keys that rotate with every message you send, so relays can't work out who is in the group.
+
+<details>
+<summary><b>Details for people who read crypto code</b></summary>
+
+<br>
+
+**Post-quantum layer.** The message is encrypted with NIP-44 v2 as usual. The result is encrypted again with ChaCha20-Poly1305, using a key derived by HKDF-SHA256 from a fresh ML-KEM-768 encapsulation. Both public keys, the ML-KEM ciphertext and the recipient's ML-KEM key go into the derivation and the associated data, so a layer can't be moved to another message. The payload is `pq2.<base64url(ciphertext)>.<base64url(sealed NIP-44 payload)>`. Because the inner part is an ordinary NIP-44 operation, browser extensions (NIP-07) and remote signers (NIP-46) can take part too. Older messages in the `pq1.` format stay readable.
+
+**Where the ML-KEM key comes from.** From 32 random bytes made once per identity and shown as a `nympq1…` code beside your nsec. It isn't derived from the nsec: a quantum computer that recovered your nsec from your public key would then have both halves. To read new messages on another device, paste the code there once.
+
+**Forward secrecy.** The gift wrap uses `pq3.<day>.<ciphertext>.<sealed payload>`, which mixes ML-KEM-768 and secp256k1 ECDH against that day's keys. Day keys come from a one-way chain, so a device can move forward and never back. The chain starts from random bytes and is shared only between your own devices, encrypted. It becomes active once every device you used in the last 30 days supports it.
+
+**Finding out who supports it.** Each client publishes a signed `kind 30078` event tagged `nym-pq` that carries its keys and expires after a week. If you hold a valid one for someone, you use it. If you don't, the message goes out as standard NIP-17. A relay that hides the announcement can cost you the extra layers but can't swap in another key.
+
+**Groups.** Every member gets their own wrap, so one group can mix people with and without post-quantum support. A message only shows the purple shield when every member got it that way. Sending also hands out a fresh key for you inside the encrypted message, which locks out someone who had copied the old one.
+
+**What it doesn't cover.** Signatures are still secp256k1. This protects what you wrote, and doesn't stop someone with a working quantum computer from forging a signature. A post-quantum wrap is a few kilobytes bigger than a normal one, for each recipient.
+
+**Server history.** So that a new device can load old messages, the server keeps an encrypted copy that opens with your long-term keys. Turn off Keep Message History On Server to delete it and stop keeping it.
+
+ML-KEM is tested against the NIST ACVP vectors, and the web and mobile apps are tested against the same shared fixtures. More in the knowledge base: [quantum resistance](https://nymchat.app/docs/post-quantum/), [private messages](https://nymchat.app/docs/private-messages/), [group chats](https://nymchat.app/docs/groups/).
+
+</details>
+
+### The mesh
+
+Nymchat speaks Bitchat's Bluetooth LE protocol byte for byte: the same service, packets, Noise XX sessions and hop limit. A signed `nostrLink` in the announcement lets the app recognize someone nearby as the person you know from Nostr. Private and group messages between Nymchat devices cross the mesh as the same sealed event a relay would get, with the same encryption. The [mesh page](https://nymchat.app/docs/mesh/) explains what carriers can and can't learn.
+
+## Commands
+
+Type `/` in any chat to get the list, or `/help`.
+
+<details>
+<summary><b>All slash commands</b></summary>
+
+<br>
+
+| Command | What it does |
+| --- | --- |
+| `/join #channel`, `/j` | Join a channel, for example `/join #9q5` |
+| `/who`, `/w` | List who is active in the channel |
+| `/share` | Copy a link to the channel |
+| `/poll` | Make a poll |
+| `/pm nym` | Open a private message. Use `/pm nym#a1b2` if two people share a name |
+| `/invite @nym` | Invite someone to the channel, or add them to the group |
+| `/leave` | Leave the channel or group |
+| `/block`, `/unblock` | Block or unblock a nym or a `#channel` |
+| `/search` | Search this chat |
+| `/clear` | Clear the chat from view |
+| `/nick name` | Change your nym |
+| `/me action` | Send an action, for example `/me is compiling` |
+| `/brb message`, `/back` | Set an away message that replies for you, and clear it |
+| `/zap nym` | Zap someone |
+| `/slap nym`, `/hug nym` | Trout, or a hug |
+| `/quit` | Disconnect |
+
+**Groups**
+
+| Command | What it does | Who can |
+| --- | --- | --- |
+| `/group @a @b [name]` | Start a group | Anyone |
+| `/addmember @nym` | Add someone | Owner and admins, or members if allowed |
+| `/groupinfo` | List the members | Anyone |
+| `/kick`, `/ban`, `/unban` `@nym` | Remove, ban, lift a ban | Owner, admins, moderators |
+| `/addmod`, `/removemod` `@nym` | Change moderators | Owner, admins |
+| `/addadmin`, `/removeadmin` `@nym` | Change admins | Owner |
+| `/transferowner @nym` | Hand over the group | Owner |
+
+**Formatting**
+
+| Command | Sends |
+| --- | --- |
+| `/bold`, `/b` | `**text**` |
+| `/italic`, `/i` | `*text*` |
+| `/underline`, `/u` | `__text__` |
+| `/strike`, `/s` | `~~text~~` |
+| `/spoiler` | `\|\|text\|\|` |
+| `/subtext` | `-# text` |
+| `/code`, `/c` | A code block |
+| `/quote`, `/q` | `> text` |
+| `/timestamp` | A date and time shown in each reader's own time zone |
+
+</details>
 
 ## Nymbot
 
-Nymbot is a built-in AI-powered chat bot that responds to `?` commands in any channel. You can also mention **@Nymbot** in a message, or quote-reply to a Nymbot response to continue a conversation.
+Nymbot is the AI bot that lives in the app. In a channel, start a message with `?`, mention `@Nymbot`, or reply to one of its messages. That's free, and everyone in the channel sees the answer.
 
-You can also have a private, end-to-end encrypted 1:1 chat with Nymbot. Private replies are a paid feature funded with credits you buy over Lightning. Type `?balance` to see your credit balance, `?buy` to purchase more, and `?gift @nym` to gift credits to someone else.
+You can also talk to it in a private, encrypted chat, which you pay for with credits bought over Lightning. Standard credits cost 10 sats each and pick a model for you. Pro credits cost 100 sats each and let you choose one, from Anthropic, OpenAI, Google, xAI and others. `?model` lists them with prices. It can look at pictures, make them with `?image` and read text aloud with `?speak`.
 
-The private chat has two tiers. **Standard** replies are auto-routed to the best model for each task and spend standard credits (10 sats each). **Pro** lets you pin every reply to a specific frontier model — Claude Fable 5, Claude Opus 5, Claude Sonnet 5, Claude Haiku 4.5, GPT-5.6 Sol, GPT-5.4 mini, Gemini 3.1 Pro, Gemini 3.6 Flash, Grok 4.6, Kimi K3, Qwen 3.5, or MiniMax M3, and paid with separate Pro credits (100 sats each; replies cost a per-model base of 1–2 credits and scale with reply length, up to a per-model maximum — the maximum is reserved per message and only the actual cost is charged). Pick a model with `?model <name>`, switch back with `?model off`, and buy Pro credits via the Standard/Pro switch in the `?buy` modal.
+`?anon` moves the private chat to a throwaway key that Nymbot can't connect to your nym. Your credits move over as blind vouchers, so the payment doesn't connect them either.
 
-When a reasoning model shows its chain of thought (the standard tier's reasoning route, or a Pro model that exposes it), the private chat shows it as a collapsed "💭 Reasoning" section above the reply that you can tap to read.
+Nymbot also has its own app at [nymbot.ai](https://nymbot.ai). It only runs on our servers, so a copy of Nymchat that you host yourself won't have it.
 
-The private chat can also generate media. `?image <description>` sends back a generated picture and `?speak <text>` sends back a spoken voice clip, both charged per generation rather than per reply length: 5 standard credits for an image and 3 for a voice clip. With a Pro model selected you can pick a frontier generator with `?image --model <name> <description>` — Nano Banana Pro, Nano Banana 2, Imagen 4, FLUX 2 Max, FLUX 2 Pro, Seedream 5 Pro, GPT Image 2, Grok Imagine, or Recraft v4 Pro — for 2–3 Pro credits depending on the generator, and `?image models` lists them with prices for free. You can also send Nymbot a picture: when the model you're on can see (all the Claude, GPT, Gemini, Grok and Kimi Pro models, or the creative and translation routes on standard), it receives the actual image and can describe it or answer questions about it.
+<details>
+<summary><b>All bot commands</b></summary>
 
-### Anonymous Mode
+<br>
 
-The private chat is end-to-end encrypted, but Nymbot still knows *which pubkey* is talking to it — its credit row, its thread, and its own archived copy of the conversation are all keyed to you, so anyone holding the bot's private key could read that off. Turn on the **Anon** chip in the chat header (or type `?anon`) and the whole conversation moves onto a throwaway keypair generated on your device, the same trick group chats use for their rotating recipient keys. Nymbot bills that key, answers it, archives it, and never learns your nym; replies stay hybrid post-quantum, and receipts, typing indicators, reactions and edits to Nymbot are suppressed so nothing puts your real signature beside the thread.
+| Command | What it does |
+| --- | --- |
+| `?ask question` | Ask anything. It can see recent messages in the channel |
+| `?summarize` | Sum up the discussion |
+| `?define word` | Look up a word |
+| `?translate text` | Translate, with the language detected for you |
+| `?news` | Headlines |
+| `?trivia [category]` | `general`, `history`, `science`, `crypto` or `nostr` |
+| `?wordplay [mode]` | `wordle`, `anagram` or `scramble` |
+| `?riddle`, `?joke` | One of either |
+| `?flip`, `?8ball question`, `?pick a b c` | Let chance decide |
+| `?math`, `?units 10 km to mi` | Calculate and convert |
+| `?time`, `?btc` | UTC time, Bitcoin price |
+| `?who`, `?top`, `?last [N]`, `?seen nym` | Who is here, busy channels, recent messages, when someone was last around |
+| `?about`, `?nostr`, `?changelog [version]` | About the app, a Nostr tip, release notes |
+| `?help` | The list, inside the app |
 
-Credits reach the throwaway key as blind vouchers rather than a transfer, which would recreate the link: your client blinds a random secret, the worker debits your nym and signs what it cannot see, and the throwaway key later presents the unblinded voucher for the worker to verify and credit with nothing to match it against. Every signature carries a DLEQ proof the client checks before spending. You can also just buy credits straight onto the throwaway key with `?buy`. `?transfer` and `?gift` stay on your real nym, since both are about your named account, and credits on a throwaway key live and die with it — it is stored under your identity encryption and synced across your devices.
+In the private chat:
 
-### Bot Commands
+| Command | What it does |
+| --- | --- |
+| `?balance`, `?buy` | See and buy credits |
+| `?model [name\|off]` | Pick a Pro model, or go back to standard |
+| `?image description` | Make a picture. `?image models` lists the generators |
+| `?speak text` | Make a voice clip, up to 800 characters |
+| `?gift @nym`, `?transfer @nym` | Give someone credits, or your whole balance |
+| `?anon` | Switch to a throwaway key |
 
-**AI & Knowledge:**
-- `?ask <question>` - Ask the AI anything (also triggered via `@Nymbot <question>`)
-- `?define <word>` - Look up a word's definition, part of speech, and example usage
-- `?translate <text>` - Translate text (auto-detects language; English translates to Spanish)
-- `?news` - Latest breaking news headlines
+</details>
 
-**Games & Fun:**
-- `?trivia [category]` - Trivia questions (categories: general, history, science, crypto, nostr)
-- `?joke` - Random tech or Bitcoin themed joke
-- `?riddle` - Random riddle (reply to answer)
-- `?wordplay [mode]` - Word games (modes: wordle, anagram, scramble; reply to guess)
-- `?roll [NdN]` - Roll dice (e.g. `?roll 2d6`; default 1d6)
-- `?flip` - Flip a coin
-- `?8ball <question>` - Magic 8-ball
-- `?pick <option1> <option2> ...` - Randomly pick from a list of options
+## Run it yourself
 
-**Utility:**
-- `?math <expression>` - Calculate a math expression
-- `?units <value> <from> to <to>` - Unit converter (e.g. `?units 10 km to mi`)
-- `?time` - Current UTC time and Unix timestamp
-- `?btc` - Current Bitcoin price
+You need Node 22 or newer for the web app.
 
-**Channel Activity:**
-- `?who` - Who is active in the current channel
-- `?summarize` - Summary of the current channel discussion
-- `?top` - Top channels by recent message activity
-- `?last [N]` - Last N messages across channels (default 10, max 25)
-- `?seen <nym|@mention|pubkey>` - Where and when a nym was last seen
+```sh
+git clone https://github.com/Spl0itable/NYM
+cd NYM
+npm ci
+npm run build
+python3 -m http.server 8080 -d dist
+```
 
-**Credits (private Nymbot chat):**
-- `?help` - Free local guide to standard premium vs Pro, credits, and all commands
-- `?balance` - Show your standard and Pro credit balances
-- `?buy` - Buy credits over Lightning (Standard/Pro switch)
-- `?model [name|off]` - Pick a Pro frontier model for replies, or switch back to standard routing
-- `?gift @nym` - Gift credits to another user
-- `?transfer @nym` - Transfer your credits (standard and Pro) to another user
-- `?anon` - Chat from a throwaway key Nymbot can never link to your nym
+Then open http://localhost:8080. Without the Cloudflare functions the app connects to relays directly, so they see your IP address, and Nymbot, the shop and link previews are missing.
 
-**Info:**
-- `?help` - List all available bot commands
-- `?about` - About Nymchat
-- `?nostr` - Random Nostr protocol tips
-
-### Conversational AI
-
-Nymbot is context-aware. When you use `?ask` or `?summarize`, the bot receives the recent channel messages and active user list, so it can answer questions about the current conversation, reference what users said, and summarize discussions.
-
-Quote-reply to any Nymbot response to continue the conversation. The bot carries context from the reply chain (up to six messages of history). You can also quote any message and mention `@Nymbot` to ask the AI about it.
-
-Nymbot also works inside message threads. Open a thread on a Nymbot message and a plain reply continues that conversation — no `?` prefix or `@Nymbot` mention needed — and Nymbot answers inside the thread, tagging its reply with the same NIP-10 `['e', rootId, '', 'root']` marker other channel replies use. The whole thread is sent as the bot's context, so a game started in a thread (`?trivia`, `?wordle`, `?riddle`, `?anagram`) keeps its state there instead of losing it to the flat channel. In a thread rooted on someone else's message, `?commands` and `@Nymbot` mentions still work and are answered in the thread; Nymbot only replies unprompted once it is already the thread's last speaker.
-
-## Mobile App (iOS & Android)
-
-Nymchat is also available as an open source Flutter app for iOS and Android. The source code is in the [`flutter/`](flutter/) directory. The Android APK can be downloaded directly from [download.nostrservices.com](https://download.nostrservices.com/apk/nymchat/app-release.apk) or from the [Zapstore](https://zapstore.dev/apps/com.nym.bar).
-
-`flutter/` holds only what builds the app: `lib/`, the `android/` and `ios/` projects, `web/`, `assets/` and the pubspec. It is a release copy of the Flutter app's own repository, refreshed with `node scripts/sync-flutter.mjs <path to the Flutter app>`, which copies the app files and removes everything else. Tests, internal docs, store listings, build scripts and signing keys stay out of it.
+The Android and iOS app is a Flutter project in [`flutter/`](flutter/).
 
 ## Verify Build
 
-The deployed web app is built deterministically, so anyone can confirm that the code running at the live site is exactly what is published in this repository.
+The web app builds the same way every time, so you can check that the site is running the code in this repository.
 
-How it works:
+Open **About** in the app. It downloads each file it is running, hashes it in your browser, works out a single `bundleHash` from the result, and looks that hash up in the attestations that [GitHub Actions](../../actions/workflows/build-provenance.yml) signs for every commit here. Since the hash comes from the files and not from anything the site claims, a modified site can't vouch for itself.
 
-- `npm run build` emits `dist/build-manifest.json` containing the source `commit`, a `sha256-` hash of every served HTML/JS/CSS asset, and a single `bundleHash` over that asset set, plus `dist/bundle-hash.txt` holding just the `bundleHash`. The output depends only on source content (`builtAt` is the commit time, not the build time), so reproducible rebuilds of the same commit are byte-identical.
-- The [Build provenance](../../actions/workflows/build-provenance.yml) GitHub Action independently rebuilds each commit, prints the `bundleHash` to the run summary, and signs build-provenance attestations for `bundle-hash.txt` and the manifest.
-- The app's **About** dialog re-fetches each running asset, hashes it in the browser with the Web Crypto API, and compares against the manifest. It then recomputes the `bundleHash` from those locally computed hashes — not from the manifest's claims — and looks it up in this repository's signed attestations via the GitHub API, so a deployment cannot simply vouch for itself with its own manifest. It shows `✓ Verified official app (n/n)` only when every asset matches, the recomputed `bundleHash` is attested by this repository, **and** the page is served from the official domain; a byte-identical mirror on another domain shows `⚠ Verified build · not the official app` (a warning the mirror cannot remove without failing verification), a deployment serving modified files or a self-made manifest shows `✗ Mismatch` or `✗ Unofficial build`, and `⚠ Provenance unreachable` appears when the GitHub API cannot be reached.
+| About says | Meaning |
+| --- | --- |
+| ✓ Verified official app | Every file matches a signed build, on the official domain |
+| ⚠ Verified build · not the official app | The same code, hosted by someone else |
+| ✗ Mismatch or Unofficial build | Files were changed, or no signed build matches |
+| ⚠ Provenance unreachable | GitHub couldn't be reached to check |
 
-To verify a running build yourself:
+To check it without trusting the app:
 
 ```sh
 git clone https://github.com/Spl0itable/NYM
@@ -296,83 +306,42 @@ npm ci
 npm run build   # prints "Build hash: <bundleHash>"
 ```
 
-The printed `bundleHash` should match both the hash shown in the app's About dialog and the one in that commit's Build provenance run summary. You can also verify the signed attestation with the GitHub CLI:
+The hash should match the one in the About dialog and in that commit's Build provenance run. You can check the signature too:
 
 ```sh
 gh attestation verify dist/build-manifest.json --repo Spl0itable/NYM
 ```
 
-### Android
+<details>
+<summary><b>Android and iOS</b></summary>
 
-The Android app cannot check itself the way the web app does. What runs on the device is AOT-compiled machine code, not the Dart in [`flutter/`](flutter/), and no computation available on the device relates one to the other.
+<br>
 
-What Android *does* expose is the installed APK itself, at `ApplicationInfo.sourceDir`. That makes the same shape of proof available — hash the artifact locally, compare against a hash the developer published and signed — and the published half already exists: the [Zapstore listing](https://zapstore.dev/apps/com.nym.bar). Publishing with `zsp` emits a NIP-82 **kind 3063 Software Asset** event per release, signed with the publisher's Nostr key, carrying the APK's SHA-256 in its `x` tag and the signing certificate's SHA-256 in `apk_certificate_hash`.
+**Android.** The app hashes its own APK and compares it with the hash published for that release on [Zapstore](https://zapstore.dev/apps/com.nym.bar). That listing is a signed Nostr event (`kind 3063`), and the app only accepts it from our publisher key. About shows the APK hash and the certificate hash so you can repeat the check elsewhere: run `sha256sum` on the downloaded APK and compare it with the `x` tag of the event on `relay.zapstore.dev`. `keytool -printcert -jarfile <apk>` prints the certificate hash.
 
-So the app's **About** dialog reads that event rather than a manifest of its own:
+**Google Play.** This can't be checked. Google signs the app again and builds a different file for each device, so there is no published hash to compare. The app tells you so. Install the APK if you want to verify it.
 
-- It hashes the APK it is running from, opens a one-shot connection to `wss://relay.zapstore.dev`, asks for the kind-3063 assets for `com.nym.bar`, and keeps only those whose Schnorr signature checks out against the **pinned publisher pubkey**. That pin is load-bearing: the relay is public, so anyone can publish an event claiming any hash, and an unpinned lookup would accept whatever was written last.
-- It compares the local hash against every published asset — a release built with `--split-per-abi` publishes one per ABI and any of them is a legitimate install. The hash decides, not the version string: a publisher's `version` tag is what they typed, while the hash is what the bytes are.
-- It shows **Verified official build** on a match, and **Unrecognized build** only when the publisher *did* release this version and the bytes differ. A version with no published asset yet — the ordinary case for a build newer than the listing — reads as **No published hash yet**, not as a fault.
-- The panel prints the APK hash and the signing certificate hash so a reader can repeat both halves off-device.
+**iOS.** This can't be checked either. Apple encrypts every download separately. If you want verified code on an iPhone, use the web app.
 
-There is nothing extra to publish: releasing through Zapstore is what arms the check. To verify a release yourself, download the published APK, run `sha256sum` on it, and compare against the `x` tag of that version's asset event on `relay.zapstore.dev`; `keytool -printcert -jarfile <apk>` gives the certificate hash the same event carries.
+</details>
 
-**Google Play installs cannot be checked this way, and that is not a failure.** Play App Signing re-signs the upload with Google's key and generates a separate set of split APKs for each device, so the bytes installed from Play are not the file the developer built and their hash matches nothing publishable. The app detects a Play install — by the installer package, or by the presence of split APKs, since the installer is missing on restored backups — and says so rather than reporting a mismatch. To check a build yourself, install the APK published directly.
+## Warrant canary
 
-### iOS
+[`canary.json`](canary.json) is a signed statement that we have not received a secret government order. A gag order can stop us from talking about one, but it can't make us keep publishing a statement that isn't true. If the canary goes stale or disappears, take that as the message.
 
-iOS cannot do this at all. App Store binaries are FairPlay-encrypted per download and re-signed per install, so a hash computed on the device is device-specific and matches nothing that could be published. The About dialog says so plainly rather than implying a check it never ran. To verify Nymchat's code on Apple hardware, use the web app, which does re-hash everything it is running.
-
-## Warrant Canary
-
-A warrant canary is a statement, published and updated on a fixed schedule, that the Nymchat developer has *not* received any secret government request (such as a National Security Letter or FISA order) that legally prohibits disclosure. Because the Nymchat developer can be compelled to stay silent about such a request but cannot be compelled to lie, the canary going stale or disappearing is itself the signal.
-
-The canary lives in [`canary.json`](canary.json) at the repository root and is fetched directly from GitHub, so its source is auditable in the commit history independently of the deployed site. The About dialog reads it and color-codes the status:
-
-- **Green — All clear**: The canary is signed, current, and the signature matches the Nymchat developer key. No secret request has been received.
-- **Yellow — Update overdue / Not all clear**: The canary was not refreshed by its `nextUpdateBy` date, or `allClear` is `false`. A silenced request cannot be ruled out.
-- **Red — Signature invalid / Canary removed**: The signature does not match the Nymchat developer key, or the canary file is gone entirely. Treat this as a serious warning.
-
-The signed canary also embeds a **freshness anchor**: the latest Bitcoin block height and hash at signing time. Because that hash could not have been known before the block existed, it proves the canary was signed *after* a specific point in time and was not pre-signed in bulk. The About dialog links the anchor to a block explorer.
+It has a date by which it must be renewed, and the latest Bitcoin block hash from when it was signed, which proves it wasn't signed long in advance. The About dialog checks it straight from this repository and shows green when it's current, yellow when it's overdue, and red when the signature is wrong or the file is gone.
 
 ## Contributing
 
-Pull requests are welcome.
+Pull requests are welcome. For anything big, open an issue first so we can talk it through. Security problems should go through [private reporting](SECURITY.md) and not a public issue.
 
-1. Fork the repository
-2. Create your feature branch
-3. Commit your changes
-4. Push to the branch
-5. Open a Pull Request
-
-### Browser end-to-end tests
-
-`e2e/` runs the real app in Chromium against a local bed: it builds `dist/` from this checkout, compiles `functions/` with `wrangler pages functions build`, and serves both through Miniflare next to the ledger Durable Object (`ledger/index.js`), local D1 databases (`e2e/schema.sql`), a Workers AI shim and one stub server for every outside host (Nostr relay, Lightning, NWC, models, media). Chromium resolves `nymchat.app` to the bed and nothing else, and the run fails if any call reaches a host without a stub.
-
-```sh
-npm install                      # once: playwright-core, wrangler, miniflare, ws
-npm run e2e                      # build dist/, start the bed, run every test in e2e/tests/
-npm run e2e -- g78 g79           # only tests whose file name starts with or contains these
-npm run e2e -- --no-build g78    # reuse the existing dist/
-npm run e2e:bed                  # start the bed and keep it running (prints one JSON line)
-```
-
-Chromium comes from `/opt/pw-browsers` (`PLAYWRIGHT_BROWSERS_PATH`), or set `PLAYWRIGHT_CHROMIUM_PATH`. `openssl` is needed for the bed's TLS certificate. A new test is a `gNN-name.mjs` file in `e2e/tests/` whose default export receives the bed context; `e2e/tests/harness.mjs` and `e2e/tests/nc.mjs` hold the shared helpers. Run browser tests one at a time, not alongside other heavy jobs.
-
-## Changelog
-
-See the [releases page](https://github.com/Spl0itable/NYM/releases) for each update's changes.
-
-## Legal
-
-If you choose to use Nymchat on 21 Million LLC operated infrastructure and domain (nymchat.app), your use is subject to the below Terms of Service and Privacy Policy.
-
-- [Terms of Service](https://nymchat.app/terms/)
-- [Privacy Policy](https://nymchat.app/privacy/)
+If you fork Nymchat, read [AGENTS.md](AGENTS.md). It covers the credit and source link that have to stay.
 
 ## Contact
 
-Created and operated by [21 Million LLC](https://nostrservices.com). Lead developer: [@Luxas#a8df](https://nostr.band/npub16jdfqgazrkapk0yrqm9rdxlnys7ck39c7zmdzxtxqlmmpxg04r0sd733sv)
+Nymchat is made and run by [21 Million LLC](https://nostrservices.com). The lead developer is [@Luxas#a8df](https://njump.me/npub16jdfqgazrkapk0yrqm9rdxlnys7ck39c7zmdzxtxqlmmpxg04r0sd733sv).
+
+Using Nymchat on nymchat.app means agreeing to the [Terms of Service](https://nymchat.app/terms/) and [Privacy Policy](https://nymchat.app/privacy/).
 
 ## License
 
@@ -384,4 +353,4 @@ Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See the [L
 
 Map data in `data/` (and the Flutter app's `assets/data/`) comes from [Natural Earth](https://www.naturalearthdata.com/), which is in the public domain, through [world-atlas](https://github.com/topojson/world-atlas) (ISC license) for country outlines. The geohash explorer draws it on the device and loads it only from our own origin; no map tiles or third-party map servers are used.
 
-Town and neighbourhood names from zoom 6 (`data/geo-places-lo.nyp.gz` and `data/geo-places-hi.nyp.gz`, also in the Flutter app's `assets/data/`) come from [GeoNames](https://www.geonames.org/) (cities500 plus every PPLX section from allCountries), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), filtered and thinned by `scripts/build-geo-places.mjs`.
+Town and neighbourhood names from zoom 6 (`data/geo-places-lo.nyp.gz` and `data/geo-places-hi.nyp.gz`, also in the Flutter app's `assets/data/`) come from [GeoNames](https://www.geonames.org/) (cities500 plus every PPLX section from allCountries), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), filtered and thinned by us.

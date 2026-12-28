@@ -630,40 +630,44 @@ class _MeshBodyState extends ConsumerState<_MeshBody> {
       ],
     ];
 
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1096),
-        child: LayoutBuilder(builder: (context, box) {
-          const pad = EdgeInsets.fromLTRB(8, 12, 8, 16);
-          if (box.maxWidth < 776 || tools.isEmpty) {
-            return Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 776),
-                child: ListView(
-                    padding: pad, children: [...top, ...talk, ...tools]),
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1096),
+          child: LayoutBuilder(builder: (context, box) {
+            const pad = EdgeInsets.fromLTRB(8, 12, 8, 16);
+            if (box.maxWidth < 776 || tools.isEmpty) {
+              return Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 776),
+                  child: ListView(
+                      padding: pad, children: [...top, ...talk, ...tools]),
+                ),
+              );
+            }
+            Widget col(List<Widget> kids) => Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: kids));
+            return SingleChildScrollView(
+              padding: pad,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ...top,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [col(talk), const SizedBox(width: 20), col(tools)],
+                  ),
+                ],
               ),
             );
-          }
-          Widget col(List<Widget> kids) => Expanded(
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: kids));
-          return SingleChildScrollView(
-            padding: pad,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ...top,
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [col(talk), const SizedBox(width: 20), col(tools)],
-                ),
-              ],
-            ),
-          );
-        }),
+          }),
+        ),
       ),
     );
   }

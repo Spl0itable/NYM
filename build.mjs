@@ -145,6 +145,7 @@ async function run() {
 
   for (const file of await walk(path.join(root, 'images'))) {
     const rel = toPosix(path.relative(root, file));
+    if (rel.startsWith('images/readme/')) continue;
     const content = await fs.readFile(file);
     const hashed = hashedName(rel, content);
     await emit(hashed, content);

@@ -27,15 +27,15 @@ the recipient can read, so the app being fully readable costs its users nothing.
 ## Documentation
 
 - [Knowledge base](https://nymchat.app/docs/): user-facing documentation, on the apex domain.
-- [README](https://raw.githubusercontent.com/Spl0itable/NYM/main/README.md): the complete reference in markdown — every feature, the protocol details, the command list, the Nymbot, build verification and the warrant canary. Read this one if you read only one.
+- [README](https://raw.githubusercontent.com/Spl0itable/NYM/main/README.md): the features, how the protocol and encryption work, the command list, Nymbot, build verification and the warrant canary, in markdown. Read this one if you read only one.
 - [Source](https://github.com/Spl0itable/NYM): the repository this site is built from, AGPL-3.0.
-- [Post-quantum root spec](https://github.com/Spl0itable/NYM/blob/main/docs/PQ-ROOT-SPEC.md): the normative description of the hybrid key agreement and its test vectors.
+- [Quantum-resistant encryption](https://nymchat.app/docs/post-quantum/) and [protocol and events](https://nymchat.app/docs/protocol/): how the hybrid encryption works, and every event kind and NIP in use.
 
 ## Protocol
 
 - Geohash channels are Nostr `kind 20000` ephemeral events with a `['g', geohash]` tag; named channels are `kind 23333` with a `['d', channel]` tag. Both carry `['n', nym]` for the nickname.
 - Private messages and group chats are [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) `kind 14` rumors, sealed and wrapped in [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) `kind 1059` gift wraps under one-time sender keys with randomized timestamps. Groups send one wrap per member and are capped at 100 members.
-- The NIP-44 conversation key is replaced by a transcript-binding hybrid of secp256k1 ECDH and [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final), on the wire as `pq1.<base64url(kem_ciphertext)>.<NIP-44 v2 payload>`. Security is `max(classical, post-quantum)`; it protects confidentiality, not authentication. Peers announce the capability with a signed replaceable `kind 30078` event tagged `nym-pq`, and clients without one keep receiving standard NIP-17.
+- Between Nymchat users, the finished NIP-44 v2 payload is sealed again with ChaCha20-Poly1305 under a key from [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final), on the wire as `pq2.<base64url(kem_ciphertext)>.<base64url(sealed payload)>`. The gift wrap uses `pq3.<day>.…`, which mixes ML-KEM-768 and secp256k1 against a daily key that is deleted after two weeks, for forward secrecy. Both layers must be broken to read a message; this protects confidentiality, not authentication. Peers announce support with a signed replaceable `kind 30078` event tagged `nym-pq`, and clients without one keep receiving standard NIP-17.
 - Reactions are `kind 7` ([NIP-25](https://github.com/nostr-protocol/nips/blob/master/25.md)) with a `['k', originalKind]` tag; zaps are `kind 9735` ([NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md)).
 - The Bluetooth LE mesh is wire-compatible with [Bitchat](https://bitchat.free): Noise XX sessions per peer, store-and-forward relaying, and announces carrying a `nostrLink` that maps a mesh peer to its Nostr identity.
 
