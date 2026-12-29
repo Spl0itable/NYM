@@ -91,7 +91,7 @@ Object.assign(NYM.prototype, {
         if (inflight[lang]) return inflight[lang];
         const done = (async () => {
             try {
-                const res = await fetch(`/i18n/${encodeURIComponent(lang)}.json`, { cache: 'force-cache' });
+                const res = await fetch(`/i18n/${encodeURIComponent(lang)}.json`, { cache: 'no-cache' });
                 // A build without a pack is not an error, and not worth asking for again this session.
                 if (!res.ok) return;
                 const pack = await res.json();

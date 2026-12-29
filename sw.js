@@ -189,7 +189,7 @@ self.addEventListener('fetch', (e) => {
         e.respondWith((async () => {
             const cache = await caches.open(CACHE);
             const cached = await cache.match(req);
-            const network = fetch(req).then((resp) => {
+            const network = fetch(req, { cache: 'no-cache' }).then((resp) => {
                 if (resp && resp.ok) cache.put(req, resp.clone());
                 return resp;
             }).catch(() => cached || Response.error());

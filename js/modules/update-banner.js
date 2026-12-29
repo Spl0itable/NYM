@@ -95,6 +95,16 @@
         return asking;
     }
 
+    async function dropPacks() {
+        if (typeof caches === 'undefined') return;
+        for (const name of await caches.keys()) {
+            const cache = await caches.open(name);
+            for (const req of await cache.keys()) {
+                if (new URL(req.url).pathname.startsWith('/i18n/')) await cache.delete(req);
+            }
+        }
+    }
+
     async function reload() {
         if (leaving) return;
         const n = window.nym;
@@ -112,6 +122,7 @@
                 await Promise.race([n._acctBeforeReload(), new Promise((r) => setTimeout(r, LEAVE_MS))]);
             }
         } catch (_) { }
+        try { await Promise.race([dropPacks(), new Promise((r) => setTimeout(r, 2000))]); } catch (_) { }
         location.reload();
     }
 
