@@ -437,7 +437,7 @@
                 const face = box
                     ? `<g transform="translate(${f(d.x - n * 0.6)} ${f(d.y - n * 0.6)}) scale(${(n * 1.2 / 24).toFixed(3)})" class="mm-box">${ICONS.out}</g>`
                     : `<clipPath id="mm-c${i}"><circle cx="${x}" cy="${y}" r="${n - 1.5}"></circle></clipPath><image href="${esc(this.getAvatarUrl(pk || d.id))}" x="${f(d.x - n)}" y="${f(d.y - n)}" width="${n * 2}" height="${n * 2}" preserveAspectRatio="xMidYMid slice" clip-path="url(#mm-c${i})"></image>`;
-                const globe = net ? `<g class="mm-net" transform="translate(${f(d.x + n * 0.7)} ${f(d.y + n * 0.7)})"><circle r="6"></circle><path d="M-3.4 0H3.4M0-3.4C1.9-1.6 1.9 1.6 0 3.4C-1.9 1.6-1.9-1.6 0-3.4"></path></g>` : '';
+                const globe = net ? `<g class="mm-net" transform="translate(${f(d.x + n * 0.7)} ${f(d.y + n * 0.7)})"><circle r="6"></circle><path d="M-6 0H6M0-6A9.6 9.6 0 0 1 0 6A9.6 9.6 0 0 1 0-6"></path></g>` : '';
                 return `<g class="mm-node${self ? ' me' : ''}${net ? ' net' : ''}"${open}>${self ? `<circle class="mm-ping" cx="${x}" cy="${y}" r="${n}"></circle>` : `<circle class="mm-blip" data-turn="${(Math.atan2(d.x - me.x, me.y - d.y) / (2 * Math.PI)).toFixed(3)}" cx="${x}" cy="${y}" r="${n}"></circle>`}<circle class="mm-disc" cx="${x}" cy="${y}" r="${n}"></circle>${face}<circle class="mm-edge" cx="${x}" cy="${y}" r="${n}"></circle>${globe}<text x="${x}" y="${f(d.y + n + 13)}">${esc(Array.from(name).slice(0, 12).join(''))}</text></g>`;
             }).join('');
             const sweep = `<span class="mm-sweep" data-left="${f((me.x - left) / wide * 100)}" data-top="${f((me.y - top) / tall * 100)}"></span>`;
