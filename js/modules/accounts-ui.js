@@ -269,6 +269,15 @@
             if (this._acctWatchers) this._acctWatchers.clear();
         },
 
+        async _acctBeforeReload() {
+            const A = M();
+            try { if (typeof this._sendAsLeave === 'function') await this._sendAsLeave(''); } catch (_) { }
+            await this._acctPrepareLeave();
+            if (!A || !A.pageId || !this.pubkey) return false;
+            const unsent = this._acctUnsent();
+            return A.carryPut(A.pageId, { pubkey: this.pubkey, at: Date.now(), drafts: this._acctDrafts(), events: unsent.events, pending: unsent.pending });
+        },
+
         _acctReturnUrl() {
             let hash = '';
             try {

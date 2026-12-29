@@ -4222,7 +4222,7 @@ body .is-scrolling::-webkit-scrollbar-thumb,
 
 .nym-toasts {
     position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    top: calc(max(env(safe-area-inset-top, 0px), var(--update-bar)) + 12px);
     left: max(16px, env(safe-area-inset-left, 0px));
     right: max(16px, env(safe-area-inset-right, 0px));
     z-index: 10060;
@@ -4381,7 +4381,7 @@ body .is-scrolling::-webkit-scrollbar-thumb,
     left: 0;
     width: 0;
     height: 0;
-    padding-top: env(safe-area-inset-top, 0px);
+    padding-top: max(env(safe-area-inset-top, 0px), var(--update-bar));
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);
     visibility: hidden;

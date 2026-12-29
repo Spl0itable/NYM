@@ -13,10 +13,86 @@
     display: block;
 }
 
+.update-banner {
+    position: relative;
+    z-index: 3;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-3);
+    min-height: 44px;
+    padding: calc(var(--space-1) + var(--safe-top)) calc(var(--space-2) + 32px + env(safe-area-inset-right, 0px)) var(--space-1) calc(var(--space-3) + env(safe-area-inset-left, 0px));
+    border-bottom: 1px solid rgb(from var(--primary) r g b / 0.3);
+    background: linear-gradient(rgb(from var(--primary) r g b / 0.12), rgb(from var(--primary) r g b / 0.12)), var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.35;
+}
+
+.update-banner[hidden] {
+    display: none;
+}
+
+.update-banner-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.update-banner-reload {
+    flex: none;
+    min-height: 32px;
+    padding: 0 14px;
+    border: 1px solid var(--primary);
+    border-radius: var(--radius-sm);
+    background: var(--primary);
+    color: var(--bg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.update-banner-reload:hover {
+    filter: brightness(1.1);
+}
+
+.update-banner-close {
+    position: absolute;
+    right: calc(var(--space-1) + env(safe-area-inset-right, 0px));
+    top: var(--safe-top);
+    bottom: 0;
+    margin-block: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: none;
+    color: var(--text-dim);
+    cursor: pointer;
+}
+
+.update-banner-close:hover {
+    color: var(--text);
+}
+
+.update-banner button:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+html.has-update-bar :is(.container, .context-menu) {
+    --safe-top: 0px;
+}
+
 .container {
     display: flex;
-    height: 100vh;
-    height: 100dvh;
+    height: calc(100vh - var(--update-bar));
+    height: calc(100dvh - var(--update-bar));
     position: relative;
 }
 
@@ -30,8 +106,8 @@
     position: relative;
     z-index: 2;
     overflow-y: auto;
-    height: 100vh;
-    height: 100dvh;
+    height: calc(100vh - var(--update-bar));
+    height: calc(100dvh - var(--update-bar));
 }
 
 .sidebar-header {
@@ -934,12 +1010,12 @@ body.a11y-targets .sidebar-newfolder-btn {
 
 .context-menu {
     position: fixed;
-    top: 0;
+    top: var(--update-bar);
     right: 0;
     width: 320px;
     max-width: 85vw;
-    height: 100vh;
-    height: 100dvh;
+    height: calc(100vh - var(--update-bar));
+    height: calc(100dvh - var(--update-bar));
     background: var(--bg-tertiary);
     border-left: 1px solid var(--glass-border);
     z-index: 10100;

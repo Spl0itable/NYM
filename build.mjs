@@ -203,7 +203,11 @@ async function run() {
     return html;
   };
 
-  const indexHtml = rewriteHtml(await fs.readFile(path.join(root, 'index.html'), 'utf8'));
+  const rawIndex = rewriteHtml(await fs.readFile(path.join(root, 'index.html'), 'utf8'));
+  const buildMeta = '<meta name="nym-build" content="">';
+  if (!rawIndex.includes(buildMeta)) throw new Error('index.html has no nym-build meta');
+  const buildId = sha8([...assetMap.values()].sort().join('|') + rawIndex + await fs.readFile(path.join(root, 'sw.js'), 'utf8'));
+  const indexHtml = rawIndex.replace(buildMeta, `<meta name="nym-build" content="${buildId}">`);
   const indexOut = await minifyHtml(indexHtml, htmlMinifyOptions);
   await emit('index.html', indexOut);
   manifestFiles['/index.html'] = sha256b64(Buffer.from(indexOut));
@@ -235,7 +239,7 @@ async function run() {
   const appJsSource = await fs.readFile(path.join(root, 'js', 'app.js'), 'utf8');
   const versionMatch = appJsSource.match(/NYMCHAT_VERSION\s*=\s*['"]([^'"]+)['"]/);
   const appVersion = versionMatch ? versionMatch[1] : 'unknown';
-  await emit('version.json', JSON.stringify({ version: appVersion }));
+  await emit('version.json', JSON.stringify({ version: appVersion, build: buildId }));
 
   const packSummary = await emitI18nPacks();
 
@@ -262,6 +266,7 @@ async function run() {
     'js/modules/relays.js', 'js/modules/nostr-core.js', 'js/modules/nym-suffix.js', 'js/modules/users.js',
     'js/modules/channel-name.js', 'js/modules/channels.js', 'js/modules/syntax-highlight.js', 'js/modules/messages.js',
     'js/modules/pms.js', 'js/modules/groups.js', 'js/modules/ui-context.js',
+    'js/modules/update-banner.js',
     'js/modules/init.js', 'js/modules/build-verify.js', 'js/modules/canary-verify.js',
     'js/modules/columns.js', 'js/modules/threads.js', 'js/modules/key-backup.js',
     'js/modules/passkey-backup.js',

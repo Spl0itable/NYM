@@ -111,6 +111,7 @@
     --user-text-size: 15px;
     --composer-row: 44px;
     --safe-top: env(safe-area-inset-top, 0px);
+    --update-bar: 0px;
 }
 
 html {

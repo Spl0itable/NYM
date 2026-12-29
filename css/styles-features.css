@@ -5821,7 +5821,7 @@ body.a11y-contrast.light-mode {
 .call-mini {
     display: none;
     position: fixed;
-    top: calc(var(--chat-header-h, 64px) + env(safe-area-inset-top, 0px) + 10px);
+    top: calc(var(--chat-header-h, 64px) + max(env(safe-area-inset-top, 0px), var(--update-bar)) + 10px);
     left: 0;
     right: 0;
     width: fit-content;

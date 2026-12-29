@@ -6,6 +6,7 @@
     <!-- Fallback CSP -->
     <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com https://accounts.google.com/gsi/client https://cdn.apple-cloudkit.com/ck/2/cloudkit.js; style-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss: ws://*.onion; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob: https://challenges.cloudflare.com https://accounts.google.com/gsi/; object-src 'none'; base-uri 'self'; form-action 'self'; manifest-src 'self' data:">
+    <meta name="nym-build" content="">
     <meta name="viewport"
         content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
     <title>Nymchat — web app</title>
@@ -517,6 +518,12 @@
                 </div>
             </div>
         </div>
+    </div>
+
+    <div class="update-banner" id="updateBanner" role="status" hidden>
+        <span class="update-banner-text">A new version of Nymchat is available.</span>
+        <button type="button" class="update-banner-reload" id="updateBannerReload">Reload</button>
+        <button type="button" class="update-banner-close" id="updateBannerClose" aria-label="Hide this notice"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
     </div>
 
     <div class="container">
@@ -3368,6 +3375,7 @@
     <script defer src="js/modules/build-verify.js"></script>
     <script defer src="js/modules/canary-verify.js"></script>
     <script defer src="js/modules/a11y.js"></script>
+    <script defer src="js/modules/update-banner.js"></script>
     <script defer src="js/sw-register.js"></script>
 
     <!-- QRCode + WebTorrent are injected on first use via window.loadScriptOnce -->

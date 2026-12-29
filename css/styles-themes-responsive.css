@@ -167,7 +167,7 @@ body.light-mode .verified-badge::after {
     .sidebar {
         position: fixed;
         left: 0;
-        top: 0;
+        top: var(--update-bar);
         height: 100%;
         z-index: 9999;
         transform: translateX(-100%);
@@ -176,8 +176,8 @@ body.light-mode .verified-badge::after {
         width: 300px;
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
-        height: 100vh;
-        height: 100dvh;
+        height: calc(100vh - var(--update-bar));
+        height: calc(100dvh - var(--update-bar));
         border-left: 1px solid var(--glass-border);
     }
 
@@ -194,7 +194,7 @@ body.light-mode .verified-badge::after {
         max-width: none;
         border-left: none;
         border-right: none;
-        height: calc(100dvh - var(--keyboard-inset, 0px));
+        height: calc(100dvh - var(--keyboard-inset, 0px) - var(--update-bar));
     }
 
     .mobile-overlay.active {
@@ -234,10 +234,10 @@ body.light-mode .verified-badge::after {
     }
 
     .main-content {
-        height: 100vh;
-        height: calc(100dvh - var(--keyboard-inset, 0px));
-        max-height: 100vh;
-        max-height: calc(100dvh - var(--keyboard-inset, 0px));
+        height: calc(100vh - var(--update-bar));
+        height: calc(100dvh - var(--keyboard-inset, 0px) - var(--update-bar));
+        max-height: calc(100vh - var(--update-bar));
+        max-height: calc(100dvh - var(--keyboard-inset, 0px) - var(--update-bar));
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -273,7 +273,7 @@ body.light-mode .verified-badge::after {
     .main-container {
         display: flex;
         flex-direction: column;
-        height: calc(100dvh - var(--keyboard-inset, 0px));
+        height: calc(100dvh - var(--keyboard-inset, 0px) - var(--update-bar));
         overflow: hidden;
     }
 
@@ -291,7 +291,7 @@ body.light-mode .verified-badge::after {
         }
 
         .main-container {
-            height: 100vh;
+            height: calc(100vh - var(--update-bar));
         }
     }
 
@@ -466,9 +466,9 @@ body.light-mode .verified-badge::after {
     .sidebar {
         position: fixed;
         left: 0;
-        top: 0;
-        height: 100vh;
-        height: 100dvh;
+        top: var(--update-bar);
+        height: calc(100vh - var(--update-bar));
+        height: calc(100dvh - var(--update-bar));
         z-index: 9999;
         transform: translateX(-100%);
         visibility: hidden;
