@@ -36,6 +36,7 @@ import {
   buildGiftWrappedDM,
   buildGiftWrappedDMPair,
   verifyClientAuth,
+  AUTH_PAYLOAD_REQUIRED,
   enforceAuthReplay,
   cacheRateTake,
   cacheRateTakeAll,
@@ -254,9 +255,11 @@ async function botInvoiceFromAddress(env, address, sats, zapRequest, comment) {
   };
 }
 
-// The WebSocket authenticates once and pins context._wsAuthedPubkey; the HTTP path verifies each request.
+// The WebSocket authenticates once and pins context._wsAuthedPubkey; payload-bound and account-purge actions still require a per-request signature.
 function clientAuthOk(context, body, userPubkey) {
-  if (context && context._wsAuthedPubkey) return context._wsAuthedPubkey === userPubkey;
+  if (context && context._wsAuthedPubkey && (!body || (!AUTH_PAYLOAD_REQUIRED[body.action] && body.action !== "account-purge"))) {
+    return context._wsAuthedPubkey === userPubkey;
+  }
   return verifyClientAuth(body.auth, userPubkey, { url: context.request.url, action: body.action, body: body });
 }
 
@@ -374,9 +377,9 @@ async function handleShopAction(context, body, botPrivkey, botPubkey) {
   if (!clientAuthOk(context, body, userPubkey)) {
     return json({ error: "Authentication failed" }, 401);
   }
-  // WebSocket requests carry no per-request nonce; the Ledger DO enforces double-spend safety instead.
+  // WebSocket requests carry no per-request nonce unless AUTH_PAYLOAD_REQUIRED applies; the Ledger DO enforces double-spend safety.
   var SHOP_MONEY_ACTIONS = { "shop-buy-invoice": 1, "shop-claim": 1, "shop-transfer": 1, "shop-redeem": 1 };
-  if (!context._wsAuthedPubkey && SHOP_MONEY_ACTIONS[body.action]) {
+  if ((!context._wsAuthedPubkey || AUTH_PAYLOAD_REQUIRED[body.action]) && SHOP_MONEY_ACTIONS[body.action]) {
     var rp = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
     if (!rp.ok) return json({ error: rp.error }, rp.status);
   }
@@ -830,10 +833,8 @@ async function handleAccountAction(context, body) {
 
   var app = String(body.app || "nymchat").toLowerCase();
   if (app !== "nymchat" && app !== "nymbot") return json({ error: "Unknown app" }, 400);
-  if (!context._wsAuthedPubkey) {
-    var purgeReplay = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
-    if (!purgeReplay.ok) return json({ error: purgeReplay.error }, purgeReplay.status);
-  }
+  var purgeReplay = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
+  if (!purgeReplay.ok) return json({ error: purgeReplay.error }, purgeReplay.status);
 
   var removed = { settings: 0, profile: 0, pm: 0 };
   var changes = function (r) { return (r && r.meta && r.meta.changes) || 0; };
@@ -1002,10 +1003,8 @@ async function handlePanicAction(context, body) {
     return json({ mark: mark });
   }
 
-  if (!context._wsAuthedPubkey) {
-    var replay = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
-    if (!replay.ok) return json({ error: replay.error }, replay.status);
-  }
+  var replay = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
+  if (!replay.ok) return json({ error: replay.error }, replay.status);
 
   if (action === "panic-clear") {
     var cleared = 0;

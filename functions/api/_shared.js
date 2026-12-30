@@ -2707,6 +2707,7 @@ var AUTH_PAYLOAD_REQUIRED = {
 function verifyClientAuth(auth, expectedPubkey, binding) {
   try {
     if (!auth || typeof auth !== "object") return false;
+    if (typeof auth.pubkey !== "string" || !/^[0-9a-f]{64}$/.test(auth.pubkey)) return false;
     if (auth.pubkey !== expectedPubkey) return false;
     if (auth.kind !== 27235) return false;
     var nowSec = Math.floor(Date.now() / 1000);
@@ -3092,15 +3093,18 @@ function isSafeExternalHttpsUrl(urlStr) {
     if (!host) return false;
     if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false;
     if (host.indexOf(":") !== -1) return !ipv6Blocked(parsed.hostname.toLowerCase());
-    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-    if (m) {
-      var a = +m[1], b = +m[2], c = +m[3], d = +m[4];
+    var parts = host.split(".");
+    if (parts.length <= 4 && parts.every(function (p) { return p !== "" && (/^0x[0-9a-f]+$/i.test(p) || /^0[0-7]+$/.test(p) || /^[0-9]+$/.test(p)); })) {
+      if (parts.length !== 4 || parts.some(function (p) { return !/^\d{1,3}$/.test(p); })) return false;
+      var a = +parts[0], b = +parts[1], c = +parts[2], d = +parts[3];
       if (a > 255 || b > 255 || c > 255 || d > 255) return false;
       if (a === 0 || a === 10 || a === 127) return false;
       if (a === 169 && b === 254) return false;
       if (a === 172 && b >= 16 && b <= 31) return false;
       if (a === 192 && b === 168) return false;
+      if (a === 192 && b === 0 && c === 0) return false;
       if (a === 100 && b >= 64 && b <= 127) return false;
+      if (a === 198 && (b === 18 || b === 19)) return false;
       if (a >= 224) return false;
     }
     return true;
@@ -3576,6 +3580,7 @@ export {
   verifyClientAuth,
   canonicalAuthBody,
   authPayloadHashHex,
+  AUTH_PAYLOAD_REQUIRED,
   enforceAuthReplay,
   AUTH_REPLAY_TTL_S,
   ipv6Groups,

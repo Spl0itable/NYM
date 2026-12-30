@@ -73,6 +73,8 @@ function isPrivateRelayHost(hostname) {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 192 && b === 0 && +m[3] === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
     if (a >= 224) return true;
   }
   return false;

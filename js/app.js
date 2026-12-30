@@ -4994,7 +4994,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1191;
+const NYMCHAT_BUILD = 1192;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -6281,16 +6281,26 @@ async function _nip46SendRequest(method, params) {
 }
 
 async function _nip46SignEvent(event) {
+    const author = event.pubkey || localStorage.getItem('nym_nostr_login_pubkey') || '';
     const unsigned = {
         kind: event.kind,
         created_at: event.created_at,
         tags: event.tags,
         content: event.content,
-        pubkey: event.pubkey || localStorage.getItem('nym_nostr_login_pubkey')
+        pubkey: author
     };
     const resultStr = await _nip46SendRequest('sign_event', [JSON.stringify(unsigned)]);
     // The result is the signed event JSON string.
     const signed = typeof resultStr === 'string' ? JSON.parse(resultStr) : resultStr;
+    if (!signed || typeof signed !== 'object' ||
+        (author && signed.pubkey !== author) ||
+        signed.kind !== unsigned.kind ||
+        signed.created_at !== unsigned.created_at ||
+        signed.content !== unsigned.content ||
+        JSON.stringify(signed.tags) !== JSON.stringify(unsigned.tags) ||
+        (window.NostrTools && typeof window.NostrTools.verifyEvent === 'function' && !window.NostrTools.verifyEvent(signed))) {
+        throw new Error('Remote signer returned an invalid or modified event');
+    }
     return signed;
 }
 

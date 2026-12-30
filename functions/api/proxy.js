@@ -102,7 +102,7 @@ const CORS_HEADERS = {
 };
 
 
-export { isPrivateUrl, ipv6IsPrivate, hostResolvesPrivate, handleJsonProxy, handleMediaProxy, handleTranslate, translateIpKey, ssrfSafeFetch, readBounded };
+export { isPrivateUrl, ipv6IsPrivate, hostNeedsDnsCheck, hostResolvesPrivate, handleJsonProxy, handleMediaProxy, handleTranslate, translateIpKey, ssrfSafeFetch, readBounded };
 
 function errorRef() {
   const b = new Uint8Array(3);
@@ -1037,7 +1037,9 @@ const DOH_URL = 'https://cloudflare-dns.com/dns-query';
 const DNS_CACHE_TTL = 300000;
 const dnsPrivateCache = new Map(); // host -> { isPrivate, exp }
 
-async function hostResolvesPrivate(host) {
+async function hostResolvesPrivate(rawHost) {
+  const host = String(rawHost || '').toLowerCase().replace(/\.$/, '');
+  if (!host) return true;
   const now = Date.now();
   const cached = dnsPrivateCache.get(host);
   if (cached && cached.exp > now) return cached.isPrivate;

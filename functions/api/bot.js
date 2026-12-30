@@ -63,6 +63,7 @@ import {
   nip44PaddedLen,
   randomTimestampNow,
   verifyClientAuth,
+  AUTH_PAYLOAD_REQUIRED,
   enforceAuthReplay,
   ipv6Blocked,
   ipv6NetKey,
@@ -89,6 +90,7 @@ import {
   CLIENT_CORS_HEADERS,
 } from "./_shared.js";
 import { isNymchatClient, isStandaloneNymbot } from "./_client.js";
+import { isPrivateUrl, hostNeedsDnsCheck, hostResolvesPrivate } from "./proxy.js";
 import { hiddenAmong, hiddenSendersChecked, nymbotPubkeys, DEFAULT_NYMBOT_PUBKEY, DEVELOPER_PUBKEY } from "./_spam.js";
 import { filterSet, rowHit, textHit, textMask, pubkeyHit } from "./_filters.js";
 import { nymNormalize, nymAccepts, nymReservedOf, nymImpostor } from "./_nym-name.js";
@@ -4034,11 +4036,12 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
     return json({ error: "Private Nymbot messaging is not configured (missing DB_CREDITS binding)." }, 503);
   }
   var userPubkey = body.pubkey;
-  if (!userPubkey || !/^[0-9a-f]{64}$/i.test(userPubkey)) {
+  if (!userPubkey || typeof userPubkey !== "string" || !/^[0-9a-f]{64}$/i.test(userPubkey)) {
     return json({ error: "Invalid pubkey" }, 400);
   }
-  // The WebSocket authenticates once (context._wsAuthedPubkey); the Ledger DO still enforces money invariants.
-  var wsAuthed = context._wsAuthedPubkey && context._wsAuthedPubkey === userPubkey;
+  userPubkey = userPubkey.toLowerCase();
+  // The WebSocket authenticates once (context._wsAuthedPubkey); payload-bound actions still require a per-request signature and replay check.
+  var wsAuthed = context._wsAuthedPubkey && context._wsAuthedPubkey === userPubkey && !AUTH_PAYLOAD_REQUIRED[body.action];
   if (!wsAuthed) {
     if (!verifyClientAuth(body.auth, userPubkey, { url: context.request.url, action: body.action, body: body })) {
       return json({ error: "Authentication failed" }, 401);
@@ -4047,7 +4050,7 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       "transfer-credits": 1, "create-invoice": 1, "claim-credits": 1, "clear-history": 1,
       "voucher-issue": 1, "voucher-redeem": 1
     };
-    if (WRITE_ACTIONS[body.action]) {
+    if (WRITE_ACTIONS[body.action] || AUTH_PAYLOAD_REQUIRED[body.action]) {
       var rp = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
       if (!rp.ok) return json({ error: rp.error }, rp.status);
     }
@@ -8152,6 +8155,9 @@ async function fetchPageFollowing(url, init) {
   var current = url;
   for (var hop = 0; hop <= PAGE_FETCH_MAX_REDIRECTS; hop++) {
     if (!/^https?:\/\//i.test(current) || isPrivateHostUrl(current)) throw new Error("blocked address");
+    if (hostNeedsDnsCheck(current) && await hostResolvesPrivate(new URL(current).hostname)) {
+      throw new Error("blocked address");
+    }
     var resp = await fetch(current, Object.assign({}, init, { redirect: "manual" }));
     if ([301, 302, 303, 307, 308].indexOf(resp.status) === -1) return resp;
     var loc = resp.headers.get("Location");
@@ -8255,17 +8261,7 @@ function botExtractPageUrls(text) {
 
 // A worker can reach its adjacent private network, so pasted links must never point back at it.
 function isPrivateHostUrl(raw) {
-  var host;
-  try { host = new URL(raw).hostname.toLowerCase(); } catch (e) { return true; }
-  if (!host) return true;
-  if (host === "localhost" || host === "[::1]" || /\.local$/.test(host) || /\.internal$/.test(host)) return true;
-  if (/^\[/.test(host)) return ipv6Blocked(host);
-  var p = host.split(".");
-  if (p.length !== 4 || p.some(function (n) { return !/^\d{1,3}$/.test(n); })) return false;
-  var a = +p[0], b = +p[1];
-  return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) ||
-    (a === 198 && (b === 18 || b === 19)) || a >= 224;
+  return isPrivateUrl(raw);
 }
 
 async function botReadLinkedPages(question, progress) {

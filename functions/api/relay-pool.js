@@ -31,8 +31,18 @@ function isPrivateRelayHost(hostname) {
     if (ipv6Blocked(h6)) return true;
     if (/^f[cd][0-9a-f]{2}:/.test(h6)) return true;     // fc00::/7
     if (/^fe[89ab][0-9a-f]:/.test(h6)) return true;     // fe80::/10
-    const m = h6.match(/^::(?:ffff:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-    if (m) host = m[1]; else return false;
+    const m = h6.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+    if (m) {
+      host = m[1];
+    } else {
+      const mh = h6.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (mh) {
+        const hi = parseInt(mh[1], 16), lo = parseInt(mh[2], 16);
+        host = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      } else {
+        return false;
+      }
+    }
   }
   const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (m) {
@@ -42,6 +52,8 @@ function isPrivateRelayHost(hostname) {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 192 && b === 0 && +m[3] === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
     if (a >= 224) return true;
   }
   return false;

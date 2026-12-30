@@ -439,6 +439,36 @@ function derChildren(bytes) {
   return out;
 }
 
+function parseAsn1Time(tlv) {
+  if (!tlv || (tlv.tag !== 0x17 && tlv.tag !== 0x18)) throw new Error("cert bad time tag");
+  const s = new TextDecoder().decode(tlv.content);
+  let m;
+  if (tlv.tag === 0x17) {
+    m = /^(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z$/.exec(s);
+    if (!m) throw new Error("cert bad utctime");
+    const yy = Number(m[1]);
+    const year = yy >= 50 ? 1900 + yy : 2000 + yy;
+    return Date.UTC(year, Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+  }
+  m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\.\d+)?Z$/.exec(s);
+  if (!m) throw new Error("cert bad generalizedtime");
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+}
+
+function parseValidity(validityRaw) {
+  if (!validityRaw) throw new Error("cert missing validity");
+  const seq = derRead(validityRaw, 0);
+  if (seq.tag !== 0x30) throw new Error("cert validity not a sequence");
+  const times = derChildren(validityRaw.subarray(seq.start, seq.end));
+  if (times.length !== 2) throw new Error("cert validity bad length");
+  const notBefore = parseAsn1Time(times[0]);
+  const notAfter = parseAsn1Time(times[1]);
+  if (!Number.isFinite(notBefore) || !Number.isFinite(notAfter) || notBefore > notAfter) {
+    throw new Error("cert validity range invalid");
+  }
+  return { notBefore, notAfter };
+}
+
 // Extracts the signed TBS bytes, signature, SPKI and extensions by OID.
 function parseCertificate(der) {
   const cert = derRead(der, 0);
@@ -459,7 +489,8 @@ function parseCertificate(der) {
   const validity = tbs[idx + 3];
   const subject = tbs[idx + 4];                      // subject Name
   const spki = tbs[idx + 5];                         // SubjectPublicKeyInfo
-  if (!serial || !issuer || !subject || !spki) throw new Error("cert missing fields");
+  if (!serial || !issuer || !validity || !subject || !spki) throw new Error("cert missing fields");
+  const { notBefore, notAfter } = parseValidity(validity.raw);
 
   const extensions = new Map();
   for (let i = idx + 6; i < tbs.length; i++) {
@@ -482,7 +513,9 @@ function parseCertificate(der) {
     spkiDer: spki.raw,
     issuerRaw: issuer.raw,
     subjectRaw: subject.raw,
-    validityRaw: validity ? validity.raw : null,
+    validityRaw: validity.raw,
+    notBefore,
+    notAfter,
     extensions
   };
 }
@@ -610,7 +643,7 @@ async function verifyAppAttest(env, { keyId, attestation, challenge }) {
     return { ok: false, reason: "bad-format" };
   }
   const x5c = attStmt.get("x5c");
-  if (!Array.isArray(x5c) || x5c.length < 2) return { ok: false, reason: "bad-chain" };
+  if (!Array.isArray(x5c) || x5c.length !== 2) return { ok: false, reason: "bad-chain" };
 
   let credCert, chain;
   try {
@@ -620,15 +653,19 @@ async function verifyAppAttest(env, { keyId, attestation, challenge }) {
     return { ok: false, reason: "bad-chain" };
   }
 
-  // Chain: each certificate signed by the next, the last by Apple's root.
+  const nowMs = Date.now();
+  // Chain: each certificate valid now and signed by the next, the last by Apple's root.
   for (let i = 0; i < chain.length; i++) {
-    const issuerSpki = i + 1 < chain.length ? chain[i + 1].spkiDer : root.spkiDer;
-    if (!(await verifyCertSignature(chain[i], issuerSpki))) {
+    if (nowMs < chain[i].notBefore || nowMs > chain[i].notAfter) {
+      return { ok: false, reason: "cert-expired" };
+    }
+    const issuerCert = i + 1 < chain.length ? chain[i + 1] : root;
+    if (bytesToHex(chain[i].issuerRaw) !== bytesToHex(issuerCert.subjectRaw)) {
+      return { ok: false, reason: i + 1 < chain.length ? "chain-issuer-mismatch" : "chain-root-mismatch" };
+    }
+    if (!(await verifyCertSignature(chain[i], issuerCert.spkiDer))) {
       return { ok: false, reason: "chain-signature" };
     }
-  }
-  if (bytesToHex(chain[chain.length - 1].issuerRaw) !== bytesToHex(root.subjectRaw)) {
-    return { ok: false, reason: "chain-root-mismatch" };
   }
 
   // Apple's nonce is sha256(authData || sha256(challenge)), binding the cert to this enrollment.

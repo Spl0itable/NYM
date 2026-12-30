@@ -6,6 +6,11 @@ const SHOP_STATUS_BATCH_MAX = 100;
 const SHOP_STATUS_PROFILE_MS = 60 * 1000;
 const SHOP_STATUS_RETRY_MS = 5000;
 const SHOP_STATUS_RETRIES = 6;
+const API_SOCKET_SKIP_ACTIONS = {
+    'transfer-credits': 1, 'shop-transfer': 1, 'voucher-issue': 1, 'gift-create': 1,
+    'panic-mark': 1, 'panic-clear': 1, 'switch-set': 1, 'switch-off': 1,
+    'report-details': 1, 'account-purge': 1
+};
 
 Object.assign(NYM.prototype, {
 
@@ -187,7 +192,7 @@ Object.assign(NYM.prototype, {
             return this.botAnonRequest(action, extra, opts);
         }
         const as = (opts && opts.as) || null;
-        if (this.pubkey && !as) {
+        if (this.pubkey && !as && !API_SOCKET_SKIP_ACTIONS[action]) {
             try {
                 await this._ensureApiSocket();
                 const res = await this._apiSocketSend(action, extra, { raw: true, timeout: opts && opts.timeout });
@@ -240,7 +245,7 @@ Object.assign(NYM.prototype, {
     async _storageApiSend(action, extra, withAuth) {
         const apiHost = this._getApiHost();
         if (!apiHost) throw new Error('Storage is unavailable on this host.');
-        if (this.pubkey || !withAuth) {
+        if ((this.pubkey || !withAuth) && !API_SOCKET_SKIP_ACTIONS[action]) {
             try {
                 await this._ensureApiSocket(!withAuth);
                 return await this._apiSocketSend(action, extra, { open: !withAuth });

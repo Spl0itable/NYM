@@ -762,6 +762,7 @@ class Nip46Service implements Nip46Signer {
         signed.kind != unsigned.kind ||
         signed.createdAt != unsigned.createdAt ||
         signed.content != unsigned.content ||
+        jsonEncode(signed.tags) != jsonEncode(unsigned.tags) ||
         !schnorr.verifyEvent(signed)) {
       throw StateError('Remote signer returned an invalid or modified event');
     }

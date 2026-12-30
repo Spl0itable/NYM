@@ -26,7 +26,7 @@ export function wsAuthHostOk(auth, reqUrl) {
 export async function wsAuthFresh(env, auth) {
   try {
     const rp = await ledgerCall(env, { op: 'replay', id: auth && auth.id, ttl: AUTH_REPLAY_TTL_S });
-    if (rp && rp._noLedger) return true;
+    if (rp && rp._noLedger) return false;
     return !!(rp && rp.fresh);
   } catch {
     return false;
@@ -98,14 +98,14 @@ export async function onRequest(context) {
 
     if (type === 'AUTH') {
       const auth = msg[1];
-      if (!auth || typeof auth.pubkey !== 'string' ||
+      if (!auth || typeof auth.pubkey !== 'string' || !/^[0-9a-f]{64}$/.test(auth.pubkey) ||
         !verifyClientAuth(auth, auth.pubkey, { action: 'api-ws' }) ||
         !wsAuthHostOk(auth, reqUrl) || !(await wsAuthFresh(env, auth))) {
         send(['AUTH_ERR', 'Authentication failed']);
         try { server.close(4001, 'auth'); } catch {}
         return;
       }
-      authedPubkey = auth.pubkey.toLowerCase();
+      authedPubkey = auth.pubkey;
       send(['AUTH_OK']);
       return;
     }

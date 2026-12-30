@@ -99,9 +99,16 @@ Object.assign(NYM.prototype, {
         this.updatePollDisplay(pollId);
     },
 
+    _cssEscapePollId(pollId) {
+        const s = String(pollId || '');
+        return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+            ? CSS.escape(s)
+            : s.replace(/[^0-9a-fA-F_-]/g, '\\$&');
+    },
+
     _showChannelPollClosed(pollId) {
         this.displaySystemMessage(this.uiText('This poll is closed.'));
-        const container = document.querySelector(`.poll-container[data-poll-id="${pollId}"]`);
+        const container = document.querySelector(`.poll-container[data-poll-id="${this._cssEscapePollId(pollId)}"]`);
         if (!container || container.classList.contains('poll-closed')) return;
         container.classList.add('poll-closed');
         const header = container.querySelector('.poll-header');
@@ -145,6 +152,7 @@ Object.assign(NYM.prototype, {
     },
 
     handlePollEvent(event) {
+        if (!event || typeof event.id !== 'string' || !/^[0-9a-f]{64}$/i.test(event.id)) return;
         if (this._eventExpired(event)) return;
 
         const questionTag = event.tags.find(t => t[0] === 'poll_question');
@@ -152,10 +160,17 @@ Object.assign(NYM.prototype, {
         const nymTag = event.tags.find(t => t[0] === 'n');
         const geohashTag = event.tags.find(t => t[0] === 'g');
 
-        if (!questionTag || optionTags.length < 2) return;
+        if (!questionTag || typeof questionTag[1] !== 'string' || optionTags.length < 2 || optionTags.length > 20) return;
 
         const question = questionTag[1];
-        const options = optionTags.map(t => ({ index: parseInt(t[1]), text: t[2] }));
+        const options = [];
+        const seenIdx = new Set();
+        for (const t of optionTags) {
+            const idx = Number(t[1]);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= 20 || seenIdx.has(idx) || typeof t[2] !== 'string') return;
+            seenIdx.add(idx);
+            options.push({ index: idx, text: t[2] });
+        }
         const nym = nymTag ? this.receivedNym(nymTag[1], event.pubkey) || 'nym' : 'nym';
         const geohash = geohashTag ? geohashTag[1] : '';
 
@@ -202,17 +217,27 @@ Object.assign(NYM.prototype, {
         if (!eTag || !responseTag) return;
 
         const pollId = eTag[1];
-        const optionIndex = parseInt(responseTag[1]);
+        if (typeof pollId !== 'string' || !/^[0-9a-f]{64}$/i.test(pollId)) return;
+        const optionIndex = Number(responseTag[1]);
+        if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= 20) return;
 
         const poll = this.polls.get(pollId);
         if (!poll) {
             if (!this.pendingPollVotes.has(pollId)) {
+                if (this.pendingPollVotes.size >= 500) {
+                    const oldest = this.pendingPollVotes.keys().next().value;
+                    if (oldest !== undefined) this.pendingPollVotes.delete(oldest);
+                }
                 this.pendingPollVotes.set(pollId, []);
             }
-            this.pendingPollVotes.get(pollId).push({ pubkey: event.pubkey, optionIndex });
+            const pending = this.pendingPollVotes.get(pollId);
+            if (pending.length < 500) {
+                pending.push({ pubkey: event.pubkey, optionIndex });
+            }
             return;
         }
 
+        if (!poll.options.some(o => o.index === optionIndex)) return;
         if (poll.votes.has(event.pubkey)) return;
 
         poll.votes.set(event.pubkey, optionIndex);
@@ -285,8 +310,9 @@ Object.assign(NYM.prototype, {
 
             const selectedClass = hasVoted && votes.get(this.pubkey) === opt.index ? ' poll-option-selected' : '';
 
+            const safePollId = this.escapeHtml(pollId);
             return `
-                <div class="poll-option${selectedClass}" data-poll-id="${pollId}" data-option-index="${opt.index}" data-action="votePoll">
+                <div class="poll-option${selectedClass}" data-poll-id="${safePollId}" data-option-index="${opt.index}" data-action="votePoll">
                     <div class="poll-option-bar" data-pct="${pct}"></div>
                     <div class="poll-option-content">
                         <span class="poll-option-text">${this.escapeHtml(opt.text)}</span>
@@ -308,12 +334,13 @@ Object.assign(NYM.prototype, {
         });
 
         const safePk = this._safePubkey(pubkey);
+        const safePollId = this.escapeHtml(pollId);
         const displayAuthor = `<img src="${this.escapeHtml(avatarSrc)}" class="avatar-message${this._ringClass(pubkey, userShopItems)}" data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy"><span class="nym-bracket">&lt;</span>${window.NymSuffix.sqHtml(baseNym, suffix)}${flairHtml}`;
 
         const reactLabel = this.escapeHtml(this.uiText('React'));
         const hoverButtons = this._canHover() ? `
     <div class="msg-hover-buttons">
-        <button class="reaction-btn" data-action="reactionShowPicker" data-message-id="${pollId}" aria-label="${reactLabel}" title="${reactLabel}">
+        <button class="reaction-btn" data-action="reactionShowPicker" data-message-id="${safePollId}" aria-label="${reactLabel}" title="${reactLabel}">
             <svg viewBox="0 0 20 20" class="nm-msg-2">
                 <path fill-rule="evenodd" clip-rule="evenodd" d="M15.5 1a.75.75 0 0 1 .75.75v2h2a.75.75 0 0 1 0 1.5h-2v2a.75.75 0 0 1-1.5 0v-2h-2a.75.75 0 0 1 0-1.5h2v-2A.75.75 0 0 1 15.5 1m-13 10a6.5 6.5 0 0 1 7.166-6.466.75.75 0 0 0 .152-1.493 8 8 0 1 0 7.14 7.139.75.75 0 0 0-1.492.152A7 7 0 0 1 15.5 11a6.5 6.5 0 1 1-13 0m4.25-.5a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5m4.5 0a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5M9 15c1.277 0 2.553-.724 3.06-2.173.148-.426-.209-.827-.66-.827H6.6c-.452 0-.808.4-.66.827C6.448 14.276 7.724 15 9 15"></path>
             </svg>
@@ -330,11 +357,11 @@ Object.assign(NYM.prototype, {
             <span class="message-time clickable-timestamp" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${timeStr}</span>
             <span class="message-author ${isOwn ? 'self' : ''} ${userColorClass}"><span class="bubble-time clickable-timestamp" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${timeStr}</span><span class="author-clickable">${displayAuthor}${verifiedBadge}${supporterBadge}</span><span class="nym-bracket">&gt;</span></span>
             <div class="message-content">
-                <div class="poll-container" data-poll-id="${pollId}">
+                <div class="poll-container" data-poll-id="${safePollId}">
                     <div class="poll-header">📊 Poll</div>
                     <div class="poll-question">${this.escapeHtml(question)}</div>
                     <div class="poll-options">${optionsHtml}</div>
-                    <div class="poll-footer" data-action="showPollVoters" data-poll-id="${pollId}">${totalVotes} vote${totalVotes !== 1 ? 's' : ''}</div>
+                    <div class="poll-footer" data-action="showPollVoters" data-poll-id="${safePollId}">${totalVotes} vote${totalVotes !== 1 ? 's' : ''}</div>
                 </div>
                 <span class="bubble-time-inner clickable-timestamp" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp"><span class="bubble-time-text">${document.body.classList.contains('chat-bubbles') ? this._formatRelativeTime(displayTimestamp.getTime()) : timeStr}</span></span>${hoverButtons}
             </div>
@@ -400,7 +427,7 @@ Object.assign(NYM.prototype, {
         const poll = this.polls.get(pollId);
         if (!poll) return;
 
-        const container = document.querySelector(`.poll-container[data-poll-id="${pollId}"]`);
+        const container = document.querySelector(`.poll-container[data-poll-id="${this._cssEscapePollId(pollId)}"]`);
         if (!container) return;
 
         const votes = this._pollVotes(poll);
@@ -409,7 +436,7 @@ Object.assign(NYM.prototype, {
 
         // Update options in place so existing voter <img> nodes aren't rebuilt (avoids avatar flicker).
         for (const opt of poll.options) {
-            const optionEl = container.querySelector(`.poll-option[data-option-index="${opt.index}"]`);
+            const optionEl = container.querySelector(`.poll-option[data-option-index="${Number(opt.index)}"]`);
             if (!optionEl) continue;
 
             const optVotes = Array.from(votes.entries()).filter(([, idx]) => idx === opt.index);
@@ -584,7 +611,7 @@ Object.assign(NYM.prototype, {
         for (const [pollId, poll] of this.polls) {
             if (poll.geohash !== geohash) continue;
             if (this._pollHidden(poll)) continue;
-            if (container.querySelector(`[data-poll-id="${pollId}"]`)) {
+            if (container.querySelector(`[data-poll-id="${this._cssEscapePollId(pollId)}"]`)) {
                 this.updatePollDisplay(pollId);
             } else {
                 channelPolls.push([pollId, poll]);

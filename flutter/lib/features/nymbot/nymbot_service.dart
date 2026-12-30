@@ -62,7 +62,7 @@ class NymbotService {
     bool anon = false,
   }) async {
     if (kAiConsentBotActions.contains(action)) await AiConsent.instance.guard();
-    final ws = anon ? null : _apiSocketRequest;
+    final ws = (anon || signedFor != null) ? null : _apiSocketRequest;
     if (ws != null) {
       // The socket is authed once, so frames omit pubkey/auth; null falls back to HTTP.
       final res = await ws(action, extra, timeout: timeout);

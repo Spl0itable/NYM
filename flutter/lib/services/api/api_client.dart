@@ -607,6 +607,19 @@ class ApiClient {
     await socket.request('pm-cover', {'pad': pad});
   }
 
+  static const Set<String> _httpOnlyActions = {
+    'transfer-credits',
+    'shop-transfer',
+    'voucher-issue',
+    'gift-create',
+    'panic-mark',
+    'panic-clear',
+    'switch-set',
+    'switch-off',
+    'report-details',
+    'account-purge',
+  };
+
   /// Tries [action] over the socket when authed or a public read; null on any failure, including error frames.
   Future<ApiSocketResult?> _trySocket(
     String action,
@@ -614,7 +627,7 @@ class ApiClient {
     required bool stream,
     String? statsAction,
   }) async {
-    if (!_socketEnabled) return null;
+    if (!_socketEnabled || _httpOnlyActions.contains(action)) return null;
     final authed = body.containsKey('auth');
     // Authed requests need a signable identity; otherwise go straight to HTTP.
     final authBuilder = _apiSocketAuthBuilder;
