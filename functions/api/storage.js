@@ -2815,6 +2815,10 @@ async function handleReportDetails(context, body) {
   if (!verifyClientAuth(body.auth, reporter, { url: context.request.url, action: body.action, body: body })) {
     return json({ error: "Authentication failed" }, 401);
   }
+  if (env && env.NYM_LEDGER) {
+    var repRp = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
+    if (!repRp.ok) return json({ error: repRp.error }, repRp.status);
+  }
   if (!hasD1(env.DB_REPORT)) return json({ error: "Reports are not configured." }, 503);
   var stored = await noteReport(env, report, "api", body.details);
   if (stored && typeof context.waitUntil === "function") {

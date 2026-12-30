@@ -1,4 +1,5 @@
-import { CLIENT_CORS_HEADERS, cacheRateTake, getEventHash, schnorr } from "./_shared.js";
+import { CLIENT_CORS_HEADERS, AUTH_PAYLOAD_REQUIRED, enforceAuthReplay, cacheRateTake, getEventHash, schnorr } from "./_shared.js";
+import { ledgerCall } from "./_ledger.js";
 import { hasD1 } from "./_d1.js";
 import { SCHEDULE_LIMITS, ensureScheduleTables, scheduleDb, validateScheduleItem } from "./_schedule.js";
 import { purgeChatData } from "./_inactive.js";
@@ -32,6 +33,23 @@ export const SWITCH_DDL = [
 const PANIC_DDL = "CREATE TABLE IF NOT EXISTS panic_marks (pubkey TEXT PRIMARY KEY, created_at INTEGER NOT NULL, event_id TEXT NOT NULL, sig TEXT NOT NULL)";
 const DELETE_TAG = "nym-account-deleted";
 const ready = new WeakSet();
+const localSwitchReplay = new Set();
+
+async function checkSwitchReplay(env, auth) {
+  const authId = auth && typeof auth.id === "string" ? auth.id : "";
+  if (!authId) return { ok: false, status: 401, error: "Authentication failed" };
+  if (env && env.NYM_LEDGER) {
+    return await enforceAuthReplay(ledgerCall, env, authId);
+  }
+  if (localSwitchReplay.has(authId)) {
+    return { ok: false, status: 401, error: "This authorization was already used. Please retry." };
+  }
+  localSwitchReplay.add(authId);
+  if (localSwitchReplay.size > 4096) {
+    localSwitchReplay.delete(localSwitchReplay.values().next().value);
+  }
+  return { ok: true };
+}
 
 async function ensure(db) {
   if (ready.has(db)) return;
@@ -99,6 +117,10 @@ export async function handleSwitchAction(context, body, authOk, refusal) {
   const owner = typeof body.pubkey === "string" ? body.pubkey.toLowerCase() : "";
   if (!/^[0-9a-f]{64}$/.test(owner)) return json({ error: "Invalid pubkey" }, 400);
   if (!authOk(context, body, owner)) return json({ error: "Authentication failed" }, 401);
+  if (AUTH_PAYLOAD_REQUIRED[body.action] && !context._wsAuthedPubkey) {
+    const rp = await checkSwitchReplay(env, body.auth);
+    if (!rp.ok) return json({ error: rp.error }, rp.status);
+  }
   const db = scheduleDb(env);
   if (!db) return json({ error: "The dead man's switch is not available.", code: "off" }, 503);
   await ensure(db);

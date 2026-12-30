@@ -797,6 +797,7 @@ class NYM {
         this.commandPaletteIndex = -1;
         this.gifPicker = null;
         this.gifSearchTimeout = null;
+        // Public client-side Giphy key (G-rated GIF search/trending only); ignore in secret scans.
         this.giphyApiKey = 'G6neFEExTMBM0h3hM2QjQg4vG8jMMLa9';
         this.emojiAutocompleteIndex = -1;
         this.commonGeohashes = ['nymchat', '9q', 'w2', 'dr5r', '9q8y', 'u4pr', 'gcpv', 'f2m6', 'xn77', 'tjm5'];

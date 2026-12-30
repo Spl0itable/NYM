@@ -1464,7 +1464,10 @@ async function botProImageGenerate(env, imageModel, prompt) {
   }
   if (found.b64) return { bytes: botBase64Decode(found.b64), sourceUrl: "" };
   // Provider-hosted URLs expire, so pull the bytes and re-host on Blossom.
-  var res = await fetch(found.url);
+  if (!/^https:\/\//i.test(String(found.url || "")) || isPrivateHostUrl(found.url)) {
+    throw new Error(imageModel.label + " returned a blocked image URL");
+  }
+  var res = await fetch(found.url, { redirect: "error" });
   if (!res.ok) throw new Error(imageModel.label + " image fetch failed: HTTP " + res.status);
   return { bytes: new Uint8Array(await res.arrayBuffer()), sourceUrl: found.url };
 }

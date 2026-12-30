@@ -26,6 +26,8 @@ function isPrivateRelayHost(hostname) {
   if (host.endsWith('.local') || host.endsWith('.internal')) return true;
   let h6 = host;
   if (h6.startsWith('[') && h6.endsWith(']')) h6 = h6.slice(1, -1);
+  const pct = h6.indexOf('%');
+  if (pct !== -1) h6 = h6.slice(0, pct);
   if (host.includes(':') || h6.includes(':')) {
     if (h6 === '::1' || h6 === '::' || h6 === '0:0:0:0:0:0:0:1') return true;
     if (ipv6Blocked(h6)) return true;
@@ -44,15 +46,17 @@ function isPrivateRelayHost(hostname) {
       }
     }
   }
-  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (m) {
-    const a = +m[1], b = +m[2];
+  const parts = host.split('.');
+  if (parts.length <= 4 && parts.every((p) => p !== '' && (/^0x[0-9a-f]+$/i.test(p) || /^0[0-7]+$/.test(p) || /^[0-9]+$/.test(p)))) {
+    if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p) || (p.length > 1 && p.startsWith('0')))) return true;
+    const a = +parts[0], b = +parts[1], c = +parts[2], d = +parts[3];
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a === 192 && b === 0 && +m[3] === 0) return true;
+    if (a === 192 && b === 0 && c === 0) return true;
     if (a === 198 && (b === 18 || b === 19)) return true;
     if (a >= 224) return true;
   }

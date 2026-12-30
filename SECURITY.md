@@ -23,6 +23,13 @@ notes unless they prefer otherwise.
   potential should focus on bypasses of its SSRF, origin, or content-type
   controls. Request-rate abuse is handled by Cloudflare at the edge rather
   than in the worker, so volumetric findings belong there.
+- The client-side Giphy API key (`giphyApiKey` in `js/app.js` and
+  `kApiGiphyApiKey` in `flutter/lib/services/api/api_client.dart`) is an
+  intentionally public, read-only key for G-rated GIF search/trending;
+  automated secret scanners should ignore it.
+- Any staging `.jks` keystore present in the `flutter-app` staging repo is
+  excluded by `scripts/sync-flutter.mjs` (`NOT_APP`) when mirroring into
+  `flutter/`.
 
 ## Vendored cryptography
 

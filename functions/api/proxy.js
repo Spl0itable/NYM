@@ -454,6 +454,9 @@ async function handleBlossomMirror(request, serverParam) {
   if (isPrivateUrl(body.url)) {
     return jsonResponse({ error: 'Blocked: private/local addresses not allowed' }, 403);
   }
+  if (hostNeedsDnsCheck(body.url) && await hostResolvesPrivate(new URL(body.url).hostname)) {
+    return jsonResponse({ error: 'Blocked: private/local addresses not allowed' }, 403);
+  }
   if (isAvifPath(body.url)) return avifRefused();
 
   const resp = await fetch(`${base}/mirror`, {

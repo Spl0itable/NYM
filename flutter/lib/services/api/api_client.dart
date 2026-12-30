@@ -32,6 +32,8 @@ WebSocketChannel defaultApiSocketFactory(Uri url) => IOWebSocketChannel.connect(
     );
 
 /// Default Giphy API key, as the PWA's `giphyApiKey`.
+/// Note for security scanners: this is an intentionally public, read-only
+/// client-side Giphy key (G-rated GIF search/trending only); ignore in secret scans.
 const String kApiGiphyApiKey = 'G6neFEExTMBM0h3hM2QjQg4vG8jMMLa9';
 
 /// OpenGraph preview from `/api/proxy?action=unfurl`.

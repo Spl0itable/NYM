@@ -3095,7 +3095,7 @@ function isSafeExternalHttpsUrl(urlStr) {
     if (host.indexOf(":") !== -1) return !ipv6Blocked(parsed.hostname.toLowerCase());
     var parts = host.split(".");
     if (parts.length <= 4 && parts.every(function (p) { return p !== "" && (/^0x[0-9a-f]+$/i.test(p) || /^0[0-7]+$/.test(p) || /^[0-9]+$/.test(p)); })) {
-      if (parts.length !== 4 || parts.some(function (p) { return !/^\d{1,3}$/.test(p); })) return false;
+      if (parts.length !== 4 || parts.some(function (p) { return !/^\d{1,3}$/.test(p) || (p.length > 1 && p.charAt(0) === "0"); })) return false;
       var a = +parts[0], b = +parts[1], c = +parts[2], d = +parts[3];
       if (a > 255 || b > 255 || c > 255 || d > 255) return false;
       if (a === 0 || a === 10 || a === 127) return false;

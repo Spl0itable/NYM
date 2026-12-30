@@ -2,6 +2,7 @@ package com.nym.bar
 
 import android.content.Context
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
@@ -169,9 +170,15 @@ object NymTor {
             val loopback = InetAddress.getByName("127.0.0.1")
             guard = ServerSocket(0, 50, loopback)
             var artiPort = 0
-            for (attempt in 0 until 5) {
-                val candidate = ServerSocket(0, 1, loopback).use { it.localPort }
-                if (candidate != guard.localPort && ArtiNative.startSocksProxy(candidate) == 0) {
+            for (attempt in 0 until 16) {
+                val candidate = 20_000 + rng.nextInt(40_000)
+                if (candidate == guard.localPort) continue
+                val free = try {
+                    ServerSocket(candidate, 1, loopback).use { true }
+                } catch (_: Throwable) {
+                    false
+                }
+                if (free && ArtiNative.startSocksProxy(candidate) == 0) {
                     artiPort = candidate
                     break
                 }
@@ -225,9 +232,44 @@ object NymTor {
         return buf
     }
 
+    private fun ownsLoopbackClient(client: Socket): Boolean {
+        val addr = client.inetAddress ?: return false
+        if (!addr.isLoopbackAddress) return false
+        val remotePort = client.port
+        val localPort = client.localPort
+        if (remotePort <= 0 || localPort <= 0) return false
+        val remHex = "%04X".format(remotePort)
+        val locHex = "%04X".format(localPort)
+        val myUid = Process.myUid().toString()
+        var sawTable = false
+        for (path in arrayOf("/proc/net/tcp", "/proc/net/tcp6")) {
+            val lines = try {
+                File(path).readLines()
+            } catch (_: Throwable) {
+                continue
+            }
+            if (lines.size <= 1) continue
+            for (i in 1 until lines.size) {
+                val cols = lines[i].trim().split(Regex("\\s+"))
+                if (cols.size < 8) continue
+                sawTable = true
+                val local = cols[1]
+                val rem = cols[2]
+                if (local.endsWith(":$remHex", ignoreCase = true) &&
+                    rem.endsWith(":$locHex", ignoreCase = true)
+                ) {
+                    return cols[7] == myUid
+                }
+            }
+        }
+        // Android 10+ hides /proc/net/tcp via SELinux; fall back to the RFC 1929 secret check.
+        return !sawTable
+    }
+
     private fun handleClient(client: Socket, artiPort: Int, expectedSecret: ByteArray) {
         var upstream: Socket? = null
         try {
+            if (!ownsLoopbackClient(client)) return
             client.tcpNoDelay = true
             client.soTimeout = 15_000
             val cIn = client.getInputStream()
