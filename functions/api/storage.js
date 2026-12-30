@@ -43,6 +43,7 @@ import {
   parseNwcUri,
   invoicePaymentStatus,
   isSafeExternalHttpsUrl,
+  fetchNoRedirect,
   sanitizeInput,
   giftSenderLabel,
   bytesToHex,
@@ -205,7 +206,7 @@ async function botInvoiceFromAddress(env, address, sats, zapRequest, comment) {
   if (!isSafeExternalHttpsUrl(wellKnownUrl)) return { error: "Bot Lightning address misconfigured.", status: 500 };
   var lnurlData;
   try {
-    var lnRes = await fetch(wellKnownUrl, { headers: { "Accept": "application/json" }, redirect: "error" });
+    var lnRes = await fetchNoRedirect(wellKnownUrl, { headers: { "Accept": "application/json" } });
     lnurlData = await lnRes.json();
   } catch (e) {
     return { error: "Could not reach the bot's Lightning wallet.", status: 502 };
@@ -233,7 +234,7 @@ async function botInvoiceFromAddress(env, address, sats, zapRequest, comment) {
   }
   var invData;
   try {
-    var invRes = await fetch(cbUrl.toString(), { headers: { "Accept": "application/json" }, redirect: "error" });
+    var invRes = await fetchNoRedirect(cbUrl.toString(), { headers: { "Accept": "application/json" } });
     invData = await invRes.json();
   } catch (e) {
     return { error: "Could not generate a Lightning invoice.", status: 502 };

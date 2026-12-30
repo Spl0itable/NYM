@@ -72,6 +72,7 @@ import {
   parseNwcUri,
   invoicePaymentStatus,
   isSafeExternalHttpsUrl,
+  fetchNoRedirect,
   sanitizeInput,
   giftSenderLabel,
   truncateText,
@@ -1467,7 +1468,7 @@ async function botProImageGenerate(env, imageModel, prompt) {
   if (!/^https:\/\//i.test(String(found.url || "")) || isPrivateHostUrl(found.url)) {
     throw new Error(imageModel.label + " returned a blocked image URL");
   }
-  var res = await fetch(found.url, { redirect: "error" });
+  var res = await fetchNoRedirect(found.url);
   if (!res.ok) throw new Error(imageModel.label + " image fetch failed: HTTP " + res.status);
   return { bytes: new Uint8Array(await res.arrayBuffer()), sourceUrl: found.url };
 }
@@ -4262,10 +4263,7 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       }
       var ld = null;
       try {
-        var lnRes = await fetch(wellKnownUrl, {
-          headers: { "Accept": "application/json" },
-          redirect: "error"
-        });
+        var lnRes = await fetchNoRedirect(wellKnownUrl, { headers: { "Accept": "application/json" } });
         ld = await lnRes.json();
       } catch (e) {
         ciLastError = { error: "Could not reach the bot's Lightning wallet.", status: 502 };
@@ -4299,7 +4297,7 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       }
       var idata = null;
       try {
-        var invRes = await fetch(cbUrl.toString(), { headers: { "Accept": "application/json" }, redirect: "error" });
+        var invRes = await fetchNoRedirect(cbUrl.toString(), { headers: { "Accept": "application/json" } });
         idata = await invRes.json();
       } catch (e) {
         ciLastError = { error: "Could not generate a Lightning invoice.", status: 502 };

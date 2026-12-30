@@ -3113,11 +3113,17 @@ function isSafeExternalHttpsUrl(urlStr) {
   }
 }
 
+async function fetchNoRedirect(url, init) {
+  var resp = await fetch(url, Object.assign({}, init, { redirect: "manual" }));
+  if (resp.type === "opaqueredirect" || (resp.status >= 300 && resp.status < 400)) throw new Error("unexpected redirect");
+  return resp;
+}
+
 async function invoicePaymentStatus(env, pending, receipt) {
   var answered = false;
   if (pending.verifyMethod === "lud21" && pending.verifyUrl && isSafeExternalHttpsUrl(pending.verifyUrl)) {
     try {
-      var vr = await fetch(pending.verifyUrl, { headers: { "Accept": "application/json" }, redirect: "error" });
+      var vr = await fetchNoRedirect(pending.verifyUrl, { headers: { "Accept": "application/json" } });
       var vd = await vr.json();
       answered = true;
       if (vd && (vd.settled || vd.paid)) return true;
@@ -3587,6 +3593,7 @@ export {
   ipv6Blocked,
   ipv6NetKey,
   isSafeExternalHttpsUrl,
+  fetchNoRedirect,
   cacheRateTake,
   cacheRateTakeAll,
   cacheRateKnownOver,
