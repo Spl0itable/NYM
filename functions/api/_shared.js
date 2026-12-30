@@ -3083,11 +3083,37 @@ async function zapReceiptOnRelays(pending, timeoutMs) {
 }
 
 // Tries the invoice's LUD-21 verify URL or NIP-57 receipt first, then the bot wallet's NWC lookup.
+function isSafeExternalHttpsUrl(urlStr) {
+  try {
+    var parsed = new URL(String(urlStr || ""));
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    var host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (!host) return false;
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false;
+    if (host.indexOf(":") !== -1) return !ipv6Blocked(parsed.hostname.toLowerCase());
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (m) {
+      var a = +m[1], b = +m[2], c = +m[3], d = +m[4];
+      if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+      if (a === 0 || a === 10 || a === 127) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+      if (a >= 224) return false;
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 async function invoicePaymentStatus(env, pending, receipt) {
   var answered = false;
-  if (pending.verifyMethod === "lud21" && pending.verifyUrl) {
+  if (pending.verifyMethod === "lud21" && pending.verifyUrl && isSafeExternalHttpsUrl(pending.verifyUrl)) {
     try {
-      var vr = await fetch(pending.verifyUrl, { headers: { "Accept": "application/json" } });
+      var vr = await fetch(pending.verifyUrl, { headers: { "Accept": "application/json" }, redirect: "error" });
       var vd = await vr.json();
       answered = true;
       if (vd && (vd.settled || vd.paid)) return true;
@@ -3555,6 +3581,7 @@ export {
   ipv6Groups,
   ipv6Blocked,
   ipv6NetKey,
+  isSafeExternalHttpsUrl,
   cacheRateTake,
   cacheRateTakeAll,
   cacheRateKnownOver,

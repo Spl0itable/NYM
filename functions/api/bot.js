@@ -45,6 +45,7 @@ import {
   invoiceGet,
   invoiceHas,
   invoicePut,
+  invoicePrunePending,
   hasD1,
   replica
 } from "./_d1.js";
@@ -69,6 +70,7 @@ import {
   cacheRateTakeAll,
   parseNwcUri,
   invoicePaymentStatus,
+  isSafeExternalHttpsUrl,
   sanitizeInput,
   giftSenderLabel,
   truncateText,
@@ -4178,6 +4180,14 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
     if (!voucherConfigured(env)) {
       return json({ error: "Anonymous vouchers are not configured on this server." }, 503);
     }
+    var voucherIp = (context.request && context.request.headers && typeof context.request.headers.get === "function" && context.request.headers.get("CF-Connecting-IP")) || "";
+    var voucherGate = await cacheRateTakeAll([
+      { bucket: "voucher", who: userPubkey, units: 1, limit: 30, windowMs: 60000 },
+      { bucket: "voucher-ip", who: voucherIp, units: 1, limit: 90, windowMs: 60000 }
+    ]);
+    if (!voucherGate.ok) {
+      return json({ error: "Slow down \u2014 too many voucher requests. Try again in a minute." }, 429);
+    }
     var vTier = body.tier === "pro" ? "pro" : "standard";
     var vRes;
     try {
@@ -4211,6 +4221,14 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
   }
 
   if (body.action === "create-invoice") {
+    var invIp = (context.request && context.request.headers && typeof context.request.headers.get === "function" && context.request.headers.get("CF-Connecting-IP")) || "";
+    var invGate = await cacheRateTakeAll([
+      { bucket: "bot-invoice", who: userPubkey, units: 1, limit: 20, windowMs: 60000 },
+      { bucket: "bot-invoice-ip", who: invIp, units: 1, limit: 60, windowMs: 60000 }
+    ]);
+    if (!invGate.ok) {
+      return json({ error: "Slow down \u2014 too many invoice requests. Try again in a minute." }, 429);
+    }
     var reqSats = Math.floor(Number(body.amountSats) || 0);
     var ciTier = body.tier === "pro" ? "pro" : "standard";
     if (reqSats < 1) return json({ error: "Invalid amount" }, 400);
@@ -4231,10 +4249,16 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
     var best = null;
     for (var ci = 0; ci < ciAddresses.length; ci++) {
       var lnAddr = ciAddresses[ci].split("@");
+      var wellKnownUrl = "https://" + lnAddr[1] + "/.well-known/lnurlp/" + encodeURIComponent(lnAddr[0]);
+      if (!isSafeExternalHttpsUrl(wellKnownUrl)) {
+        ciLastError = { error: "Bot Lightning address misconfigured.", status: 500 };
+        continue;
+      }
       var ld = null;
       try {
-        var lnRes = await fetch("https://" + lnAddr[1] + "/.well-known/lnurlp/" + lnAddr[0], {
-          headers: { "Accept": "application/json" }
+        var lnRes = await fetch(wellKnownUrl, {
+          headers: { "Accept": "application/json" },
+          redirect: "error"
         });
         ld = await lnRes.json();
       } catch (e) {
@@ -4252,6 +4276,10 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       var cbUrl;
       try {
         cbUrl = new URL(ld.callback);
+        if (!isSafeExternalHttpsUrl(cbUrl.toString())) {
+          ciLastError = { error: "Bot Lightning wallet callback is invalid.", status: 502 };
+          continue;
+        }
         cbUrl.searchParams.set("amount", String(milli));
         if (body.zapRequest && ld.allowsNostr && ld.nostrPubkey) {
           cbUrl.searchParams.set("nostr", JSON.stringify(body.zapRequest));
@@ -4265,7 +4293,7 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       }
       var idata = null;
       try {
-        var invRes = await fetch(cbUrl.toString(), { headers: { "Accept": "application/json" } });
+        var invRes = await fetch(cbUrl.toString(), { headers: { "Accept": "application/json" }, redirect: "error" });
         idata = await invRes.json();
       } catch (e) {
         ciLastError = { error: "Could not generate a Lightning invoice.", status: 502 };
@@ -4276,7 +4304,7 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
         continue;
       }
       // Prefer LUD-21 verification; fall back to the wallet-signed NIP-57 receipt.
-      var hv = idata.verify && /^https:\/\//i.test(idata.verify);
+      var hv = idata.verify && isSafeExternalHttpsUrl(idata.verify);
       var cn = body.zapRequest && ld.allowsNostr &&
         typeof ld.nostrPubkey === "string" && /^[0-9a-f]{64}$/i.test(ld.nostrPubkey);
       var rank = hv ? 0 : (cn ? 1 : (hasNwc ? 2 : -1));
@@ -4301,6 +4329,7 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       providerPubkey: canNip57 ? lnurlData.nostrPubkey.toLowerCase() : null,
       createdAt: Date.now()
     });
+    await invoicePrunePending(env.DB_INVOICES);
     return json({
       pr: invData.pr,
       verify: hasVerify ? invData.verify : null,

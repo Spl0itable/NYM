@@ -21,6 +21,10 @@ var VOUCHER_HTC_DOMAIN = "Nymbot_Voucher_HashToCurve_v1";
 var VOUCHER_DLEQ_DOMAIN = "Nymbot_Voucher_DLEQ_v1";
 var VOUCHER_REDEEM_CLAIM_PREFIX = "nymbot-voucher-redeem:";
 var VOUCHER_CLAIM_RESUME_MS = 60000;
+var VOUCHER_MAX_DENOM = VOUCHER_DENOMS[VOUCHER_DENOMS.length - 1];
+var VOUCHER_HISTORY_TTL_MS = 30 * 86400 * 1000;
+var VOUCHER_PRUNE_EVERY_MS = 10 * 60 * 1000;
+var _voucherLastPruneAt = Date.now();
 
 var Point = secp256k1.Point;
 
@@ -148,14 +152,23 @@ function voucherNormalizeOutputs(outputs) {
   if (!Array.isArray(outputs) || !outputs.length || outputs.length > VOUCHER_MAX_OUTPUTS) return null;
   var out = [];
   var total = 0;
+  var seenB = {};
+  var seenSubMaxDenom = {};
   for (var i = 0; i < outputs.length; i++) {
     var o = outputs[i];
     if (!o || typeof o !== "object") return null;
     var d = Math.floor(Number(o.d));
     if (!isDenom(d)) return null;
-    if (!isHex(o.B, 66)) return null;
+    if (d < VOUCHER_MAX_DENOM) {
+      if (seenSubMaxDenom[d]) return null;
+      seenSubMaxDenom[d] = 1;
+    }
+    if (!isHex(o.B, 66) || !/^0[23]/i.test(o.B)) return null;
+    var b = String(o.B).toLowerCase();
+    if (seenB[b]) return null;
+    seenB[b] = 1;
     total += d;
-    out.push({ d: d, B: String(o.B).toLowerCase() });
+    out.push({ d: d, B: b });
   }
   if (total <= 0 || total > VOUCHER_MAX_AMOUNT) return null;
   return { outputs: out, total: total };
@@ -205,6 +218,22 @@ async function voucherEnsureTables(db) {
   return true;
 }
 
+async function voucherPruneHistory(db, now) {
+  if (!hasD1(db)) return;
+  var ts = typeof now === "number" && now > 0 ? now : Date.now();
+  var cutoff = ts - VOUCHER_HISTORY_TTL_MS;
+  try {
+    await db.prepare("DELETE FROM voucher_claim WHERE state = 'done' AND at < ?").bind(cutoff).run();
+    await db.prepare("DELETE FROM voucher_redeem WHERE state = 'done' AND at < ?").bind(cutoff).run();
+  } catch (e) {}
+}
+
+async function voucherMaybePrune(db, now) {
+  if (now - _voucherLastPruneAt < VOUCHER_PRUNE_EVERY_MS) return;
+  _voucherLastPruneAt = now;
+  await voucherPruneHistory(db, now);
+}
+
 async function voucherBalance(db, pubkey, tier) {
   try {
     var row = await db.prepare("SELECT balance FROM credits WHERE pubkey = ?")
@@ -227,6 +256,7 @@ async function voucherIssue(env, ledgerCall, args) {
 
   var claimId = voucherIssueClaimId(pubkey, tier, reqId, norm.outputs);
   var now = Date.now();
+  await voucherMaybePrune(db, now);
   var row = await db.prepare("SELECT state, amount, at FROM voucher_claim WHERE id = ?").bind(claimId).first();
   if (!row) {
     var ins = await db.prepare(
@@ -285,6 +315,7 @@ async function voucherRedeem(env, ledgerCall, args) {
   if (!norm) return { error: "Invalid vouchers." };
 
   var claimId = voucherRedeemClaimId(redeemId);
+  await voucherMaybePrune(db, Date.now());
   var row = await db.prepare("SELECT pubkey, tier, amount, state FROM voucher_redeem WHERE id = ?").bind(claimId).first();
   if (row) {
     if (row.pubkey !== pubkey || row.tier !== tier || row.amount !== norm.total) {
@@ -355,6 +386,7 @@ export {
   voucherRedeemClaimId,
   voucherIssue,
   voucherRedeem,
+  voucherPruneHistory,
   voucherHashToCurve,
   isTier,
   isDenom

@@ -17,6 +17,7 @@ import {
   invoiceGet,
   invoiceHas,
   invoicePut,
+  invoicePrunePending,
   codeGet
 } from "./_d1.js";
 import {
@@ -40,6 +41,7 @@ import {
   cacheRateTakeAll,
   parseNwcUri,
   invoicePaymentStatus,
+  isSafeExternalHttpsUrl,
   sanitizeInput,
   giftSenderLabel,
   bytesToHex,
@@ -198,9 +200,11 @@ async function botGenerateInvoice(env, sats, zapRequest, comment) {
 async function botInvoiceFromAddress(env, address, sats, zapRequest, comment) {
   var lnAddr = String(address).split("@");
   if (lnAddr.length !== 2) return { error: "Bot Lightning address misconfigured.", status: 500 };
+  var wellKnownUrl = "https://" + lnAddr[1] + "/.well-known/lnurlp/" + encodeURIComponent(lnAddr[0]);
+  if (!isSafeExternalHttpsUrl(wellKnownUrl)) return { error: "Bot Lightning address misconfigured.", status: 500 };
   var lnurlData;
   try {
-    var lnRes = await fetch("https://" + lnAddr[1] + "/.well-known/lnurlp/" + lnAddr[0], { headers: { "Accept": "application/json" } });
+    var lnRes = await fetch(wellKnownUrl, { headers: { "Accept": "application/json" }, redirect: "error" });
     lnurlData = await lnRes.json();
   } catch (e) {
     return { error: "Could not reach the bot's Lightning wallet.", status: 502 };
@@ -213,6 +217,9 @@ async function botInvoiceFromAddress(env, address, sats, zapRequest, comment) {
   var cbUrl;
   try {
     cbUrl = new URL(lnurlData.callback);
+    if (!isSafeExternalHttpsUrl(cbUrl.toString())) {
+      return { error: "Bot Lightning wallet callback is invalid.", status: 502 };
+    }
     cbUrl.searchParams.set("amount", String(milli));
     if (zapRequest && lnurlData.allowsNostr && lnurlData.nostrPubkey) {
       cbUrl.searchParams.set("nostr", JSON.stringify(zapRequest));
@@ -225,13 +232,13 @@ async function botInvoiceFromAddress(env, address, sats, zapRequest, comment) {
   }
   var invData;
   try {
-    var invRes = await fetch(cbUrl.toString(), { headers: { "Accept": "application/json" } });
+    var invRes = await fetch(cbUrl.toString(), { headers: { "Accept": "application/json" }, redirect: "error" });
     invData = await invRes.json();
   } catch (e) {
     return { error: "Could not generate a Lightning invoice.", status: 502 };
   }
   if (!invData || !invData.pr) return { error: (invData && invData.reason) || "Bot wallet did not return an invoice.", status: 502 };
-  var hasVerify = invData.verify && /^https:\/\//i.test(invData.verify);
+  var hasVerify = invData.verify && isSafeExternalHttpsUrl(invData.verify);
   var canNip57 = zapRequest && lnurlData.allowsNostr &&
     typeof lnurlData.nostrPubkey === "string" && /^[0-9a-f]{64}$/i.test(lnurlData.nostrPubkey);
   var hasNwc = !!(env.BOT_NWC_URI && parseNwcUri(env.BOT_NWC_URI));
@@ -428,6 +435,13 @@ async function handleShopAction(context, body, botPrivkey, botPubkey) {
   }
 
   if (body.action === "shop-buy-invoice") {
+    var shopInvGate = await cacheRateTakeAll([
+      { bucket: "shop-invoice", who: userPubkey, units: 1, limit: 20, windowMs: STORAGE_RATE_WINDOW_MS },
+      { bucket: "shop-invoice-ip", who: requestIp(context), units: 1, limit: 60, windowMs: STORAGE_RATE_WINDOW_MS }
+    ]);
+    if (!shopInvGate.ok) {
+      return json({ error: "Too many invoice requests. Try again in a minute." }, 429);
+    }
     var itemId = String(body.itemId || "");
     if (!shopKnown(itemId)) return json({ error: "Unknown shop item." }, 400);
     var cat = SHOP_CATALOG[itemId];
@@ -458,6 +472,7 @@ async function handleShopAction(context, body, botPrivkey, botPubkey) {
       providerPubkey: inv.providerPubkey,
       createdAt: Date.now()
     });
+    await invoicePrunePending(env.DB_INVOICES);
     return json({
       pr: inv.pr,
       verify: inv.verifyMethod === "lud21" ? inv.verifyUrl : null,
@@ -571,6 +586,13 @@ async function handleShopAction(context, body, botPrivkey, botPubkey) {
   }
 
   if (body.action === "shop-redeem") {
+    var redeemGate = await cacheRateTakeAll([
+      { bucket: "shop-redeem", who: userPubkey, units: 1, limit: 20, windowMs: STORAGE_RATE_WINDOW_MS },
+      { bucket: "shop-redeem-ip", who: requestIp(context), units: 1, limit: 40, windowMs: STORAGE_RATE_WINDOW_MS }
+    ]);
+    if (!redeemGate.ok) {
+      return json({ error: "Too many redeem attempts. Try again in a minute." }, 429);
+    }
     var code = String(body.code || "").trim().toUpperCase();
     if (!/^NYM-[0-9A-F]{32}$/.test(code)) return json({ error: "Invalid recovery code." }, 400);
     var codeData = await codeGet(env.DB_CODES, code);
@@ -722,6 +744,9 @@ async function handleSettingsAction(context, body) {
     };
     if (body.action === "settings-fs-get") return json(await fsRow());
     if (typeof body.blob !== "string" || !body.blob || body.blob.length > FS_MAX_BLOB) return json({ error: "Invalid payload" }, 400);
+    if (typeof cacheRateTake === "function" && !(await cacheRateTake("settings-write", userPubkey, 1, 120, 60000))) {
+      return json({ error: "Too many settings updates. Try again in a minute." }, 429);
+    }
     var fsGone = await deletionRefusal(env, userPubkey, body.loginAt);
     if (fsGone) return fsGone;
     var fsPrev = Math.max(0, Math.floor(Number(body.prev)) || 0);
@@ -738,6 +763,9 @@ async function handleSettingsAction(context, body) {
     if (!isValidSettingsCategory(cat)) return json({ error: "Unknown settings category." }, 400);
     if (typeof body.blob !== "string" || !body.blob) return json({ error: "Missing settings blob." }, 400);
     if (body.blob.length > SETTINGS_MAX_BLOB) return json({ error: "Settings payload too large." }, 413);
+    if (typeof cacheRateTake === "function" && !(await cacheRateTake("settings-write", userPubkey, 1, 120, 60000))) {
+      return json({ error: "Too many settings updates. Try again in a minute." }, 429);
+    }
     var contentHash = (typeof body.contentHash === "string" && /^[0-9a-f]{64}$/i.test(body.contentHash))
       ? body.contentHash.toLowerCase() : null;
     if (cat.toLowerCase().indexOf("nymbot-") !== 0) {

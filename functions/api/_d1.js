@@ -178,6 +178,19 @@ export async function invoicePut(db, kind, state, id, data) {
     .bind(id, kind, state, JSON.stringify(data), Date.now()).run();
 }
 
+var _invoiceLastPruneAt = Date.now();
+
+export async function invoicePrunePending(db) {
+  if (!hasD1(db)) return;
+  const now = Date.now();
+  if (now - _invoiceLastPruneAt < 600000) return;
+  _invoiceLastPruneAt = now;
+  try {
+    await db.prepare("DELETE FROM invoices WHERE state = 'pending' AND created_at < ?")
+      .bind(now - 7 * 86400 * 1000).run();
+  } catch (e) {}
+}
+
 export async function invoiceDelete(db, kind, state, id) {
   try { await db.prepare("DELETE FROM invoices WHERE kind = ? AND state = ? AND invoice_id = ?").bind(kind, state, id).run(); } catch (e) {}
 }

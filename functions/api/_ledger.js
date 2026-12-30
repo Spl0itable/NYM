@@ -399,6 +399,10 @@ export class NymLedger {
     return true;
   }
 
+  _unclaim(id) {
+    try { this.sql.exec("DELETE FROM claims WHERE id = ?;", id); } catch {}
+  }
+
   _turnSweep(now) {
     this.sql.exec("DELETE FROM bot_turns WHERE exp < ?;", now);
     this._notifySweep(now);
@@ -1858,10 +1862,16 @@ export class NymLedger {
     if (!this._claimOnce("credits/" + invoiceId, "credits")) {
       return { alreadyClaimed: true };
     }
-    const crec = await this._getCredits(creditTo, tier);
-    crec.balance = (crec.balance || 0) + credits;
-    crec.totalPurchased = (crec.totalPurchased || 0) + credits;
-    await this._putCredits(creditTo, crec, tier);
+    let crec;
+    try {
+      crec = await this._getCredits(creditTo, tier);
+      crec.balance = (crec.balance || 0) + credits;
+      crec.totalPurchased = (crec.totalPurchased || 0) + credits;
+      await this._putCredits(creditTo, crec, tier);
+    } catch (e) {
+      this._unclaim("credits/" + invoiceId);
+      throw e;
+    }
     // Mark the invoice claimed so check-invoice's claimed read still works.
     try {
       await invoicePut(this.env.DB_INVOICES, "credits", "claimed", invoiceId,
@@ -1885,7 +1895,13 @@ export class NymLedger {
       try { prev = await invoiceGet(this.env.DB_INVOICES, "shop", "claimed", invoiceId); } catch {}
       return { alreadyClaimed: true, prev };
     }
-    const crec = await this._getShop(recipient);
+    let crec;
+    try {
+      crec = await this._getShop(recipient);
+    } catch (e) {
+      this._unclaim("shop/" + invoiceId);
+      throw e;
+    }
 
     if (Array.isArray(a.bundle) && a.bundle.length) {
       const granted = [];
@@ -1900,7 +1916,12 @@ export class NymLedger {
         granted.push({ itemId: cid, code: ccode });
       }
       this._pruneActive(crec);
-      await this._putShop(recipient, crec);
+      try {
+        await this._putShop(recipient, crec);
+      } catch (e) {
+        this._unclaim("shop/" + invoiceId);
+        throw e;
+      }
       await this._putRingCodes(kept, recipient);
       for (const g of granted) {
         if (g.code) { try { await codePut(this.env.DB_CODES, g.code, g.itemId, recipient, Date.now()); } catch {} }
@@ -1918,7 +1939,14 @@ export class NymLedger {
     if (a.edition && Number(a.edition.max) > 0) {
       editionMax = Math.floor(Number(a.edition.max));
       edition = this._allocateEdition(itemId, invoiceId, editionMax);
-      if (!edition) return await this._shopSoldOutRefund(a, invoiceId, itemId, recipient);
+      if (!edition) {
+        try {
+          return await this._shopSoldOutRefund(a, invoiceId, itemId, recipient);
+        } catch (e) {
+          this._unclaim("shop/" + invoiceId);
+          throw e;
+        }
+      }
     }
 
     const entry = { at: Date.now(), amountSats: Number(a.amountSats) || 0, gift: !!a.gift, code };
@@ -1926,7 +1954,15 @@ export class NymLedger {
     const kept = this._writePackRings(crec, itemId);
     crec.owned[itemId] = entry;
     this._pruneActive(crec);
-    await this._putShop(recipient, crec);
+    try {
+      await this._putShop(recipient, crec);
+    } catch (e) {
+      if (edition) {
+        try { this.sql.exec("UPDATE edition_minted SET n = MAX(0, n - 1) WHERE item = ? AND n = ?;", itemId, edition); } catch {}
+      }
+      this._unclaim("shop/" + invoiceId);
+      throw e;
+    }
     await this._putRingCodes(kept, recipient);
     try { await codePut(this.env.DB_CODES, code, itemId, recipient, Date.now()); } catch {}
     try {
@@ -1980,10 +2016,19 @@ export class NymLedger {
     // Numbered editions keep their number when traded.
     if (entry.edition) { toRec.owned[itemId].edition = entry.edition; toRec.owned[itemId].editionMax = entry.editionMax || 0; }
     this._pruneActive(toRec);
-    await this._putShopsTogether([{ pk: from, data: fromRec }, { pk: to, data: toRec }]);
-    await this._putRingCodes(ringCodes, from);
-    await this._putRingCodes(toKept, to);
-    try { await codePut(this.env.DB_CODES, newCode, itemId, to, Date.now()); } catch {}
+    if (!(await this._putRingCodes(ringCodes, from)) || !(await this._putRingCodes(toKept, to))) {
+      return { error: "Shop is temporarily unavailable." };
+    }
+    if (hasD1(this.env.DB_CODES)) {
+      try { await codePut(this.env.DB_CODES, newCode, itemId, to, Date.now()); }
+      catch { return { error: "Shop is temporarily unavailable." }; }
+    }
+    try {
+      await this._putShopsTogether([{ pk: from, data: fromRec }, { pk: to, data: toRec }]);
+    } catch (e) {
+      try { await codeDelete(this.env.DB_CODES, newCode); } catch {}
+      throw e;
+    }
     if (entry.code) {
       try { await codeDelete(this.env.DB_CODES, entry.code); } catch {}
     }
@@ -2007,15 +2052,17 @@ export class NymLedger {
       return { alreadyOwner: true, itemId, owned: shopOwnedView(ownRec.owned), active: ownRec.active, prevOwner };
     }
     let prevRec = null;
+    let prevHeld = null;
     if (prevOwner && /^[0-9a-f]{64}$/.test(prevOwner)) {
       prevRec = await this._getShop(prevOwner);
-      const held = prevRec.owned[itemId];
-      if (!held || (held.code && held.code !== code)) {
+      prevHeld = prevRec.owned[itemId];
+      if (!prevHeld || (prevHeld.code && prevHeld.code !== code)) {
+        try { await codeDelete(this.env.DB_CODES, code); } catch {}
         return { error: "This recovery code is no longer valid.", stale: true };
       }
     }
     const rrec = await this._getShop(user);
-    const piece = !!prevRec && prevRec.owned[itemId].fromBundle === SHOP_PACK_ID;
+    const piece = !!prevHeld && prevHeld.fromBundle === SHOP_PACK_ID;
     const ringCodes = this._writePackRings(rrec, itemId);
     const prevKept = [];
     if (prevRec) {
@@ -2027,11 +2074,16 @@ export class NymLedger {
       delete prevRec.owned[itemId];
       this._pruneActive(prevRec);
     }
-    rrec.owned[itemId] = { at: Date.now(), amountSats: 0, gift: false, code, redeemed: true };
+    rrec.owned[itemId] = { at: Date.now(), amountSats: (prevHeld && prevHeld.amountSats) || 0, gift: false, code, redeemed: true };
+    if (prevHeld && prevHeld.edition) {
+      rrec.owned[itemId].edition = prevHeld.edition;
+      rrec.owned[itemId].editionMax = prevHeld.editionMax || 0;
+    }
     if (piece) Object.assign(rrec.owned[itemId], { fromBundle: SHOP_PACK_ID, packRings: true });
     this._pruneActive(rrec);
-    await this._putRingCodes(ringCodes, user);
-    await this._putRingCodes(prevKept, prevOwner);
+    if (!(await this._putRingCodes(ringCodes, user)) || !(await this._putRingCodes(prevKept, prevOwner))) {
+      return { error: "Shop is temporarily unavailable." };
+    }
     if (prevRec) await this._putShopsTogether([{ pk: prevOwner, data: prevRec }, { pk: user, data: rrec }]);
     else await this._putShop(user, rrec);
     try { await codePut(this.env.DB_CODES, code, itemId, user, found.createdAt || Date.now()); } catch {}
