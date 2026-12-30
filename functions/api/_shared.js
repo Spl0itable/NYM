@@ -3113,7 +3113,153 @@ function isSafeExternalHttpsUrl(urlStr) {
   }
 }
 
+var DOH_URL = "https://cloudflare-dns.com/dns-query";
+var DNS_CACHE_TTL = 300000;
+var dnsPrivateCache = new Map();
+var RUNTIME_WEBSOCKET = typeof WebSocket === "function" ? WebSocket : null;
+
+function shouldCheckRelayDns(env) {
+  if (env && env.RELAY_DNS_CHECK) return true;
+  return RUNTIME_WEBSOCKET !== null && globalThis.WebSocket === RUNTIME_WEBSOCKET;
+}
+
+function resetDnsPrivateCache() {
+  dnsPrivateCache.clear();
+}
+
+function ipv4ToInt(host) {
+  var parts = String(host || "").split(".");
+  if (parts.length === 0 || parts.length > 4) return null;
+  var nums = [];
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i];
+    if (p === "") return null;
+    var n;
+    if (/^0x[0-9a-f]+$/i.test(p)) n = parseInt(p, 16);
+    else if (/^0[0-7]+$/.test(p)) n = parseInt(p, 8);
+    else if (/^[0-9]+$/.test(p)) n = parseInt(p, 10);
+    else return null;
+    if (!Number.isFinite(n) || n < 0) return null;
+    nums.push(n);
+  }
+  var len = nums.length;
+  for (var j = 0; j < len - 1; j++) {
+    if (nums[j] > 255) return null;
+  }
+  var last = nums[len - 1];
+  var maxLast = Math.pow(256, 4 - (len - 1));
+  if (last >= maxLast) return null;
+  var value = last;
+  for (var k = 0; k < len - 1; k++) value += nums[k] * Math.pow(256, 3 - k);
+  return value >>> 0;
+}
+
+function ipv4IntIsPrivate(v) {
+  var a = (v >>> 24) & 0xff, b = (v >>> 16) & 0xff;
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 192 && b === 0 && ((v >>> 8) & 0xff) === 0) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function ipv6IsPrivate(host) {
+  var h = String(host || "").toLowerCase();
+  if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+  var pct = h.indexOf("%");
+  if (pct !== -1) h = h.slice(0, pct);
+  if (h === "::1" || h === "::" || h === "0:0:0:0:0:0:0:1") return true;
+  if (ipv6Blocked(h)) return true;
+  var mapped = h.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mapped) {
+    var v = ipv4ToInt(mapped[1]);
+    if (v !== null && ipv4IntIsPrivate(v)) return true;
+  }
+  var mappedHex = h.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    var vh = ((parseInt(mappedHex[1], 16) << 16) | parseInt(mappedHex[2], 16)) >>> 0;
+    if (ipv4IntIsPrivate(vh)) return true;
+  }
+  if (/^f[cd][0-9a-f]{2}:/.test(h)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(h)) return true;
+  return false;
+}
+
+function hostNeedsDnsCheck(urlStr) {
+  try {
+    var host = new URL(urlStr).hostname.toLowerCase().replace(/\.$/, "");
+    if (!host || host.indexOf(":") !== -1) return false;
+    return ipv4ToInt(host) === null;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function hostResolvesPrivate(rawHost) {
+  var host = String(rawHost || "").toLowerCase().replace(/\.$/, "");
+  if (!host) return true;
+  var now = Date.now();
+  var cached = dnsPrivateCache.get(host);
+  if (cached && cached.exp > now) return cached.isPrivate;
+  var isPrivate = false;
+  var failed = false;
+  var minTtlMs = Infinity;
+  try {
+    var answers = await Promise.all(["A", "AAAA"].map(async function (type) {
+      var resp = await fetch(DOH_URL + "?name=" + encodeURIComponent(host) + "&type=" + type, {
+        headers: { Accept: "application/dns-json" }
+      });
+      if (!resp.ok) throw new Error("DoH " + resp.status);
+      var data = await resp.json();
+      return Array.isArray(data.Answer) ? data.Answer : [];
+    }));
+    var all = answers[0].concat(answers[1]);
+    for (var i = 0; i < all.length; i++) {
+      var ans = all[i];
+      if (!ans || typeof ans.data !== "string") continue;
+      if (typeof ans.TTL === "number" && Number.isFinite(ans.TTL)) {
+        var recMs = Math.max(0, Math.floor(ans.TTL * 1000));
+        if (recMs < minTtlMs) minTtlMs = recMs;
+      }
+      var record = ans.data.trim();
+      if (ans.type === 1) {
+        var v = ipv4ToInt(record);
+        if (v !== null && ipv4IntIsPrivate(v)) isPrivate = true;
+      } else if (ans.type === 28) {
+        if (ipv6IsPrivate(record)) isPrivate = true;
+      }
+    }
+  } catch (e) {
+    failed = true;
+  }
+  if (failed) return true;
+  var cacheMs = isPrivate
+    ? DNS_CACHE_TTL
+    : (minTtlMs < Infinity ? Math.min(DNS_CACHE_TTL, minTtlMs) : DNS_CACHE_TTL);
+  if (cacheMs > 0) {
+    dnsPrivateCache.set(host, { isPrivate: isPrivate, exp: now + cacheMs });
+  } else {
+    dnsPrivateCache.delete(host);
+  }
+  if (dnsPrivateCache.size > 5000) {
+    for (var entry of dnsPrivateCache) {
+      if (entry[1].exp <= now) dnsPrivateCache.delete(entry[0]);
+    }
+  }
+  return isPrivate;
+}
+
 async function fetchNoRedirect(url, init) {
+  if (!isSafeExternalHttpsUrl(url)) throw new Error("blocked external url");
+  if (hostNeedsDnsCheck(url) && await hostResolvesPrivate(new URL(url).hostname)) {
+    throw new Error("blocked private address");
+  }
   var resp = await fetch(url, Object.assign({}, init, { redirect: "manual" }));
   if (resp.type === "opaqueredirect" || (resp.status >= 300 && resp.status < 400)) throw new Error("unexpected redirect");
   return resp;
@@ -3592,6 +3738,13 @@ export {
   ipv6Groups,
   ipv6Blocked,
   ipv6NetKey,
+  ipv4ToInt,
+  ipv4IntIsPrivate,
+  ipv6IsPrivate,
+  hostNeedsDnsCheck,
+  hostResolvesPrivate,
+  resetDnsPrivateCache,
+  shouldCheckRelayDns,
   isSafeExternalHttpsUrl,
   fetchNoRedirect,
   cacheRateTake,

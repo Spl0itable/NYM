@@ -1,4 +1,4 @@
-import { CLIENT_CORS_HEADERS, cacheRateTake } from "./_shared.js";
+import { CLIENT_CORS_HEADERS, cacheRateTake, hostNeedsDnsCheck, hostResolvesPrivate, shouldCheckRelayDns } from "./_shared.js";
 import { hasD1 } from "./_d1.js";
 import { verifySignedEvent, isPrivateRelayHost, spamEngineJob } from "./relay-pool.js";
 import { spamEngine } from "./_spam.js";
@@ -384,9 +384,15 @@ export function relayPublisher(env, opts) {
       if (!batch.length) continue;
       const connectUrl = connectUrlFor(env, url, o.proxyHost);
       if (!connectUrl) continue;
-      plan.push(sendToRelay(connectUrl, batch, timeoutMs).then((acc) => {
+      plan.push((async () => {
+        if (url !== APP_RELAY && shouldCheckRelayDns(env) && hostNeedsDnsCheck(url)) {
+          let host = "";
+          try { host = new URL(url).hostname; } catch { host = ""; }
+          if (await hostResolvesPrivate(host)) return;
+        }
+        const acc = await sendToRelay(connectUrl, batch, timeoutMs);
         for (const id of acc) counts.set(id, (counts.get(id) || 0) + 1);
-      }));
+      })());
     }
     await Promise.all(plan);
     return counts;

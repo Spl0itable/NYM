@@ -336,10 +336,11 @@ function challengeHash(challenge) {
 
 function cborDecode(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const maxDepth = 8;
   let pos = 0;
 
   function need(n) {
-    if (pos + n > bytes.length) throw new Error("cbor truncated");
+    if (n < 0 || pos + n > bytes.length) throw new Error("cbor truncated");
   }
 
   function readLength(info) {
@@ -358,7 +359,8 @@ function cborDecode(bytes) {
     throw new Error("cbor indefinite length");
   }
 
-  function readItem() {
+  function readItem(depth = 0) {
+    if (depth > maxDepth) throw new Error("cbor depth exceeded");
     need(1);
     const initial = bytes[pos++];
     const major = initial >> 5;
@@ -382,16 +384,18 @@ function cborDecode(bytes) {
       }
       case 4: {
         const len = readLength(info);
+        need(len);
         const arr = [];
-        for (let i = 0; i < len; i++) arr.push(readItem());
+        for (let i = 0; i < len; i++) arr.push(readItem(depth + 1));
         return arr;
       }
       case 5: {
         const len = readLength(info);
+        need(len * 2);
         const map = new Map();
         for (let i = 0; i < len; i++) {
-          const k = readItem();
-          map.set(typeof k === "string" ? k : String(k), readItem());
+          const k = readItem(depth + 1);
+          map.set(typeof k === "string" ? k : String(k), readItem(depth + 1));
         }
         return map;
       }
@@ -419,8 +423,10 @@ function derRead(bytes, pos) {
     const n = len & 0x7f;
     if (n === 0 || n > 4) throw new Error("der bad length");
     if (i + n > bytes.length) throw new Error("der truncated");
+    if (bytes[i] === 0) throw new Error("der bad length");
     len = 0;
-    for (let k = 0; k < n; k++) len = (len << 8) | bytes[i++];
+    for (let k = 0; k < n; k++) len = len * 256 + bytes[i++];
+    if (len < 128) throw new Error("der bad length");
   }
   const start = i;
   const end = start + len;
@@ -433,6 +439,7 @@ function derChildren(bytes) {
   let pos = 0;
   while (pos < bytes.length) {
     const tlv = derRead(bytes, pos);
+    if (tlv.end <= pos) throw new Error("der bad length");
     out.push({ ...tlv, raw: bytes.subarray(pos, tlv.end) });
     pos = tlv.end;
   }
@@ -623,13 +630,16 @@ async function verifyAppAttest(env, { keyId, attestation, challenge }) {
   let root = null;
   if (rootDer) { try { root = parseCertificate(rootDer); } catch (_) { root = null; } }
   if (!root) return { ok: false, reason: "ios-root-invalid" };
-  if (typeof keyId !== "string" || typeof attestation !== "string") {
+  if (typeof keyId !== "string" || typeof attestation !== "string"
+    || keyId.length > 256 || attestation.length > 24576) {
     return { ok: false, reason: "malformed" };
   }
 
   let obj, keyIdBytes;
   try {
-    obj = cborDecode(base64UrlDecode(attestation));
+    const attBytes = base64UrlDecode(attestation);
+    if (attBytes.length > 16384) return { ok: false, reason: "malformed" };
+    obj = cborDecode(attBytes);
     keyIdBytes = base64UrlDecode(keyId);
   } catch (_) {
     return { ok: false, reason: "malformed" };
@@ -966,6 +976,8 @@ export {
   base64UrlEncode,
   base64UrlDecode,
   cborDecode,
+  derRead,
+  derChildren,
   parseCertificate,
   derSignatureToRaw,
   ecPointFromSpki,

@@ -323,7 +323,7 @@ export class NymLedger {
     switch (op) {
       case "replay": return this._replay(a.id, a.ttl);
       case "transfer-credits": return this._transferCredits(a.from, a.to);
-      case "consume-credits": return this._consumeCredits(a.pubkey, a.cost, a.ts, a.tier, a.milli, a.hold, a.owe === true);
+      case "consume-credits": return this._consumeCredits(a.pubkey, a.cost, a.ts, a.tier, a.milli, a.hold, a.owe === true, a.claimId);
       case "credit-hold": return this._creditHold(a);
       case "credit-extend": return this._creditExtend(a);
       case "debt-add": return this._debtAdd(a);
@@ -1668,10 +1668,18 @@ export class NymLedger {
     return { ok: true, refunded: milli, credited: credits, balance: rec.balance, dust: nextDust, forgiven };
   }
 
-  async _consumeCredits(pubkey, cost, ts, tier, milli, hold, owe) {
+  async _consumeCredits(pubkey, cost, ts, tier, milli, hold, owe, claimId) {
     if (!/^[0-9a-f]{64}$/.test(pubkey || "")) return { error: "Invalid pubkey." };
     cost = Math.max(0, Math.floor(Number(cost) || 0));
     const tierKey = tier === "pro" ? "pro" : "standard";
+    const spendClaim = typeof claimId === "string" && /^[0-9a-f]{64}$/.test(claimId) ? "spend/" + claimId : null;
+    if (spendClaim) {
+      const prior = this.sql.exec("SELECT id FROM claims WHERE id = ? LIMIT 1;", spendClaim).toArray();
+      if (prior.length) {
+        const cur = await this._getCredits(pubkey, tier);
+        return { ok: true, alreadySpent: true, balance: cur.balance || 0, charged: 0, dust: this._dustOf(pubkey, tierKey) };
+      }
+    }
     const unpaid = await this._payDebt(pubkey, tierKey);
     const spent = hold ? this._spentHold(hold, pubkey, tierKey, cost, milli) : null;
     if (spent) {
@@ -1716,6 +1724,9 @@ export class NymLedger {
       rec.rl.push(Number(ts));
     }
     await this._putCredits(pubkey, rec, tier);
+    if (spendClaim) {
+      this.sql.exec("INSERT INTO claims (id, kind, at) VALUES (?, ?, ?);", spendClaim, "spend", Date.now());
+    }
     const done = { ok: true, balance: rec.balance, charged: cost, dust: nextDust };
     if (spent) done.spentMilli = spent.expired;
     return done;

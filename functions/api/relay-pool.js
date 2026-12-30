@@ -1,6 +1,6 @@
 // Multiplexed relay pool: one client socket fans out to many relays, deduping frames by string extraction.
 
-import { getEventHash, schnorr, ipv6Blocked, ipv6NetKey, cacheRateTake, cacheRateKnownOver, earlyHoldTake, earlyHoldGive, sha256 } from './_shared.js';
+import { getEventHash, schnorr, ipv6Blocked, ipv6NetKey, cacheRateTake, cacheRateKnownOver, earlyHoldTake, earlyHoldGive, sha256, hostNeedsDnsCheck, hostResolvesPrivate, shouldCheckRelayDns } from './_shared.js';
 import { archiveChannelKey } from './_channel-key.js';
 import { isEncryptedBlobChannelEvent } from './_encrypted-blob.js';
 import { isBridgeBlockedEvent, isBridgeBlockedFrame } from './_bridge-block.js';
@@ -2083,18 +2083,19 @@ export async function onRequest(context) {
 
     const connectStartTime = Date.now();
 
-    try {
-      let upstreamUrl = relayUrl;
-      if (relayUrl === APP_RELAY && clientIsNymchat && proxySecret) {
-        const u = new URL(relayUrl);
-        u.searchParams.set('nymchat_proxy', proxySecret);
-        const host = proxyHost(request);
-        if (host) u.searchParams.set('nymchat_proxy_host', host);
-        if (ipKey) u.searchParams.set('nymchat_proxy_ip', ipKey);
-        upstreamUrl = u.toString();
-      }
-      const ws = new WebSocket(upstreamUrl);
-      info.ws = ws;
+    function openUpstream() {
+      try {
+        let upstreamUrl = relayUrl;
+        if (relayUrl === APP_RELAY && clientIsNymchat && proxySecret) {
+          const u = new URL(relayUrl);
+          u.searchParams.set('nymchat_proxy', proxySecret);
+          const host = proxyHost(request);
+          if (host) u.searchParams.set('nymchat_proxy_host', host);
+          if (ipKey) u.searchParams.set('nymchat_proxy_ip', ipKey);
+          upstreamUrl = u.toString();
+        }
+        const ws = new WebSocket(upstreamUrl);
+        info.ws = ws;
 
       const timeout = setTimeout(() => {
         if (info.status === 'connecting') {
@@ -2387,16 +2388,49 @@ export async function onRequest(context) {
         retryAfterFailure(relayUrl, type);
         schedulePoolStatus();
       });
-    } catch {
-      info.handled = true;
-      info.status = 'failed';
-      trackRelayFailure(relayUrl);
-      upstreams.delete(relayUrl);
-      pendingGeoEvents.delete(relayUrl);
-      releaseSlot();
-      retryAfterFailure(relayUrl, type);
-      schedulePoolStatus();
+      } catch {
+        info.handled = true;
+        info.status = 'failed';
+        trackRelayFailure(relayUrl);
+        upstreams.delete(relayUrl);
+        pendingGeoEvents.delete(relayUrl);
+        releaseSlot();
+        retryAfterFailure(relayUrl, type);
+        schedulePoolStatus();
+      }
     }
+
+    if (relayUrl !== APP_RELAY && shouldCheckRelayDns(env) && hostNeedsDnsCheck(relayUrl)) {
+      let host = '';
+      try { host = new URL(relayUrl).hostname; } catch { host = ''; }
+      const dnsWork = hostResolvesPrivate(host).then((priv) => {
+        if (!serverOpen || !current()) {
+          releaseSlot();
+          return;
+        }
+        if (priv) {
+          info.handled = true;
+          info.status = 'failed';
+          releaseSlot();
+          markPermanentlySkipped(relayUrl, 'blocked: private host');
+          return;
+        }
+        openUpstream();
+      }, () => {
+        info.handled = true;
+        info.status = 'failed';
+        upstreams.delete(relayUrl);
+        pendingGeoEvents.delete(relayUrl);
+        releaseSlot();
+        schedulePoolStatus();
+      });
+      if (context && typeof context.waitUntil === 'function') {
+        try { context.waitUntil(dnsWork); } catch {}
+      }
+      return;
+    }
+
+    openUpstream();
   }
 
   function reviewHeldMuted(ev, frame) {

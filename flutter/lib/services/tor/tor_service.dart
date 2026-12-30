@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/storage_keys.dart';
+import 'tor_media.dart';
 import 'tor_route.dart';
 
 enum TorState { off, starting, ready, failing, unsupported }
@@ -62,6 +63,7 @@ class TorService {
     _timer?.cancel();
     TorRoute.disable();
     state.value = TorState.off;
+    unawaited(sweepTorMediaTemp());
     try {
       await _channel.invokeMethod<void>('stop');
     } catch (_) {}
@@ -132,6 +134,7 @@ class TorService {
   }
 
   Future<void> wipe() async {
+    await sweepTorMediaTemp();
     try {
       await _channel.invokeMethod<void>('wipe');
     } catch (_) {}

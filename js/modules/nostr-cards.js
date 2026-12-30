@@ -88,6 +88,18 @@
             return '';
         },
 
+        _applyNostrRefCacheJson(json) {
+            try {
+                const now = Date.now();
+                for (const [key, entry] of Object.entries(JSON.parse(json) || {})) {
+                    if (!entry || typeof entry.at !== 'number' || !entry.data) continue;
+                    if (now - entry.at > this.NOSTR_REF_TTL_MS) continue;
+                    const cur = this._nostrRefCache.get(key);
+                    if (!cur || cur.at < entry.at) this._nostrRefCache.set(key, entry);
+                }
+            } catch (_) { }
+        },
+
         _loadNostrRefCache() {
             if (this._nostrRefCacheLoaded) return;
             this._nostrRefCacheLoaded = true;
@@ -95,25 +107,31 @@
             try {
                 const raw = localStorage.getItem('nym_nostr_ref_cache');
                 if (!raw) return;
-                const now = Date.now();
-                for (const [key, entry] of Object.entries(JSON.parse(raw) || {})) {
-                    if (!entry || typeof entry.at !== 'number' || !entry.data) continue;
-                    if (now - entry.at > this.NOSTR_REF_TTL_MS) continue;
-                    this._nostrRefCache.set(key, entry);
+                if (String(raw).startsWith('enc:v1:')) {
+                    if (this._vaultKey && typeof this._vaultDecrypt === 'function') {
+                        this._vaultDecrypt(raw).then((plain) => this._applyNostrRefCacheJson(plain)).catch(() => { });
+                    }
+                    return;
                 }
+                this._applyNostrRefCacheJson(raw);
             } catch (_) { }
         },
 
         _saveNostrRefCache() {
             if (this._nostrRefSaveTimer) return;
-            this._nostrRefSaveTimer = setTimeout(() => {
+            this._nostrRefSaveTimer = setTimeout(async () => {
                 this._nostrRefSaveTimer = null;
                 try {
                     const out = {};
                     for (const [key, entry] of this._nostrRefCache) {
                         if (entry && entry.data) out[key] = entry;
                     }
-                    localStorage.setItem('nym_nostr_ref_cache', JSON.stringify(out));
+                    let payload = JSON.stringify(out);
+                    if (typeof this.vaultEnabled === 'function' && this.vaultEnabled()) {
+                        if (!this._vaultKey || typeof this._vaultEncrypt !== 'function') return;
+                        payload = await this._vaultEncrypt(payload);
+                    }
+                    localStorage.setItem('nym_nostr_ref_cache', payload);
                 } catch (_) { }
             }, 2000);
         },

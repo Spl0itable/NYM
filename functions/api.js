@@ -5,6 +5,13 @@ import { handleBotPMAction, botReleaseStrandedTurn } from './api/bot.js';
 import { verifyClientAuth, getPublicKey, AUTH_REPLAY_TTL_S } from './api/_shared.js';
 import { ledgerCall } from './api/_ledger.js';
 import { isNymchatClient, servedHostAllowed } from './api/_client.js';
+import { TokenBucket, clientIpKey, connectLimiter } from './api/relay-pool.js';
+
+export const API_WS_FRAME_MAX = 256 * 1024;
+export const API_WS_MAX_INFLIGHT = 8;
+const API_WS_BUCKET_CAP = 120;
+const API_WS_BUCKET_PER_MIN = 240;
+const apiConnects = connectLimiter('api-ws');
 
 const BOT_ACTIONS = {
   'pm': 1, 'pm-claim': 1, 'pm-cancel': 1, 'pm-steer': 1, 'pm-steer-status': 1, 'pm-runs': 1, 'clear-history': 1, 'balance': 1,
@@ -75,12 +82,19 @@ export async function onRequest(context) {
   if (!isNymchatClient(request, env)) {
     return new Response('Forbidden', { status: 403 });
   }
+  const ipKey = clientIpKey(request);
+  if (apiConnects.knownOver(ipKey) || !(await apiConnects.allowed(ipKey))) {
+    return new Response('Too Many Requests', { status: 429 });
+  }
 
   const { 0: client, 1: server } = new WebSocketPair();
   server.accept();
 
   const reqUrl = request.url;
   let authedPubkey = null;
+  let inFlight = 0;
+  let droppedOversize = 0;
+  const reqBucket = new TokenBucket(API_WS_BUCKET_CAP, API_WS_BUCKET_PER_MIN);
 
   const send = (arr) => {
     try { if (server.readyState === 1) server.send(JSON.stringify(arr)); } catch {}
@@ -91,12 +105,28 @@ export async function onRequest(context) {
     : (p) => { try { if (p && p.catch) p.catch(() => {}); } catch {} };
 
   server.addEventListener('message', async (ev) => {
+    if (typeof ev.data !== 'string') return;
+    if (ev.data.length > API_WS_FRAME_MAX) {
+      const head = /^\["REQ",(\d+|"[^"\\]{1,64}"),/.exec(ev.data.slice(0, 96));
+      if (head && ++droppedOversize <= 16) {
+        try { send(['RES', JSON.parse(head[1]), 413, { error: 'Frame too large' }]); } catch {}
+      } else if (++droppedOversize > 16) {
+        try { server.close(1009, 'frame too large'); } catch {}
+      }
+      return;
+    }
+
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (!Array.isArray(msg)) return;
     const type = msg[0];
 
     if (type === 'AUTH') {
+      if (!reqBucket.take(1)) {
+        send(['AUTH_ERR', 'Too many requests']);
+        try { server.close(1008, 'rate-limited'); } catch {}
+        return;
+      }
       const auth = msg[1];
       if (!auth || typeof auth.pubkey !== 'string' || !/^[0-9a-f]{64}$/.test(auth.pubkey) ||
         !verifyClientAuth(auth, auth.pubkey, { action: 'api-ws' }) ||
@@ -112,39 +142,57 @@ export async function onRequest(context) {
 
     if (type === 'REQ') {
       const id = msg[1];
+      if (typeof id !== 'number' && (typeof id !== 'string' || !id || id.length > 128)) return;
       const action = msg[2];
-      const payload = (msg[3] && typeof msg[3] === 'object') ? msg[3] : {};
-      const body = Object.assign({}, payload, { action });
-      // Private actions always operate on the socket's authenticated pubkey.
-      if (authedPubkey) body.pubkey = authedPubkey;
-
-      const ctx = {
-        env,
-        request: { url: reqUrl, headers: request.headers },
-        waitUntil,
-        _wsAuthedPubkey: authedPubkey
-      };
-
-      let resp;
-      try {
-        if (BOT_ACTIONS[action]) {
-          const privkey = env.BOT_PRIVKEY;
-          let botPubkey = null;
-          if (privkey) { try { botPubkey = getPublicKey(privkey); } catch (_) { botPubkey = null; } }
-          resp = await handleBotPMAction(ctx, body, privkey, botPubkey);
-        } else {
-          resp = await routeStorageAction(ctx, body);
-        }
-      } catch (e) {
-        // Release a crashed turn's de-duplication claim.
-        await botReleaseStrandedTurn(ctx);
-        send(['RES', id, 500, { error: 'Internal server error' }]);
+      if (typeof action !== 'string' || !action || action.length > 64) {
+        send(['RES', id, 400, { error: 'Invalid action' }]);
         return;
       }
+      if (!reqBucket.take(1)) {
+        send(['RES', id, 429, { error: 'Too many requests', retryAfter: 5 }]);
+        return;
+      }
+      if (inFlight >= API_WS_MAX_INFLIGHT) {
+        send(['RES', id, 503, { error: 'Too many concurrent requests' }]);
+        return;
+      }
+      inFlight++;
       try {
-        await forwardResponse(id, resp, send);
-      } catch (e) {
-        send(['RES', id, 500, { error: 'Stream failed' }]);
+        const payload = (msg[3] && typeof msg[3] === 'object' && !Array.isArray(msg[3])) ? msg[3] : {};
+        const body = Object.assign({}, payload, { action });
+        // Private actions always operate on the socket's authenticated pubkey.
+        if (authedPubkey) body.pubkey = authedPubkey;
+
+        const ctx = {
+          env,
+          request: { url: reqUrl, headers: request.headers },
+          waitUntil,
+          _wsAuthedPubkey: authedPubkey
+        };
+
+        let resp;
+        try {
+          if (BOT_ACTIONS[action]) {
+            const privkey = env.BOT_PRIVKEY;
+            let botPubkey = null;
+            if (privkey) { try { botPubkey = getPublicKey(privkey); } catch (_) { botPubkey = null; } }
+            resp = await handleBotPMAction(ctx, body, privkey, botPubkey);
+          } else {
+            resp = await routeStorageAction(ctx, body);
+          }
+        } catch (e) {
+          // Release a crashed turn's de-duplication claim.
+          await botReleaseStrandedTurn(ctx);
+          send(['RES', id, 500, { error: 'Internal server error' }]);
+          return;
+        }
+        try {
+          await forwardResponse(id, resp, send);
+        } catch (e) {
+          send(['RES', id, 500, { error: 'Stream failed' }]);
+        }
+      } finally {
+        inFlight--;
       }
       return;
     }

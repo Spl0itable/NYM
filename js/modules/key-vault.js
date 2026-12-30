@@ -18,7 +18,7 @@ Object.assign(NYM.prototype, {
     'nym_pq_root', 'nym_fs_chain', 'nym_botpm_git', 'nym_login_resume'],
 
   // Prefixes of extra secrets encrypted alongside the identity keys (per-pubkey group ephemeral keys).
-  _VAULT_EXTRA_PREFIXES: ['nym_ephemeral_keys_', 'nym_sidebar_folders:', 'nym_search_history:', 'nym_forward_recents:', 'nym_viewed_chats:', 'nym_group_invites_'],
+  _VAULT_EXTRA_PREFIXES: ['nym_ephemeral_keys_', 'nym_sidebar_folders:', 'nym_search_history:', 'nym_forward_recents:', 'nym_viewed_chats:', 'nym_group_invites_', 'nym_nostr_ref_cache'],
 
   _VAULT_SEALED_ONLY: ['nym_mesh_group_pw'],
 
@@ -151,11 +151,26 @@ Object.assign(NYM.prototype, {
     return new TextDecoder().decode(pt);
   },
 
-  async _deriveKeyFromPassword(password, salt) {
+  _VAULT_PBKDF2_ITERS: 600000,
+  _VAULT_PBKDF2_LEGACY_ITERS: 310000,
+  _VAULT_MIN_LEN: 6,
+
+  async _deriveKeyFromPassword(password, salt, iterations) {
+    const iters = Number(iterations) > 0 ? Number(iterations) : this._VAULT_PBKDF2_ITERS;
     const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
     return crypto.subtle.deriveKey(
-      { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
+      { name: 'PBKDF2', salt, iterations: iters, hash: 'SHA-256' },
       base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  },
+
+  async _matchPasswordKey(password, salt, checkBlob) {
+    for (const iters of [this._VAULT_PBKDF2_ITERS, this._VAULT_PBKDF2_LEGACY_ITERS]) {
+      try {
+        const key = await this._deriveKeyFromPassword(String(password), salt, iters);
+        if ((await this._vaultDecWith(key, checkBlob)) === 'nymchat-vault-ok') return key;
+      } catch (e) {}
+    }
+    return null;
   },
 
   webauthnAvailable() {
@@ -266,7 +281,7 @@ Object.assign(NYM.prototype, {
       this._vaultKey = r.key;
       credId = r.credId;
     } else {
-      if (!password || String(password).length < 4) throw this._vaultErr('Choose a password or PIN of at least 4 characters.');
+      if (!password || String(password).length < this._VAULT_MIN_LEN) throw this._vaultErr('Choose a password or PIN of at least 6 characters.');
       this._vaultKey = await this._deriveKeyFromPassword(String(password), salt);
     }
     this._vaultMem = new Map();
@@ -356,7 +371,14 @@ Object.assign(NYM.prototype, {
       this._vaultKey = await this._webauthnDeriveKey(credId, salt, method);
     } else {
       if (!password) throw this._vaultErr('Enter your password or PIN.');
-      this._vaultKey = await this._deriveKeyFromPassword(String(password), salt);
+      const check0 = localStorage.getItem('nym_vault_check');
+      if (check0 && String(check0).startsWith('enc:v1:')) {
+        const matched = await this._matchPasswordKey(String(password), salt, check0);
+        if (!matched) throw this._vaultErr(this._vaultWrongSecret(method));
+        this._vaultKey = matched;
+      } else {
+        this._vaultKey = await this._deriveKeyFromPassword(String(password), salt);
+      }
     }
     // Verify against the check token first; _vaultDecrypt throws on the AES-GCM tag if the key is wrong.
     const mem = new Map();
@@ -392,15 +414,15 @@ Object.assign(NYM.prototype, {
 
   async changeVaultPassword(current, next) {
     if (!this.vaultEnabled() || this._vaultIsWebAuthn(this.vaultMethod())) return false;
-    if (String(next || '').length < 4) throw this._vaultErr('Use at least 4 characters.');
+    if (String(next || '').length < this._VAULT_MIN_LEN) throw this._vaultErr('Use at least 6 characters.');
     if (typeof this.duressMatches === 'function' && await this.duressMatches(next)) throw this._vaultErr('That is your duress PIN. Choose a different one.');
     const saltB64 = localStorage.getItem('nym_vault_salt');
     const check = localStorage.getItem('nym_vault_check');
     if (!saltB64 || !check || !current) return false;
     let oldKey;
     try {
-      oldKey = await this._deriveKeyFromPassword(String(current), this._vb64d(saltB64));
-      if ((await this._vaultDecWith(oldKey, check)) !== 'nymchat-vault-ok') return false;
+      oldKey = await this._matchPasswordKey(String(current), this._vb64d(saltB64), check);
+      if (!oldKey) return false;
     } catch (e) { return false; }
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const key = await this._deriveKeyFromPassword(String(next), salt);
@@ -477,7 +499,7 @@ Object.assign(NYM.prototype, {
       'nym_nostr_login_method', 'nym_nostr_login_pubkey', 'nym_nostr_login_npub',
       'nym_auto_ephemeral', 'nym_auto_ephemeral_nick',
       'nym_auto_ephemeral_channel', 'nym_last_view', 'nym_purchases_cache', 'nym_active_style', 'nym_active_flair',
-      'nym_bio', 'nym_lightning_address_global', 'nym_avatar_url', 'nym_banner_url'
+      'nym_bio', 'nym_lightning_address_global', 'nym_avatar_url', 'nym_banner_url', 'nym_nostr_ref_cache'
     ]) { try { localStorage.removeItem(name); } catch (e) {} }
     try { location.replace(location.origin + location.pathname); }
     catch (e) { try { location.reload(); } catch (e2) {} }
@@ -679,13 +701,9 @@ Object.assign(NYM.prototype, {
     try {
       if (!password) return false;
       const salt = this._vb64d(localStorage.getItem('nym_vault_salt') || '');
-      const key = await this._deriveKeyFromPassword(String(password), salt);
       const blob = localStorage.getItem('nym_vault_check');
-      if (!blob) return false;
-      const p = String(blob).split(':');
-      if (p.length !== 4 || p[0] !== 'enc' || p[1] !== 'v1') return false;
-      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: this._vb64d(p[2]) }, key, this._vb64d(p[3]));
-      return new TextDecoder().decode(pt) === 'nymchat-vault-ok';
+      if (!blob || !String(blob).startsWith('enc:v1:')) return false;
+      return !!(await this._matchPasswordKey(String(password), salt, blob));
     } catch (e) { return false; }
   },
 
@@ -747,7 +765,7 @@ Object.assign(NYM.prototype, {
       const go = async () => {
         if (working) return;
         if (!cur.value) { status('Enter your password or PIN.'); return; }
-        if (next.value.length < 4) { status('Use at least 4 characters.'); return; }
+        if (next.value.length < 6) { status('Use at least 6 characters.'); return; }
         if (next.value !== next2.value) { status('The two entries do not match.'); return; }
         status('');
         lock(true);
@@ -877,7 +895,7 @@ Object.assign(NYM.prototype, {
       const method = this._vaultIsWebAuthn(methodSel.value) ? methodSel.value : 'password';
       try {
         if (!this._vaultIsWebAuthn(method)) {
-          if ((pw.value || '').length < 4) { status('Use at least 4 characters.'); return; }
+          if ((pw.value || '').length < 6) { status('Use at least 6 characters.'); return; }
           if (pw.value !== pw2.value) { status('The two entries do not match.'); return; }
         }
         const btn = o.box.querySelector('#nymVEnable');

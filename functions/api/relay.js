@@ -1,7 +1,7 @@
 // WebSocket relay proxy so relays see Cloudflare IPs, not users': /api/relay?relay=wss://...
 
 import { isNymchatClient } from './_client.js';
-import { ipv6Blocked, earlyHoldTake, earlyHoldGive } from './_shared.js';
+import { ipv6Blocked, earlyHoldTake, earlyHoldGive, hostNeedsDnsCheck, hostResolvesPrivate, shouldCheckRelayDns } from './_shared.js';
 import { filterSet, frameHit, eventHit, noteReport, reportEventIds, reportIdsCheckable, reportTargetsArchived } from './_filters.js';
 import { reviewSpamReport, spamEngine, frameBadgeRefused, frameNymOnlyRefused } from './_spam.js';
 import { verifySignedEvent, clientIpKey, connectLimiter, CONNECT_LIMIT_CODE, CONNECT_LIMIT_REASON, eventBudget } from './relay-pool.js';
@@ -113,18 +113,23 @@ export async function onRequest(context) {
     return new Response('Missing relay parameter', { status: 400 });
   }
 
+  let relayHost = '';
   try {
     const relayUrl = new URL(targetRelay);
-    if (relayUrl.protocol !== 'wss:' && relayUrl.protocol !== 'ws:') {
-      return new Response('Relay URL must use ws:// or wss:// protocol', { status: 400 });
+    if (relayUrl.protocol !== 'wss:') {
+      return new Response('Relay URL must use wss:// protocol', { status: 400 });
+    }
+    if (relayUrl.port && relayUrl.port !== '443') {
+      return new Response('Relay URL port not allowed', { status: 400 });
     }
     if (relayUrl.username || relayUrl.password) {
       return new Response('Relay URL must not include credentials', { status: 400 });
     }
-    if (isPrivateRelayHost(relayUrl.hostname)) {
+    relayHost = relayUrl.hostname;
+    if (isPrivateRelayHost(relayHost)) {
       return new Response('Relay host not allowed', { status: 403 });
     }
-    if (isAppRelayHost(relayUrl.hostname)) {
+    if (isAppRelayHost(relayHost)) {
       return new Response('The app relay is only reachable through /api/relay-pool', { status: 403 });
     }
   } catch {
@@ -309,9 +314,14 @@ export async function onRequest(context) {
     });
   }
 
-  context.waitUntil(relayConnects.allowed(ipKey).then((ok) => {
+  context.waitUntil(relayConnects.allowed(ipKey).then(async (ok) => {
     if (clientGone) return;
     if (!ok) { refuseEarly(CONNECT_LIMIT_CODE, CONNECT_LIMIT_REASON); return; }
+    if (shouldCheckRelayDns(env) && hostNeedsDnsCheck(targetRelay) && await hostResolvesPrivate(relayHost)) {
+      refuseEarly(1008, 'relay host not allowed');
+      return;
+    }
+    if (clientGone) return;
     dial();
     return gateLoad.then((set) => {
       if (!gate) gate = set;

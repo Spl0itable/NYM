@@ -14,6 +14,7 @@ import '../../services/storage/key_value_store.dart';
 import '../../services/storage/mesh_file_store.dart';
 import '../../services/storage/secure_store.dart';
 import '../globe/street_cache.dart';
+import '../media_notes/media_note_files.dart';
 import 'biometric_secret_store.dart';
 import 'panic_purge.dart';
 
@@ -97,6 +98,9 @@ class _AtRestFilesAdapter implements PanicFileStore {
   Future<void> wipe() async {
     try {
       await _files.wipe();
+    } catch (_) {}
+    try {
+      await MediaNoteFiles.sweepTempFiles(includeLive: true);
     } catch (_) {}
     await _cipher.destroyKey();
   }

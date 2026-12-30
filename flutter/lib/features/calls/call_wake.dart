@@ -333,12 +333,32 @@ class RingRegistration {
     }
   }
 
+  String? get _legacyTokenHash {
+    final stored = _kv.getString(tokenKey);
+    if (stored != null && stored.contains(':')) {
+      final idx = stored.indexOf(':');
+      final p = stored.substring(0, idx);
+      final raw = stored.substring(idx + 1);
+      final norm = p == 'apns' ? raw.trim().toLowerCase() : raw.trim();
+      if (norm.isNotEmpty) {
+        return sha256.convert(utf8.encode('$p:$norm')).toString();
+      }
+    }
+    final t = _target;
+    if (t == null) return null;
+    final norm = t.$1 == 'apns' ? t.$2.trim().toLowerCase() : t.$2.trim();
+    if (norm.isEmpty) return null;
+    return sha256.convert(utf8.encode('${t.$1}:$norm')).toString();
+  }
+
   Future<bool> _retire(ContactWakes c) async {
     final w = wake;
     if (w == null || !legacyActive || !c.registered) return false;
     final shared = int.tryParse(_kv.getString(legacyAtKey) ?? '') ?? 0;
     if (_clock() - max(c.since, shared) < kWakeHoldMs) return false;
-    final ok = await _client.post('unregister', {'wake': w});
+    final th = _legacyTokenHash;
+    final ok = th == null ||
+        await _client.post('unregister', {'wake': w, 'tokenHash': th});
     if (ok) await _kv.setString(legacyOffKey, '1');
     return ok;
   }
@@ -347,7 +367,10 @@ class RingRegistration {
     dispose();
     final w = wake;
     final c = _wakes;
-    if (w != null && legacyActive) await _client.post('unregister', {'wake': w});
+    final th = _legacyTokenHash;
+    if (w != null && legacyActive && th != null) {
+      await _client.post('unregister', {'wake': w, 'tokenHash': th});
+    }
     if (c != null && (c.registered || _target != null)) {
       await _client.send('unregister', {'device': c.device});
     }

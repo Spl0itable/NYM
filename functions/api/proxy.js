@@ -1,6 +1,6 @@
 // HTTP proxy for media, translation, unfurl, Blossom, geo-relays, JSON and zap-verify so user IPs stay hidden.
 
-import { validateZapReceipt, nwcInvoicePaid, ipv6Blocked, ipv6NetKey, cacheRateTakeAll } from './_shared.js';
+import { validateZapReceipt, nwcInvoicePaid, ipv6Blocked, ipv6NetKey, ipv4ToInt, ipv4IntIsPrivate, ipv6IsPrivate, hostNeedsDnsCheck, hostResolvesPrivate, cacheRateTakeAll } from './_shared.js';
 import { clientOriginAllowed } from './_client.js';
 import { translateText, translateUiText, MAX_CHARS, PUBLIC_CACHE_TTL } from './_translate.js';
 
@@ -79,6 +79,14 @@ const MAX_UNFURL_SIZE = 512 * 1024;
 
 // 512 KB
 const MAX_JSON_SIZE = 512 * 1024;
+const MAX_JSON_POST_SIZE = 64 * 1024;
+
+const JSON_IP_RATE = 120;
+const JSON_POST_IP_RATE = 30;
+const UNFURL_IP_RATE = 60;
+const GIPHY_IP_RATE = 60;
+const PROXY_RATE_WINDOW_MS = 60000;
+const DEFAULT_GIPHY_API_KEY = 'G6neFEExTMBM0h3hM2QjQg4vG8jMMLa9';
 
 // 100 MB; caps bandwidth/memory amplification.
 const MAX_MEDIA_SIZE = 100 * 1024 * 1024;
@@ -131,7 +139,7 @@ export async function onRequest(context) {
     if (action === 'translate') {
       return await handleTranslate(request, context);
     } else if (action === 'unfurl') {
-      return await handleUnfurl(url.searchParams.get('url'), context);
+      return await handleUnfurl(url.searchParams.get('url'), context, request);
     } else if (action === 'upload') {
       return await handleBlossomUpload(request, url.searchParams.get('server'));
     } else if (action === 'mirror') {
@@ -141,7 +149,7 @@ export async function onRequest(context) {
     } else if (action === 'geocode') {
       return await handleGeocode(url.searchParams, context);
     } else if (action === 'giphy') {
-      return await handleGiphy(url.searchParams, context);
+      return await handleGiphy(url.searchParams, context, request);
     } else if (action === 'json') {
       return await handleJsonProxy(url.searchParams.get('url'), request);
     } else if (action === 'zap-verify') {
@@ -269,6 +277,14 @@ async function handleJsonProxy(targetUrl, request) {
   }
 
   const method = request.method === 'POST' ? 'POST' : 'GET';
+  const who = translateIpKey(request) || 'anon';
+  const rules = [{ bucket: 'proxy-json', who, units: 1, limit: JSON_IP_RATE, windowMs: PROXY_RATE_WINDOW_MS }];
+  if (method === 'POST') {
+    rules.push({ bucket: 'proxy-json-post', who, units: 1, limit: JSON_POST_IP_RATE, windowMs: PROXY_RATE_WINDOW_MS });
+  }
+  const gate = await cacheRateTakeAll(rules);
+  if (!gate.ok) return proxyRateLimited(gate.retryAfterMs);
+
   const upstreamHeaders = new Headers({
     'User-Agent': BROWSER_USER_AGENT,
     'Accept': 'application/json, text/plain, */*',
@@ -278,7 +294,10 @@ async function handleJsonProxy(targetUrl, request) {
   if (method === 'POST') {
     const ct = request.headers.get('Content-Type');
     if (ct) upstreamHeaders.set('Content-Type', ct);
-    body = await request.text();
+    body = await readBounded(request, MAX_JSON_POST_SIZE);
+    if (body === null) {
+      return jsonResponse({ error: 'Request body too large' }, 413);
+    }
   }
 
   let resp;
@@ -576,7 +595,7 @@ async function handleMediaProxy(targetUrl, request, isEmoji = false) {
   headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
   if (contentType === 'image/svg+xml') {
     // SVG can carry inline script; force download semantics on direct navigation.
-    headers.set('Content-Disposition', 'inline; filename="image.svg"');
+    headers.set('Content-Disposition', 'attachment; filename="image.svg"');
   }
   if (isEmoji) {
     headers.set('Cache-Control', `public, max-age=${EMOJI_CACHE_TTL}, s-maxage=${EMOJI_CACHE_TTL}, immutable`);
@@ -754,8 +773,19 @@ async function sha256Hex(input) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function proxyRateLimited(waitMs) {
+  return new Response(JSON.stringify({ error: 'Too many requests. Try again shortly.' }), {
+    status: 429,
+    headers: {
+      ...CORS_HEADERS,
+      'Content-Type': 'application/json',
+      'Retry-After': String(Math.max(1, Math.ceil((waitMs || PROXY_RATE_WINDOW_MS) / 1000))),
+    },
+  });
+}
+
 // URL unfurling (Open Graph), edge-cached for 1 hour.
-async function handleUnfurl(targetUrl, context) {
+async function handleUnfurl(targetUrl, context, request) {
   if (!targetUrl) {
     return jsonResponse({ error: 'Missing url parameter' }, 400);
   }
@@ -773,6 +803,15 @@ async function handleUnfurl(targetUrl, context) {
   const cachePath = `/unfurl?url=${encodeURIComponent(targetUrl)}`;
   const cached = await readEdgeCache(cachePath);
   if (cached) return cached;
+
+  const gate = await cacheRateTakeAll([{
+    bucket: 'proxy-unfurl',
+    who: translateIpKey(request) || 'anon',
+    units: 1,
+    limit: UNFURL_IP_RATE,
+    windowMs: PROXY_RATE_WINDOW_MS,
+  }]);
+  if (!gate.ok) return proxyRateLimited(gate.retryAfterMs);
 
   let resp;
   try {
@@ -848,13 +887,22 @@ async function handleGeocode(searchParams, context) {
 }
 
 // Edge-cached for 60s.
-async function handleGiphy(searchParams, context) {
-  const apiKey = searchParams.get('api_key');
+async function handleGiphy(searchParams, context, request) {
+  const envKey = context && context.env && typeof context.env.GIPHY_API_KEY === 'string'
+    ? context.env.GIPHY_API_KEY.trim()
+    : '';
+  const apiKey = envKey || DEFAULT_GIPHY_API_KEY;
   const q = searchParams.get('q') || '';
   const trending = searchParams.get('trending') === '1';
-  if (!apiKey) {
-    return jsonResponse({ error: 'Missing api_key' }, 400);
-  }
+
+  const gate = await cacheRateTakeAll([{
+    bucket: 'proxy-giphy',
+    who: translateIpKey(request) || 'anon',
+    units: 1,
+    limit: GIPHY_IP_RATE,
+    windowMs: PROXY_RATE_WINDOW_MS,
+  }]);
+  if (!gate.ok) return proxyRateLimited(gate.retryAfterMs);
 
   const cachePath = trending
     ? '/giphy?trending=1'
@@ -939,71 +987,6 @@ function decodeEntities(str) {
     .replace(/&#x2F;/g, '/');
 }
 
-// Parses dotted/decimal/octal/hex IPv4 (inet_aton semantics) into a 32-bit integer, or null.
-function ipv4ToInt(host) {
-  const parts = host.split('.');
-  if (parts.length === 0 || parts.length > 4) return null;
-  const nums = [];
-  for (const p of parts) {
-    if (p === '') return null;
-    let n;
-    if (/^0x[0-9a-f]+$/i.test(p)) n = parseInt(p, 16);
-    else if (/^0[0-7]+$/.test(p)) n = parseInt(p, 8);
-    else if (/^[0-9]+$/.test(p)) n = parseInt(p, 10);
-    else return null; // Not an IPv4 literal.
-    if (!Number.isFinite(n) || n < 0) return null;
-    nums.push(n);
-  }
-  // inet_aton: the final part absorbs the remaining bytes.
-  const n = nums.length;
-  if (nums.slice(0, n - 1).some(x => x > 255)) return null;
-  const last = nums[n - 1];
-  const maxLast = Math.pow(256, 4 - (n - 1));
-  if (last >= maxLast) return null;
-  let value = last;
-  for (let i = 0; i < n - 1; i++) value += nums[i] * Math.pow(256, 3 - i);
-  return value >>> 0;
-}
-
-function ipv4IntIsPrivate(v) {
-  const a = (v >>> 24) & 0xff, b = (v >>> 16) & 0xff;
-  if (a === 0) return true;                       // 0.0.0.0/8
-  if (a === 10) return true;                       // 10.0.0.0/8
-  if (a === 127) return true;                      // 127.0.0.0/8 loopback
-  if (a === 169 && b === 254) return true;         // 169.254.0.0/16 link-local (cloud metadata)
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 168) return true;         // 192.168.0.0/16
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-  if (a === 192 && b === 0 && ((v >>> 8) & 0xff) === 0) return true; // 192.0.0.0/24
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking
-  if (a >= 224) return true;                       // 224.0.0.0/4 multicast + 240/4 reserved
-  return false;
-}
-
-function ipv6IsPrivate(host) {
-  let h = host.toLowerCase();
-  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-  const pct = h.indexOf('%');
-  if (pct !== -1) h = h.slice(0, pct);
-  if (h === '::1' || h === '::' || h === '0:0:0:0:0:0:0:1') return true;
-  if (ipv6Blocked(h)) return true;
-  // IPv4-mapped/compat ::ffff:a.b.c.d or ::a.b.c.d (or expanded 0:0:0:0:0:ffff:a.b.c.d)
-  const mapped = h.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (mapped) {
-    const v = ipv4ToInt(mapped[1]);
-    if (v !== null && ipv4IntIsPrivate(v)) return true;
-  }
-  // WHATWG URL hex-normalized IPv4-mapped/compat ::ffff:xxxx:yyyy or ::xxxx:yyyy
-  const mappedHex = h.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (mappedHex) {
-    const v = ((parseInt(mappedHex[1], 16) << 16) | parseInt(mappedHex[2], 16)) >>> 0;
-    if (ipv4IntIsPrivate(v)) return true;
-  }
-  if (/^f[cd][0-9a-f]{2}:/.test(h)) return true; // fc00::/7 unique local
-  if (/^fe[89ab][0-9a-f]:/.test(h)) return true; // fe80::/10 link-local
-  return false;
-}
-
 const OWN_MEDIA_APEX = 'nymchat.app';
 
 function isOwnMediaHost(urlStr, request) {
@@ -1033,61 +1016,6 @@ function isPrivateUrl(urlStr) {
     return false;
   } catch {
     return true;
-  }
-}
-
-const DOH_URL = 'https://cloudflare-dns.com/dns-query';
-const DNS_CACHE_TTL = 300000;
-const dnsPrivateCache = new Map(); // host -> { isPrivate, exp }
-
-async function hostResolvesPrivate(rawHost) {
-  const host = String(rawHost || '').toLowerCase().replace(/\.$/, '');
-  if (!host) return true;
-  const now = Date.now();
-  const cached = dnsPrivateCache.get(host);
-  if (cached && cached.exp > now) return cached.isPrivate;
-  let isPrivate = false;
-  let failed = false;
-  try {
-    const answers = await Promise.all(['A', 'AAAA'].map(async (type) => {
-      const resp = await fetch(`${DOH_URL}?name=${encodeURIComponent(host)}&type=${type}`, {
-        headers: { Accept: 'application/dns-json' },
-        cf: { cacheTtl: 300 },
-      });
-      if (!resp.ok) throw new Error('DoH ' + resp.status);
-      const data = await resp.json();
-      return Array.isArray(data.Answer) ? data.Answer : [];
-    }));
-    for (const ans of [...answers[0], ...answers[1]]) {
-      if (!ans || typeof ans.data !== 'string') continue;
-      const record = ans.data.trim();
-      if (ans.type === 1) {
-        const v = ipv4ToInt(record);
-        if (v !== null && ipv4IntIsPrivate(v)) isPrivate = true;
-      } else if (ans.type === 28) {
-        if (ipv6IsPrivate(record)) isPrivate = true;
-      }
-    }
-  } catch {
-    failed = true;
-  }
-  if (failed) return true;
-  dnsPrivateCache.set(host, { isPrivate, exp: now + DNS_CACHE_TTL });
-  if (dnsPrivateCache.size > 5000) {
-    for (const [k, v] of dnsPrivateCache) {
-      if (v.exp <= now) dnsPrivateCache.delete(k);
-    }
-  }
-  return isPrivate;
-}
-
-function hostNeedsDnsCheck(urlStr) {
-  try {
-    const host = new URL(urlStr).hostname.toLowerCase().replace(/\.$/, '');
-    if (!host || host.includes(':')) return false; // IPv6 literal: string-checked.
-    return ipv4ToInt(host) === null; // IPv4 literal: string-checked.
-  } catch {
-    return false;
   }
 }
 

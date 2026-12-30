@@ -258,18 +258,17 @@ async function voucherIssue(env, ledgerCall, args) {
   var now = Date.now();
   await voucherMaybePrune(db, now);
   var row = await db.prepare("SELECT state, amount, at FROM voucher_claim WHERE id = ?").bind(claimId).first();
+  var needCas = false;
   if (!row) {
     var ins = await db.prepare(
       "INSERT OR IGNORE INTO voucher_claim (id, state, tier, amount, at) VALUES (?, 'pending', ?, ?, ?)"
     ).bind(claimId, tier, norm.total, now).run();
     if (!(ins.meta && ins.meta.changes)) {
       row = await db.prepare("SELECT state, amount, at FROM voucher_claim WHERE id = ?").bind(claimId).first();
-      if (row && row.state !== "done" && (now - (row.at || 0)) < VOUCHER_CLAIM_RESUME_MS) {
-        return { error: "That voucher request is already being issued — try again in a moment." };
-      }
+      needCas = true;
     }
-  } else if (row.state !== "done" && (now - (row.at || 0)) < VOUCHER_CLAIM_RESUME_MS) {
-    return { error: "That voucher request is already being issued — try again in a moment." };
+  } else {
+    needCas = true;
   }
 
   var signatures;
@@ -288,7 +287,26 @@ async function voucherIssue(env, ledgerCall, args) {
     };
   }
 
-  var spend = await ledgerCall(env, { op: "consume-credits", pubkey: pubkey, cost: norm.total, tier: tier });
+  if (needCas) {
+    if (!row || (now - (row.at || 0)) < VOUCHER_CLAIM_RESUME_MS) {
+      return { error: "That voucher request is already being issued — try again in a moment." };
+    }
+    var cas = await db.prepare(
+      "UPDATE voucher_claim SET at = ? WHERE id = ? AND state = 'pending' AND at = ?"
+    ).bind(now, claimId, row.at).run();
+    if (!(cas.meta && cas.meta.changes)) {
+      row = await db.prepare("SELECT state, amount, at FROM voucher_claim WHERE id = ?").bind(claimId).first();
+      if (row && row.state === "done") {
+        return {
+          ok: true, tier: tier, spent: norm.total, replayed: true,
+          balance: await voucherBalance(db, pubkey, tier), signatures: signatures
+        };
+      }
+      return { error: "That voucher request is already being issued — try again in a moment." };
+    }
+  }
+
+  var spend = await ledgerCall(env, { op: "consume-credits", pubkey: pubkey, cost: norm.total, tier: tier, claimId: claimId });
   if (spend && spend._noLedger) return { error: "Service temporarily unavailable.", unavailable: true };
   if (!spend || spend.error || !spend.ok) {
     try { await db.prepare("DELETE FROM voucher_claim WHERE id = ? AND state = 'pending'").bind(claimId).run(); } catch (e) {}

@@ -26,6 +26,7 @@ import 'features/group_tools/group_tools_ui.dart' show joinCallLinkFlow;
 import 'features/groups/group_invite_confirm.dart';
 import 'features/i18n/i18n.dart';
 import 'features/i18n/localization_service.dart';
+import 'features/media_notes/media_note_files.dart';
 import 'features/mesh/mesh_controller.dart';
 import 'features/notifications/app_badge.dart';
 import 'features/notifications/notification_route_target.dart';
@@ -118,6 +119,7 @@ class _NymchatAppState extends ConsumerState<NymchatApp>
   /// Boots deep links, notifications and the share sheet, each guarded individually so one failure can't skip the rest.
   Future<void> _initPlatform() async {
     if (!mounted) return;
+    unawaited(MediaNoteFiles.sweepTempFiles(includeLive: true));
     final controller = ref.read(nostrControllerProvider);
 
     // Registered regardless of the notification setting; the catch-up re-checks it.
@@ -321,6 +323,7 @@ class _NymchatAppState extends ConsumerState<NymchatApp>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _leftForeground = true;
+      unawaited(MediaNoteFiles.sweepTempFiles(includeLive: true));
       TorService.instance.onBackground();
       try {
         ref.read(nostrControllerProvider).onAppLeftForeground();
