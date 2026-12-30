@@ -4994,7 +4994,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1190;
+const NYMCHAT_BUILD = 1191;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);

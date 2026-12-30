@@ -1053,10 +1053,24 @@ class ApiClient {
         method == 'POST'
             ? _client.post(uri, headers: headers, body: body)
             : _client.get(uri, headers: headers);
-    Future<http.Response> direct() async => _utf8Response(await run(
-          Uri.parse(targetUrl),
-          contentType != null ? {'Content-Type': contentType} : null,
-        ));
+    Future<http.Response> direct() async {
+      final parsed = Uri.tryParse(targetUrl);
+      final host = parsed?.host.toLowerCase() ?? '';
+      if (parsed == null ||
+          parsed.scheme != 'https' ||
+          parsed.userInfo.isNotEmpty ||
+          host.isEmpty ||
+          host == 'localhost' ||
+          host.endsWith('.localhost') ||
+          host.endsWith('.local') ||
+          host.endsWith('.internal')) {
+        throw ApiException('json', 403, 'Blocked target URL');
+      }
+      return _utf8Response(await run(
+        parsed,
+        contentType != null ? {'Content-Type': contentType} : null,
+      ));
+    }
     if (_baseUrl.isEmpty) return direct();
     final http.Response res;
     try {

@@ -362,7 +362,7 @@
     const HANDSHAKE_MAX_PER_MINUTE = 10;
 
     class NoiseSessionManager {
-        constructor(identity) { this.identity = identity; this.sessions = new Map(); this.now = null; this.initiations = new Map(); this.incoming = new Map(); }
+        constructor(identity) { this.identity = identity; this.sessions = new Map(); this.pendingHandshakes = new Map(); this.now = null; this.initiations = new Map(); this.incoming = new Map(); }
         _now() { return this.now ? this.now() : Date.now(); }
         isEstablished(peerID) { const s = this.sessions.get(peerID); return !!s && s.isEstablished; }
         isHandshaking(peerID) {
@@ -393,10 +393,11 @@
             return true;
         }
         session(peerID) { return this.sessions.get(peerID); }
-        remove(peerID) { this.sessions.delete(peerID); }
-        clear() { this.sessions.clear(); this.initiations.clear(); this.incoming.clear(); }
+        remove(peerID) { this.sessions.delete(peerID); this.pendingHandshakes.delete(peerID); }
+        clear() { this.sessions.clear(); this.pendingHandshakes.clear(); this.initiations.clear(); this.incoming.clear(); }
 
         async initiateHandshake(peerID) {
+            this.pendingHandshakes.delete(peerID);
             const s = new NoiseSession(peerID, true, this.identity.staticPrivate, this.identity.staticPublic);
             s.startedAt = this._now();
             this.sessions.set(peerID, s);
@@ -409,6 +410,35 @@
         async handleHandshake(peerID, data) {
             if (data.length === 32 && !this._noteIncoming(peerID)) return null;
             const existing = this.sessions.get(peerID);
+            // Keep an established session alive until a replacement handshake proves peerID ownership in message 3.
+            if (existing && existing.isEstablished) {
+                let cand = this.pendingHandshakes.get(peerID);
+                if (data.length === 32 || !cand || this._now() - (cand.startedAt || 0) > HANDSHAKE_RESPONDER_TIMEOUT_MS) {
+                    if (data.length !== 32) {
+                        this.pendingHandshakes.delete(peerID);
+                        throw new Error('Unexpected handshake frame for established peer ' + peerID);
+                    }
+                    cand = new NoiseSession(peerID, false, this.identity.staticPrivate, this.identity.staticPublic);
+                    cand.startedAt = this._now();
+                    this.pendingHandshakes.set(peerID, cand);
+                }
+                let response;
+                try {
+                    response = await cand.processHandshakeMessage(data);
+                } catch (err) {
+                    this.pendingHandshakes.delete(peerID);
+                    throw err;
+                }
+                if (cand.isEstablished) {
+                    this.pendingHandshakes.delete(peerID);
+                    const remote = cand.remoteStaticPublicKey;
+                    if (!remote || !(await matchesClaimedPeerID(peerID, remote))) {
+                        throw new Error('Noise peerID binding failed for ' + peerID);
+                    }
+                    this.sessions.set(peerID, cand);
+                }
+                return response;
+            }
             // Simultaneous open: settle by peerID so exactly one side stays the initiator.
             if (existing && existing.isInitiator && existing.state === 'handshaking' && data.length === 32) {
                 if (this.identity.peerID > peerID) return null;

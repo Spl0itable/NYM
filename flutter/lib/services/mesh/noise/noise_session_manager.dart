@@ -13,6 +13,8 @@ class NoiseSessionManager {
 
   final NoiseIdentity identity;
   final Map<String, NoiseSession> _sessions = {};
+  final Map<String, NoiseSession> _pendingHandshakes = {};
+  final Map<String, DateTime> _pendingStartedAt = {};
   final Map<String, DateTime> _startedAt = {};
   final Map<String, List<DateTime>> _initiations = {};
   final Map<String, List<DateTime>> _incoming = {};
@@ -73,10 +75,14 @@ class NoiseSessionManager {
   void remove(String peerID) {
     _sessions.remove(peerID);
     _startedAt.remove(peerID);
+    _pendingHandshakes.remove(peerID);
+    _pendingStartedAt.remove(peerID);
   }
 
   /// Starts a handshake as initiator, replacing any session, and returns message 1.
   Future<Uint8List> initiateHandshake(String peerID) async {
+    _pendingHandshakes.remove(peerID);
+    _pendingStartedAt.remove(peerID);
     final s = NoiseSession(
       peerID: peerID,
       isInitiator: true,
@@ -94,6 +100,51 @@ class NoiseSessionManager {
   Future<Uint8List?> handleHandshake(String peerID, Uint8List data) async {
     if (data.length == 32 && !_noteIncoming(peerID)) return null;
     final existing = _sessions[peerID];
+
+    // Keep an established session intact until a replacement handshake proves peerID binding in message 3.
+    if (existing != null && existing.isEstablished) {
+      var cand = _pendingHandshakes[peerID];
+      final candStarted = _pendingStartedAt[peerID];
+      if (data.length == 32 ||
+          cand == null ||
+          (candStarted != null &&
+              now().difference(candStarted) > responderTimeout)) {
+        if (data.length != 32) {
+          _pendingHandshakes.remove(peerID);
+          _pendingStartedAt.remove(peerID);
+          throw StateError(
+              'Unexpected handshake frame for established peer $peerID');
+        }
+        cand = NoiseSession(
+          peerID: peerID,
+          isInitiator: false,
+          staticPrivate: identity.staticPrivate,
+          staticPublic: identity.staticPublic,
+        );
+        _pendingHandshakes[peerID] = cand;
+        _pendingStartedAt[peerID] = now();
+      }
+      final Uint8List? response;
+      try {
+        response = await cand.processHandshakeMessage(data);
+      } catch (e) {
+        _pendingHandshakes.remove(peerID);
+        _pendingStartedAt.remove(peerID);
+        rethrow;
+      }
+      if (cand.isEstablished) {
+        final started = _pendingStartedAt.remove(peerID);
+        _pendingHandshakes.remove(peerID);
+        final remoteKey = cand.remoteStaticPublicKey;
+        if (remoteKey == null ||
+            !NoiseIdentity.matchesClaimedPeerID(peerID, remoteKey)) {
+          throw StateError('Noise peerID binding failed for $peerID');
+        }
+        _sessions[peerID] = cand;
+        _startedAt[peerID] = started ?? now();
+      }
+      return response;
+    }
 
     // Collision: both sides sent message 1; pick a deterministic winner.
     if (existing != null &&
@@ -158,6 +209,9 @@ class NoiseSessionManager {
   void clear() {
     _sessions.clear();
     _startedAt.clear();
+    _pendingHandshakes.clear();
+    _pendingStartedAt.clear();
     _initiations.clear();
+    _incoming.clear();
   }
 }

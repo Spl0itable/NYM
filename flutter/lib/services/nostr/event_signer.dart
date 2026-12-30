@@ -91,7 +91,26 @@ class Nip46SignerAdapter implements EventSigner {
       onMismatch?.call(error);
       throw error;
     }
+    if (signed.kind != unsigned.kind ||
+        signed.createdAt != unsigned.createdAt ||
+        signed.content != unsigned.content ||
+        !_tagsEqual(signed.tags, unsigned.tags) ||
+        !schnorr.verifyEvent(signed)) {
+      throw StateError('Remote signer returned an invalid or modified event');
+    }
     return signed;
+  }
+
+  static bool _tagsEqual(List<List<String>> a, List<List<String>> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final ra = a[i], rb = b[i];
+      if (ra.length != rb.length) return false;
+      for (var j = 0; j < ra.length; j++) {
+        if (ra[j] != rb[j]) return false;
+      }
+    }
+    return true;
   }
 
   @override

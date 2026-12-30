@@ -1336,11 +1336,14 @@ class MeshService {
   Future<void> _handleHandshake(String senderPeerID, Uint8List payload) async {
     try {
       if (payload.length == 32 && _noise.incomingLimited(senderPeerID)) return;
-      // A new handshake supersedes the session, so the peer-state proof must be re-sent.
-      if (!_noise.isEstablished(senderPeerID) || payload.length == 32) {
+      final prevSession = _noise.session(senderPeerID);
+      if (!_noise.isEstablished(senderPeerID)) {
         _peerStateSentTo.remove(senderPeerID);
       }
       final response = await _noise.handleHandshake(senderPeerID, payload);
+      if (_noise.session(senderPeerID) != prevSession) {
+        _peerStateSentTo.remove(senderPeerID);
+      }
       if (response != null) {
         await _sendDirected(
           peerID: senderPeerID,

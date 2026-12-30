@@ -378,12 +378,34 @@
         }
     }
 
-    async function inflateRaw(bytes) {
+    async function inflateRaw(bytes, maxBytes = MAX_PAYLOAD_LENGTH) {
         if (typeof DecompressionStream === 'undefined') return null;
+        if (!(maxBytes > 0) || maxBytes > MAX_PAYLOAD_LENGTH) maxBytes = MAX_PAYLOAD_LENGTH;
+        let r = null;
         try {
             const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-            return new Uint8Array(await new Response(stream).arrayBuffer());
+            r = stream.getReader();
+            const chunks = [];
+            let total = 0;
+            for (;;) {
+                const { done, value } = await r.read();
+                if (done) break;
+                total += value.byteLength;
+                if (total > maxBytes) {
+                    try { await r.cancel(); } catch (_) {}
+                    return null;
+                }
+                chunks.push(value);
+            }
+            const out = new Uint8Array(total);
+            let offset = 0;
+            for (const c of chunks) {
+                out.set(c, offset);
+                offset += c.byteLength;
+            }
+            return out;
         } catch (_) {
+            if (r) { try { await r.cancel(); } catch (_) {} }
             return null;
         }
     }
@@ -393,7 +415,7 @@
         const packet = decodePacket(data, opts);
         if (!packet || !packet._compressed) return packet;
         const { originalSize, bytes } = packet._compressed;
-        const expanded = await inflateRaw(bytes);
+        const expanded = await inflateRaw(bytes, originalSize);
         if (!expanded || expanded.length !== originalSize) return null;
         packet.payload = expanded;
         packet.wireCompressed = bytes;

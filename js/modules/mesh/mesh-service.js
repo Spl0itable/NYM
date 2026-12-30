@@ -1874,8 +1874,10 @@
         async _handleHandshake(senderPeerID, payload) {
             try {
                 if (payload.length === 32 && this.noise.incomingLimited(senderPeerID)) return;
-                if (!this.noise.isEstablished(senderPeerID) || payload.length === 32) this.peerStateSentTo.delete(senderPeerID);
+                const prevSession = this.noise.session(senderPeerID);
+                if (!this.noise.isEstablished(senderPeerID)) this.peerStateSentTo.delete(senderPeerID);
                 const response = await this.noise.handleHandshake(senderPeerID, payload);
+                if (this.noise.session(senderPeerID) !== prevSession) this.peerStateSentTo.delete(senderPeerID);
                 if (response) {
                     await this._send(await this._buildPacket({
                         type: P().MsgType.noiseHandshake,

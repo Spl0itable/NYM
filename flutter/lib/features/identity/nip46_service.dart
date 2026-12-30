@@ -757,7 +757,15 @@ class Nip46Service implements Nip46Signer {
     };
     final resultStr = await sendRequest('sign_event', [jsonEncode(payload)]);
     final map = resultStr is String ? jsonDecode(resultStr) : resultStr;
-    return NostrEvent.fromJson(Map<String, dynamic>.from(map as Map));
+    final signed = NostrEvent.fromJson(Map<String, dynamic>.from(map as Map));
+    if ((author.isNotEmpty && signed.pubkey != author) ||
+        signed.kind != unsigned.kind ||
+        signed.createdAt != unsigned.createdAt ||
+        signed.content != unsigned.content ||
+        !schnorr.verifyEvent(signed)) {
+      throw StateError('Remote signer returned an invalid or modified event');
+    }
+    return signed;
   }
 
   @override

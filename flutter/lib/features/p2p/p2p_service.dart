@@ -289,7 +289,7 @@ class P2PService extends ChangeNotifier {
     final transfer = _transfers.remove(transferId);
     _received.remove(transferId);
     for (final id
-        in _connections.keys.where((id) => id.endsWith(transferId)).toList()) {
+        in _connections.keys.where((id) => id.endsWith('-$transferId')).toList()) {
       _cleanupConnection(id);
     }
     if (transfer != null && !silent) _system('Transfer canceled');
@@ -629,7 +629,7 @@ class P2PService extends ChangeNotifier {
     _updateStatus(transferId, P2PStatus.error, message);
     _received.remove(transferId);
     for (final id
-        in _connections.keys.where((id) => id.endsWith(transferId)).toList()) {
+        in _connections.keys.where((id) => id.endsWith('-$transferId')).toList()) {
       _cleanupConnection(id);
     }
     _system(message);
@@ -639,11 +639,23 @@ class P2PService extends ChangeNotifier {
       String senderPubkey, Map<String, dynamic> data, bool sealed) async {
     final offerId = data['offerId']?.toString() ?? '';
     final transferId = data['transferId']?.toString() ?? '';
-    if (transferId.length > 128 || _transfers.containsKey(transferId)) return;
+    if (offerId.isEmpty ||
+        transferId.isEmpty ||
+        transferId.length > 128 ||
+        !transferId.startsWith('$offerId-') ||
+        _transfers.containsKey(transferId)) {
+      return;
+    }
+    if (_connections.length >= 32 || _transfers.length >= 32) return;
     if (!_pendingFiles.containsKey(offerId)) return; // we don't have this file
     if (TorRoute.enabled) return;
     final fileOffer = _offers[offerId];
     if (fileOffer == null || fileOffer.seederPubkey != _transport.selfPubkey) {
+      return;
+    }
+    if (fileOffer.sealed && !sealed) return;
+    final audience = _audiences[offerId];
+    if (audience != null && !audience().contains(senderPubkey)) {
       return;
     }
     _transfers[transferId] = P2PTransfer(

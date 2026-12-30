@@ -206,12 +206,19 @@ Object.assign(NYM.prototype, {
             if (!lnAddress || typeof lnAddress !== 'string') {
                 throw new Error('No lightning address available');
             }
-            const [username, domain] = lnAddress.split('@');
-            if (!username || !domain) {
+            const parts = lnAddress.trim().split('@');
+            if (parts.length !== 2) {
+                throw new Error('Invalid lightning address format');
+            }
+            const [username, domain] = parts;
+            if (!username || !domain
+                || !/^[a-z0-9_.\-+]+$/i.test(username) || username.includes('..')
+                || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domain) || domain.includes('..')
+                || /^(?:localhost|.*\.(?:local|internal|localhost))$/i.test(domain)) {
                 throw new Error('Invalid lightning address format');
             }
 
-            const lnurlResponse = await this.proxiedJsonFetch(`https://${domain}/.well-known/lnurlp/${username}`);
+            const lnurlResponse = await this.proxiedJsonFetch(`https://${domain.toLowerCase()}/.well-known/lnurlp/${encodeURIComponent(username)}`);
             if (!lnurlResponse.ok) {
                 throw new Error('Failed to fetch LNURL endpoint');
             }
@@ -225,6 +232,9 @@ Object.assign(NYM.prototype, {
             }
 
             const callbackUrl = new URL(lnurlData.callback);
+            if (callbackUrl.protocol !== 'https:' || callbackUrl.username || callbackUrl.password) {
+                throw new Error('Invalid LNURL callback URL');
+            }
             callbackUrl.searchParams.set('amount', amountMillisats);
 
             if (comment && lnurlData.commentAllowed) {
@@ -267,10 +277,17 @@ Object.assign(NYM.prototype, {
                 if (this.parseAmountFromBolt11(invoiceData.pr) !== parseInt(amountSats)) {
                     throw new Error('Invoice amount does not match the zap');
                 }
+                let safeVerify = null;
+                if (typeof invoiceData.verify === 'string' && invoiceData.verify) {
+                    try {
+                        const vu = new URL(invoiceData.verify);
+                        if (vu.protocol === 'https:' && !vu.username && !vu.password) safeVerify = invoiceData.verify;
+                    } catch (_) { }
+                }
                 return {
                     pr: invoiceData.pr,
                     successAction: invoiceData.successAction,
-                    verify: invoiceData.verify,
+                    verify: safeVerify,
                     // Provider's Nostr pubkey lets the worker validate the NIP-57 receipt.
                     providerPubkey: lnurlData.nostrPubkey || null,
                     amount: amountSats,

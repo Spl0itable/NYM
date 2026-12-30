@@ -10,11 +10,26 @@ import 'zap_logic.dart';
 class Lnurl {
   Lnurl._();
 
+  static final RegExp _userRx = RegExp(r'^[a-zA-Z0-9_.+-]+$');
+  static final RegExp _domainRx = RegExp(r'^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$');
+
   /// `.well-known/lnurlp` URL for `name@domain`, or null when malformed.
   static Uri? lnurlpUrl(String lightningAddress) {
-    final parts = lightningAddress.split('@');
+    final parts = lightningAddress.trim().split('@');
     if (parts.length != 2 || parts[0].isEmpty || parts[1].isEmpty) return null;
-    return Uri.parse('https://${parts[1]}/.well-known/lnurlp/${parts[0]}');
+    final user = parts[0];
+    final domain = parts[1].toLowerCase();
+    if (!_userRx.hasMatch(user) ||
+        user.contains('..') ||
+        !_domainRx.hasMatch(domain) ||
+        domain.contains('..') ||
+        domain == 'localhost' ||
+        domain.endsWith('.local') ||
+        domain.endsWith('.internal') ||
+        domain.endsWith('.localhost')) {
+      return null;
+    }
+    return Uri.https(domain, '/.well-known/lnurlp/$user');
   }
 
   /// LNURL-pay callback URL: amount in millisats, clamped comment, and `nostr=` when the provider allows it.
@@ -26,6 +41,11 @@ class Lnurl {
   }) {
     final amountMillisats = amountSats * 1000;
     final base = Uri.parse(params.callback);
+    if (base.scheme != 'https' ||
+        base.userInfo.isNotEmpty ||
+        base.host.isEmpty) {
+      throw const LnurlException('Invalid LNURL callback URL');
+    }
     final qp = Map<String, String>.from(base.queryParameters);
     qp['amount'] = '$amountMillisats';
     if (comment.isNotEmpty && params.commentAllowed > 0) {

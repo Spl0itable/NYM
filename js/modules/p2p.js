@@ -22,7 +22,7 @@ Object.assign(NYM.prototype, {
         this.p2pReceivedChunks.delete(transferId);
         const connectionsToDelete = [];
         this.p2pConnections.forEach((pc, connectionId) => {
-            if (connectionId.endsWith(transferId)) {
+            if (String(connectionId).endsWith('-' + transferId)) {
                 try { pc.close(); } catch (e) {}
                 connectionsToDelete.push(connectionId);
             }
@@ -816,7 +816,9 @@ Object.assign(NYM.prototype, {
     async handleP2POffer(senderPubkey, data, sealed) {
         const { sdp, transferId, offerId } = data;
 
-        if (typeof transferId !== 'string' || transferId.length > 128 || this.p2pActiveTransfers.has(transferId)) return;
+        if (!this.isValidOfferId(offerId)) return;
+        if (typeof transferId !== 'string' || !transferId || transferId.length > 128 || !transferId.startsWith(offerId + '-') || this.p2pActiveTransfers.has(transferId)) return;
+        if (this.p2pConnections.size >= 32 || this.p2pActiveTransfers.size >= 32) return;
 
         if (!this.p2pPendingFiles.has(offerId)) {
             return;
@@ -826,6 +828,18 @@ Object.assign(NYM.prototype, {
         if (!fileOffer || fileOffer.seederPubkey !== this.pubkey) {
             console.warn('Rejected P2P file request: offer seeder pubkey mismatch for', offerId);
             return;
+        }
+        if (fileOffer.sealed === 1 && sealed !== true) {
+            return;
+        }
+        const chat = this.p2pOfferChats && this.p2pOfferChats.get(offerId);
+        if (chat) {
+            if (chat.peer && senderPubkey !== chat.peer) return;
+            if (chat.groupId) {
+                const group = this.groupConversations && this.groupConversations.get(chat.groupId);
+                const members = group && Array.isArray(group.members) ? group.members : [];
+                if (!members.includes(senderPubkey) && (!group || group.createdBy !== senderPubkey)) return;
+            }
         }
 
         this.p2pActiveTransfers.set(transferId, {
@@ -1271,7 +1285,7 @@ Object.assign(NYM.prototype, {
 
             const connectionsToDelete = [];
             this.p2pConnections.forEach((pc, connectionId) => {
-                if (connectionId.endsWith(transferId)) {
+                if (String(connectionId).endsWith('-' + transferId)) {
                     try { pc.close(); } catch (e) {}
                     connectionsToDelete.push(connectionId);
                 }

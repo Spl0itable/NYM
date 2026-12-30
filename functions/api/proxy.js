@@ -984,11 +984,17 @@ function ipv6IsPrivate(host) {
   if (pct !== -1) h = h.slice(0, pct);
   if (h === '::1' || h === '::' || h === '0:0:0:0:0:0:0:1') return true;
   if (ipv6Blocked(h)) return true;
-  // IPv4-mapped/compat ::ffff:a.b.c.d or ::a.b.c.d
-  const mapped = h.match(/^::(?:ffff:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  // IPv4-mapped/compat ::ffff:a.b.c.d or ::a.b.c.d (or expanded 0:0:0:0:0:ffff:a.b.c.d)
+  const mapped = h.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
   if (mapped) {
     const v = ipv4ToInt(mapped[1]);
     if (v !== null && ipv4IntIsPrivate(v)) return true;
+  }
+  // WHATWG URL hex-normalized IPv4-mapped/compat ::ffff:xxxx:yyyy or ::xxxx:yyyy
+  const mappedHex = h.match(/^(?:(?:0+:){5}|::)(?:ffff:(?:0+:)?|0+:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const v = ((parseInt(mappedHex[1], 16) << 16) | parseInt(mappedHex[2], 16)) >>> 0;
+    if (ipv4IntIsPrivate(v)) return true;
   }
   if (/^f[cd][0-9a-f]{2}:/.test(h)) return true; // fc00::/7 unique local
   if (/^fe[89ab][0-9a-f]:/.test(h)) return true; // fe80::/10 link-local

@@ -2279,7 +2279,7 @@ Object.assign(NYM.prototype, {
                 kind: 'extension',
                 encrypt: async (pk, text) => { await holds(); return ext.nip44.encrypt(pk, text); },
                 decrypt: async (pk, text) => { await holds(); return ext.nip44.decrypt(pk, text); },
-                sign: async (ev) => { await holds(); return this._signedByIdentity(await ext.signEvent(ev)); }
+                sign: async (ev) => { await holds(); return this._signedByIdentity(await ext.signEvent(ev), ev); }
             };
         }
         if (this.nostrLoginMethod === 'nip46' && typeof _nip46State !== 'undefined' && _nip46State && _nip46State.connected) {
@@ -2287,7 +2287,7 @@ Object.assign(NYM.prototype, {
                 kind: 'nip46',
                 encrypt: (pk, text) => _nip46Encrypt(pk, text),
                 decrypt: (pk, text) => _nip46Decrypt(pk, text),
-                sign: async (ev) => this._signedByIdentity(await _nip46SignEvent(ev))
+                sign: async (ev) => this._signedByIdentity(await _nip46SignEvent(ev), ev)
             };
         }
         return null;
@@ -2308,8 +2308,18 @@ Object.assign(NYM.prototype, {
         return ok;
     },
 
-    _signedByIdentity(signed) {
+    _signedByIdentity(signed, expected) {
         if (!signed || !this.pubkey || signed.pubkey !== this.pubkey) throw new Error('Signer key does not match this identity');
+        if (expected && typeof expected === 'object') {
+            if (expected.kind !== undefined && signed.kind !== expected.kind) throw new Error('Signed event kind does not match');
+            if (typeof expected.content === 'string' && signed.content !== expected.content) throw new Error('Signed event content does not match');
+            if (typeof expected.created_at === 'number' && signed.created_at !== expected.created_at) throw new Error('Signed event timestamp does not match');
+            if (Array.isArray(expected.tags) && JSON.stringify(signed.tags) !== JSON.stringify(expected.tags)) throw new Error('Signed event tags do not match');
+        }
+        const NT = typeof window !== 'undefined' ? window.NostrTools : null;
+        if (NT && typeof NT.verifyEvent === 'function' && !NT.verifyEvent(signed)) {
+            throw new Error('Signed event failed signature verification');
+        }
         return signed;
     },
 
@@ -2636,14 +2646,12 @@ Object.assign(NYM.prototype, {
                 content: event.content,
             };
             const signed = await window.nostr.signEvent(unsigned);
-            if (signed && this.pubkey && signed.pubkey && signed.pubkey !== this.pubkey) throw new Error('Signer key does not match this identity');
-            return signed;
+            return this._signedByIdentity(signed, unsigned);
         }
         // NIP-46 remote signer.
         if (this.nostrLoginMethod === 'nip46' && _nip46State && _nip46State.connected) {
             const signed = await _nip46SignEvent(event);
-            if (signed && this.pubkey && signed.pubkey && signed.pubkey !== this.pubkey) throw new Error('Signer key does not match this identity');
-            return signed;
+            return this._signedByIdentity(signed, event);
         }
         if (this.privkey) {
             return window.NostrTools.finalizeEvent(event, this.privkey);

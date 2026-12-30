@@ -1,4 +1,4 @@
-import 'dart:io' show ZLibCodec;
+import 'dart:io' show RawZLibFilter;
 import 'dart:typed_data';
 
 import 'message_padding.dart';
@@ -123,7 +123,33 @@ class BinaryProtocol {
   static const int flagHasRoute = 0x08;
   static const int flagIsRSR = 0x10;
 
-  static final ZLibCodec _rawDeflate = ZLibCodec(raw: true);
+  static Uint8List? _inflateBounded(Uint8List data, int exactSize) {
+    if (exactSize <= 0 || exactSize > maxPayloadLength) return null;
+    final filter = RawZLibFilter.inflateFilter(raw: true);
+    final out = Uint8List(exactSize);
+    var total = 0;
+    bool drain({bool end = false}) {
+      while (true) {
+        final chunk = filter.processed(flush: false, end: end);
+        if (chunk == null) return true;
+        if (total + chunk.length > exactSize) return false;
+        out.setRange(total, total + chunk.length, chunk);
+        total += chunk.length;
+      }
+    }
+
+    try {
+      for (var i = 0; i < data.length; i += 1024) {
+        final stop = i + 1024 < data.length ? i + 1024 : data.length;
+        filter.process(data, i, stop);
+        if (!drain()) return null;
+      }
+      if (!drain(end: true)) return null;
+    } catch (_) {
+      return null;
+    }
+    return total == exactSize ? out : null;
+  }
 
   static int _headerSize(int version) =>
       version == 1 ? headerSizeV1 : headerSizeV2;
@@ -286,8 +312,8 @@ class BinaryProtocol {
           return null;
         }
         final compressed = r.take(compressedSize);
-        final expanded = Uint8List.fromList(_rawDeflate.decode(compressed));
-        if (expanded.length != originalSize) return null;
+        final expanded = _inflateBounded(compressed, originalSize);
+        if (expanded == null) return null;
         payload = expanded;
         wireCompressed = compressed;
       } else {
