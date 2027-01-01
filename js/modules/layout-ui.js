@@ -392,8 +392,10 @@
         if (m && conv.kind === 'group' && !m.isOwn && typeof n.getUserColorClass === 'function') {
             try { tint = n.getUserColorClass(m.pubkey) || ''; } catch (_) { }
         }
-        var quotes = !!m && typeof m.content === 'string' && m.content.indexOf('>') !== -1;
-        var sig = [env, quotes ? (n._cfVersion || 0) : 0, conv.kind, hide ? 1 : 0, locked ? 1 : 0, bot ? 1 : 0, tint, m ? m.id : '', m ? m.content : '', m ? (m.editAt || 0) : 0, m ? (m.pubkey || '') : '', author, m && m.isOwn ? 1 : 0, m && Array.isArray(m.quoted) ? m.quoted.join(',') : ''].join('\u0001');
+        var content = m ? m.content : '';
+        if (m && typeof n._isBotWelcomePM === 'function' && n._isBotWelcomePM(m)) content = n.localizeBotWelcome(content, true);
+        var quotes = !!m && typeof content === 'string' && content.indexOf('>') !== -1;
+        var sig = [env, quotes ? (n._cfVersion || 0) : 0, conv.kind, hide ? 1 : 0, locked ? 1 : 0, bot ? 1 : 0, tint, m ? m.id : '', content, m ? (m.editAt || 0) : 0, m ? (m.pubkey || '') : '', author, m && m.isOwn ? 1 : 0, m && Array.isArray(m.quoted) ? m.quoted.join(',') : ''].join('\u0001');
         if (els.pv._lyRowSig !== sig) {
             var text = '';
             var dim = [];
@@ -401,7 +403,7 @@
             var bodyAt = 0;
             var who = '';
             if (m) {
-                var body = m.content;
+                var body = content;
                 try { body = typeof n._previewBody === 'function' ? n._previewBody(body, Array.isArray(m.quoted) ? m.quoted : []) : n._notifPreviewText(body); } catch (_) { }
                 var redacted = '';
                 if (locked) { try { redacted = n._clRedactText().body; } catch (_) { redacted = ui('New message'); } }

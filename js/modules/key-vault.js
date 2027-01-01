@@ -272,6 +272,74 @@ Object.assign(NYM.prototype, {
       base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   },
 
+  _UNLOCK_KEY: 'nym_unlock_guard',
+  _UNLOCK_FREE: 5,
+  _UNLOCK_WAITS: [30, 60, 300, 900, 3600],
+
+  _unlockAfter(fails) {
+    const w = this._UNLOCK_WAITS;
+    return fails < this._UNLOCK_FREE ? 0 : w[Math.min(fails - this._UNLOCK_FREE, w.length - 1)];
+  },
+
+  _unlockAll() {
+    try {
+      const j = JSON.parse(localStorage.getItem(this._UNLOCK_KEY) || '{}');
+      return j && typeof j === 'object' && !Array.isArray(j) ? j : {};
+    } catch (e) { return {}; }
+  },
+
+  _unlockState(slot) {
+    const s = this._unlockAll()[slot] || {};
+    const n = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+    return { n: n(s.n), u: n(s.u) };
+  },
+
+  _unlockPut(slot, state) {
+    const all = this._unlockAll();
+    all[slot] = state;
+    try { localStorage.setItem(this._UNLOCK_KEY, JSON.stringify(all)); } catch (e) {}
+  },
+
+  unlockWait(slot = 'vault') {
+    const s = this._unlockState(slot);
+    const full = this._unlockAfter(s.n) * 1000;
+    if (!full) return 0;
+    const now = Date.now();
+    let left = s.u - now;
+    if (left > full) {
+      left = full;
+      this._unlockPut(slot, { n: s.n, u: now + full });
+    }
+    const held = (this._unlockHeld && this._unlockHeld[slot] || 0) - performance.now();
+    left = Math.max(left, held);
+    return left > 0 ? Math.ceil(left / 1000) : 0;
+  },
+
+  unlockTake(slot = 'vault') {
+    const wait = this.unlockWait(slot);
+    if (wait > 0) {
+      const e = this._vaultErr(this._unlockWaitText(wait));
+      e.unlockWait = wait;
+      throw e;
+    }
+    const n = this._unlockState(slot).n + 1;
+    const ms = this._unlockAfter(n) * 1000;
+    if (!this._unlockHeld) this._unlockHeld = {};
+    this._unlockHeld[slot] = ms ? performance.now() + ms : 0;
+    this._unlockPut(slot, { n, u: ms ? Date.now() + ms : 0 });
+  },
+
+  unlockClear() {
+    this._unlockHeld = {};
+    try { localStorage.removeItem(this._UNLOCK_KEY); } catch (e) {}
+  },
+
+  _unlockWaitText(seconds) {
+    return seconds < 120
+      ? this._vt('Too many tries. Wait {n} seconds.', { n: seconds })
+      : this._vt('Too many tries. Wait {n} minutes.', { n: Math.ceil(seconds / 60) });
+  },
+
   async enableVault(method, password) {
     if (this.vaultEnabled()) throw this._vaultErr('Encryption is already enabled.');
     const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -339,6 +407,7 @@ Object.assign(NYM.prototype, {
     } catch (e) {}
     this._vaultKey = null;
     this._vaultMem = null;
+    this._vaultShort = false;
   },
 
   // Proves passkey/biometric unlock with a fresh authenticator round-trip; password/PIN needs none.
@@ -363,14 +432,18 @@ Object.assign(NYM.prototype, {
     let salt;
     try { salt = this._vb64d(localStorage.getItem('nym_vault_salt') || ''); } catch (e) { throw this._vaultErr('Vault metadata is corrupt.'); }
     const method = this.vaultMethod();
+    let short = false;
     if (given) {
-      this._vaultKey = given;
+      this._vaultKey = given.key || given;
+      short = !!given.short;
     } else if (this._vaultIsWebAuthn(method)) {
       const credId = localStorage.getItem('nym_vault_cred');
       if (!credId) throw this._vaultErr('Passkey credential is missing.');
       this._vaultKey = await this._webauthnDeriveKey(credId, salt, method);
     } else {
       if (!password) throw this._vaultErr('Enter your password or PIN.');
+      this.unlockTake();
+      short = String(password).length < this._VAULT_MIN_LEN;
       const check0 = localStorage.getItem('nym_vault_check');
       if (check0 && String(check0).startsWith('enc:v1:')) {
         const matched = await this._matchPasswordKey(String(password), salt, check0);
@@ -408,6 +481,8 @@ Object.assign(NYM.prototype, {
       // Nothing encrypted to verify against: the freshly-enabled empty-identity case.
     }
     this._vaultMem = mem;
+    if (!this._vaultIsWebAuthn(method)) this.unlockClear();
+    this._vaultShort = short;
     try { if (typeof this._meshRestoreGroupKeys === 'function') this._meshRestoreGroupKeys().catch(() => {}); } catch (e) {}
     return true;
   },
@@ -418,12 +493,20 @@ Object.assign(NYM.prototype, {
     if (typeof this.duressMatches === 'function' && await this.duressMatches(next)) throw this._vaultErr('That is your duress PIN. Choose a different one.');
     const saltB64 = localStorage.getItem('nym_vault_salt');
     const check = localStorage.getItem('nym_vault_check');
-    if (!saltB64 || !check || !current) return false;
+    if (!saltB64 || !check) return false;
     let oldKey;
-    try {
-      oldKey = await this._matchPasswordKey(String(current), this._vb64d(saltB64), check);
-      if (!oldKey) return false;
-    } catch (e) { return false; }
+    if (current == null) {
+      if (!this._vaultShort || !this._vaultKey) return false;
+      oldKey = this._vaultKey;
+    } else {
+      if (!current) return false;
+      this.unlockTake();
+      try {
+        oldKey = await this._matchPasswordKey(String(current), this._vb64d(saltB64), check);
+        if (!oldKey) return false;
+      } catch (e) { return false; }
+      this.unlockClear();
+    }
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const key = await this._deriveKeyFromPassword(String(next), salt);
     const writes = new Map();
@@ -445,6 +528,7 @@ Object.assign(NYM.prototype, {
       throw e;
     }
     this._vaultKey = key;
+    this._vaultShort = false;
     if (typeof this._cacheGetAll === 'function') {
       try {
         const all = await this._cacheGetAll('pms');
@@ -462,6 +546,7 @@ Object.assign(NYM.prototype, {
 
   // Escape hatch for a forgotten password; the encrypted identity is unrecoverable and discarded.
   resetVault() {
+    this.unlockClear();
     for (const name of this._VAULT_KEYS) { try { localStorage.removeItem(name); } catch (e) {} }
     try { if (typeof this.pqRootWipe === 'function') this.pqRootWipe(); } catch (e) {}
     // Extras and PM cache records under the discarded key are unrecoverable, so drop them.
@@ -477,6 +562,7 @@ Object.assign(NYM.prototype, {
     } catch (e) {}
     this._vaultKey = null;
     this._vaultMem = null;
+    this._vaultShort = false;
   },
 
   // Reloads to a bare URL so no half-logged-in or stale route state survives.
@@ -507,6 +593,11 @@ Object.assign(NYM.prototype, {
 
   async unlockVaultAtBoot() {
     if (!this.vaultEnabled() || this._vaultKey) return;
+    await this._unlockVaultAtBoot();
+    if (this._vaultShort) setTimeout(() => this.maybePromptLongerPin(), 3000);
+  },
+
+  async _unlockVaultAtBoot() {
     try { this.applyColorMode(); } catch (e) {}
     try {
       const pass = typeof this._duressTakePass === 'function' ? await this._duressTakePass() : null;
@@ -533,7 +624,7 @@ Object.assign(NYM.prototype, {
         '<h1 class="nm-vault-title">Unlock your identity</h1>' +
         '<p class="nm-vault-lede"></p>' +
         (webauthn ? '' : '<label class="nm-vault-label" for="nymVaultPw">Password or PIN</label>' +
-          '<input id="nymVaultPw" type="password" inputmode="numeric" autocomplete="off" class="form-input">') +
+          '<input id="nymVaultPw" type="password" autocomplete="off" class="form-input">') +
         '<p id="nymVaultErr" class="nm-vault-error-line" role="alert" hidden></p>' +
         '<div class="nm-vault-actions">' +
         '<button id="nymVaultGo" class="send-btn"></button>' +
@@ -557,16 +648,39 @@ Object.assign(NYM.prototype, {
         resetBtn.disabled = on;
         if (inp) inp.disabled = on;
       };
+      let ticking = null;
+      const waiting = () => {
+        const left = inp ? this.unlockWait() : 0;
+        if (!left) return false;
+        err.textContent = this._unlockWaitText(left);
+        err.hidden = false;
+        inp.disabled = true;
+        goBtn.disabled = true;
+        if (!ticking) {
+          ticking = setInterval(() => {
+            const now = this.unlockWait();
+            if (now > 0) { err.textContent = this._unlockWaitText(now); return; }
+            clearInterval(ticking);
+            ticking = null;
+            err.hidden = true;
+            inp.disabled = false;
+            goBtn.disabled = false;
+            inp.focus();
+          }, 1000);
+        }
+        return true;
+      };
       const go = async () => {
-        if (working) return;
+        if (working || ticking) return;
         err.hidden = true;
         setWorking(true);
         try {
           await this.unlockVault(inp ? (inp.value || '') : '');
         } catch (e) {
           this._vaultKey = null;
-          if (inp && typeof this.duressTry === 'function' && await this.duressTry(inp.value)) return;
+          if (inp && !(e && e.unlockWait) && typeof this.duressTry === 'function' && await this.duressTry(inp.value)) return;
           setWorking(false);
+          if (waiting()) { inp.value = ''; return; }
           err.textContent = this._vt(e && e.vaultText ? e.vaultText : 'Unlock failed.');
           err.hidden = false;
           if (inp) { inp.value = ''; inp.focus(); } else goBtn.focus();
@@ -585,11 +699,12 @@ Object.assign(NYM.prototype, {
           danger: true,
           okLabel: t && t.to ? this._vt('Forget') : this._vt('Delete and start over')
         });
-        if (ok) { o.close(); resolve('reset'); return; }
+        if (ok) { clearInterval(ticking); o.close(); resolve('reset'); return; }
         o.show();
         if (inp) inp.focus(); else goBtn.focus();
       };
       if (inp) { inp.focus(); inp.onkeydown = (e) => { if (e.key === 'Enter') go(); }; } else goBtn.focus();
+      waiting();
     });
   },
 
@@ -630,6 +745,18 @@ Object.assign(NYM.prototype, {
       try { if (localStorage.getItem(name)) return true; } catch (e) {}
     }
     return false;
+  },
+
+  maybePromptLongerPin() {
+    if (!this._vaultShort || this._longerPinShown) return;
+    const at = document.activeElement;
+    const typing = at && at !== document.body && (at.value || (at.isContentEditable && at.textContent));
+    if (typing || document.querySelector('.modal.active, .tutorial-overlay.active, [data-sheet].active')) {
+      setTimeout(() => this.maybePromptLongerPin(), 2000);
+      return;
+    }
+    this._longerPinShown = true;
+    this.openVaultSettings({ longer: true });
   },
 
   // Only the boolean preference crosses devices, so each device creates its own factor here.
@@ -725,6 +852,7 @@ Object.assign(NYM.prototype, {
       '<input id="' + id + '" type="password" autocomplete="' + auto + '" class="form-input"></div>';
     const statusLine = '<p id="nymVStatus" class="form-hint nm-vault-status" role="status"></p>';
     const status = (msg) => { const el = view.querySelector('#nymVStatus'); if (el) el.textContent = msg ? this._vt(msg) : ''; };
+    const plain = (msg) => { view.querySelector('#nymVStatus').textContent = msg; };
     const lock = (on) => {
       working = on;
       view.querySelectorAll('button, input').forEach((el) => { el.disabled = on; });
@@ -745,18 +873,20 @@ Object.assign(NYM.prototype, {
       if (ch) ch.onclick = change;
       view.querySelector('#nymVDisable').onclick = off;
     };
-    const change = () => {
+    const change = (longer) => {
       view.innerHTML =
-        '<div class="modal-header">Change password or PIN</div>' +
+        '<div class="modal-header">' + (longer === true ? 'Choose a longer password or PIN' : 'Change password or PIN') + '</div>' +
         '<div class="modal-body">' +
-        '<p class="form-hint nm-vault-text">Enter your current password or PIN, then choose a new one.</p>' +
-        field('nymVCur', 'Current password or PIN', 'current-password') +
+        (longer === true
+          ? '<p class="form-hint nm-vault-text">Your password or PIN has fewer than 6 characters, so it is easier to guess. Choose a new one with at least 6 characters to keep your identity safe on this device.</p>'
+          : '<p class="form-hint nm-vault-text">Enter your current password or PIN, then choose a new one.</p>' +
+            field('nymVCur', 'Current password or PIN', 'current-password')) +
         field('nymVNew', 'New password or PIN', 'new-password') +
         field('nymVNew2', 'Confirm', 'new-password') +
         statusLine +
         '</div>' +
         '<div class="modal-actions">' +
-        '<button id="nymVCancel" class="icon-btn" data-sheet-close>Cancel</button>' +
+        '<button id="nymVCancel" class="icon-btn" data-sheet-close>' + (longer === true ? 'Not now' : 'Cancel') + '</button>' +
         '<button id="nymVChangeGo" class="send-btn">Change</button>' +
         '</div>';
       const cur = view.querySelector('#nymVCur');
@@ -764,17 +894,19 @@ Object.assign(NYM.prototype, {
       const next2 = view.querySelector('#nymVNew2');
       const go = async () => {
         if (working) return;
-        if (!cur.value) { status('Enter your password or PIN.'); return; }
+        if (cur && !cur.value) { status('Enter your password or PIN.'); return; }
         if (next.value.length < 6) { status('Use at least 6 characters.'); return; }
         if (next.value !== next2.value) { status('The two entries do not match.'); return; }
         status('');
         lock(true);
         let ok = false;
-        try { ok = await this.changeVaultPassword(cur.value, next.value); } catch (e) {
+        try { ok = await this.changeVaultPassword(cur ? cur.value : null, next.value); } catch (e) {
+          if (e && e.unlockWait) { lock(false); cur.value = ''; plain(e.vaultText); return; }
           if (e && e.vaultText) { lock(false); next.value = ''; next2.value = ''; next.focus(); status(e.vaultText); return; }
           ok = false;
         }
         lock(false);
+        if (!ok && !cur) { change(); return; }
         if (!ok) { cur.value = ''; cur.focus(); status('Your current password or PIN is incorrect.'); return; }
         o.close();
         this._vaultAlert(this._vt('Password or PIN changed.'));
@@ -782,7 +914,7 @@ Object.assign(NYM.prototype, {
       view.querySelector('#nymVCancel').onclick = o.close;
       view.querySelector('#nymVChangeGo').onclick = go;
       next2.onkeydown = (e) => { if (e.key === 'Enter') go(); };
-      cur.focus();
+      (cur || next).focus();
     };
     const off = () => {
       view.innerHTML =
@@ -808,11 +940,23 @@ Object.assign(NYM.prototype, {
         status('');
         lock(true);
         let ok = false;
-        try { ok = webauthn ? await this.testVaultUnlock() : await this._verifyPassword(pw.value); } catch (e) { ok = false; }
+        let wait = '';
+        try {
+          if (webauthn) ok = await this.testVaultUnlock();
+          else {
+            this.unlockTake();
+            ok = await this._verifyPassword(pw.value);
+            if (ok) this.unlockClear();
+          }
+        } catch (e) {
+          ok = false;
+          if (e && e.unlockWait) wait = e.vaultText;
+        }
         if (!ok) {
           lock(false);
           if (pw) { pw.value = ''; pw.focus(); }
-          status(webauthn ? 'Re-authentication failed. Encryption was not turned off.' : 'Your current password or PIN is incorrect.');
+          if (wait) plain(wait);
+          else status(webauthn ? 'Re-authentication failed. Encryption was not turned off.' : 'Your current password or PIN is incorrect.');
           return;
         }
         try { await this.disableVault(); } catch (e) {
@@ -830,6 +974,7 @@ Object.assign(NYM.prototype, {
       if (pw) { pw.onkeydown = (e) => { if (e.key === 'Enter') go(); }; pw.focus(); }
     };
     if (opts && opts.forDuress && webauthn) off();
+    else if (opts && opts.longer && !webauthn) change(true);
     else main();
   },
 

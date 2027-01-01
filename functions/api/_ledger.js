@@ -29,6 +29,9 @@ function shopNewCode() {
   return "NYM-" + Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
+const CALL_SEATS_MAX = 128;
+const CALL_SEAT_TAKES_MAX = 60;
+const CALL_SEAT_TTL_S = 3900;
 // Heartbeated lease: outlives the slowest model yet lapses seconds after the attempt's worker dies.
 const BOT_TURN_LEASE_S = 45;
 // A finished turn stays replayable well past the retry window.
@@ -147,6 +150,9 @@ export class NymLedger {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS api_key_usage (id TEXT PRIMARY KEY, period TEXT, period_start INTEGER NOT NULL, " +
       "period_msat INTEGER NOT NULL, total_msat INTEGER NOT NULL, rl TEXT NOT NULL);"
+    );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS call_seats (call TEXT NOT NULL, seat TEXT NOT NULL, n INTEGER NOT NULL, exp INTEGER NOT NULL, PRIMARY KEY (call, seat));"
     );
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS api_key_resv (id TEXT PRIMARY KEY, key_id TEXT NOT NULL, msat INTEGER NOT NULL, exp INTEGER NOT NULL);"
@@ -369,6 +375,7 @@ export class NymLedger {
       case "hold-age": return this._holdAge(a);
       case "hold-spent": return this._holdSpent(a);
       case "account-erase": return this._accountErase(a);
+      case "call-seat": return this._callSeat(a);
       default: return { error: "unknown op" };
     }
   }
@@ -389,6 +396,22 @@ export class NymLedger {
     if (existing.length) return { fresh: false };
     this.sql.exec("INSERT INTO replay (id, exp) VALUES (?, ?);", id, now + (Number(ttl) || 130));
     return { fresh: true };
+  }
+
+  _callSeat(a) {
+    const hex = (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+    if (!hex(a.call) || !hex(a.seat)) return { error: "Invalid call." };
+    const now = Math.floor(Date.now() / 1000);
+    this.sql.exec("DELETE FROM call_seats WHERE exp <= ?;", now);
+    const rows = this.sql.exec("SELECT seat, n FROM call_seats WHERE call = ?;", a.call).toArray();
+    const mine = rows.find((r) => r.seat === a.seat);
+    if (!mine && rows.length >= CALL_SEATS_MAX) return { ok: false, reason: "full" };
+    if (mine && Number(mine.n) >= CALL_SEAT_TAKES_MAX) return { ok: false, reason: "limit" };
+    const seats = rows.length + (mine ? 0 : 1);
+    if (mine) this.sql.exec("UPDATE call_seats SET n = n + 1 WHERE call = ? AND seat = ?;", a.call, a.seat);
+    else this.sql.exec("INSERT INTO call_seats (call, seat, n, exp) VALUES (?, ?, 1, 0);", a.call, a.seat);
+    this.sql.exec("UPDATE call_seats SET exp = ? WHERE call = ?;", now + CALL_SEAT_TTL_S, a.call);
+    return { ok: true, seats };
   }
 
   // Returns false if the claim id already existed (the invoice was already claimed).

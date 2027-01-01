@@ -89,6 +89,19 @@ class LinkSample {
   }
 }
 
+bool linkIsRelayed(
+    Iterable<({String id, String type, Map<dynamic, dynamic> values})> stats) {
+  final kinds = <String, Object?>{
+    for (final s in stats)
+      if (s.type == 'local-candidate') s.id: s.values['candidateType'],
+  };
+  return stats.any((s) =>
+      s.type == 'candidate-pair' &&
+      (s.values['nominated'] == true || s.values['nominated'] == 'true') &&
+      (s.values['state'] == null || s.values['state'] == 'succeeded') &&
+      kinds[s.values['localCandidateId']] == 'relay');
+}
+
 const double kSpeakingLevel = 0.02;
 const double kWeakLoss = 0.08;
 const double kWeakRtt = 0.8;

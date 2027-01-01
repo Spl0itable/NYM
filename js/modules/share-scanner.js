@@ -80,7 +80,12 @@
                 }
             });
             this._scanObserver.observe(modal, { attributes: true, attributeFilter: ['class'] });
-            document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this._scanStop(); });
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') { this._scanStop(); return; }
+                const video = modal.querySelector('video');
+                const status = modal.querySelector('.share-scan-status');
+                if (modal.classList.contains('active') && video && status && !this._scanStream) this._scanStartCamera(video, status);
+            });
             window.addEventListener('pagehide', () => this._scanStop());
         },
 
@@ -103,7 +108,7 @@
                 stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
             } catch (_) { off(); return; }
             const modal = document.getElementById('shareScanModal');
-            if (!modal || !modal.classList.contains('active') || document.visibilityState === 'hidden') {
+            if (!modal || !modal.classList.contains('active') || document.visibilityState === 'hidden' || !video.isConnected || this._scanStream) {
                 stream.getTracks().forEach((t) => t.stop());
                 return;
             }

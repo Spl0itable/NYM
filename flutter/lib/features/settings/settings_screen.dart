@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 
 import '../accounts/account_host.dart' show duressProvider;
 import '../calls/call_ip_notice.dart';
+import '../calls/call_platform.dart' show callPlatformProvider;
+import '../calls/proximity_setting.dart';
 import '../calls/ring_setting.dart';
 import '../calls/call_wake.dart' show ringRegistrationProvider;
 import '../../services/attest/attest_badge.dart';
@@ -1840,6 +1842,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             text: tr('Ring When Nymchat Is Closed {hint}',
                 {'hint': tr(kRingWhenClosedHint)}),
             child: const RingWhenClosedSetting(),
+          ),
+        if (ref.read(callPlatformProvider).canRouteAudio)
+          _GroupSpec(
+            text: '${callProximityLabel()} ${callProximityHint()}',
+            child: const CallProximitySetting(),
           ),
         // Read-only status so the security posture and any classical reason are visible.
         _GroupSpec(

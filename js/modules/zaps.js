@@ -765,7 +765,8 @@ Object.assign(NYM.prototype, {
     },
 
     async generateBotCreditInvoice() {
-        if (!this.currentZapTarget || !this.currentZapTarget.isBotCreditPurchase) return;
+        const target = this.currentZapTarget;
+        if (!target || !target.isBotCreditPurchase) return;
         if (this.zapCheckInterval) { clearInterval(this.zapCheckInterval); this.zapCheckInterval = null; }
         this.currentZapInvoice = null;
 
@@ -807,6 +808,7 @@ Object.assign(NYM.prototype, {
             if (isPro) reqExtra.tier = 'pro';
             if (giftPk && giftPk !== this.pubkey) reqExtra.recipientPubkey = giftPk;
             const { data } = await this._botMoneyRequest('create-invoice', reqExtra, { anon: anonBuy });
+            if (this.currentZapTarget !== target) return;
             if (!data || data.error || !data.pr) {
                 throw new Error((data && data.error) || 'Failed to generate invoice');
             }
@@ -823,6 +825,7 @@ Object.assign(NYM.prototype, {
                 this._listenForBotCreditReceipt(invoice);
             }
         } catch (error) {
+            if (this.currentZapTarget !== target) return;
             document.getElementById('zapStatus').className = 'zap-status';
             document.getElementById('zapStatus').textContent = this.uiText('Failed: {error}', { error: error.message });
         }
@@ -1095,7 +1098,8 @@ Object.assign(NYM.prototype, {
     },
 
     async generateZapInvoice() {
-        if (!this.currentZapTarget) return;
+        const target = this.currentZapTarget;
+        if (!target) return;
 
         if (this.zapCheckInterval) {
             clearInterval(this.zapCheckInterval);
@@ -1113,7 +1117,7 @@ Object.assign(NYM.prototype, {
 
         const selectedBtn = document.querySelector('.zap-amount-btn.selected');
         const customAmount = document.getElementById('zapCustomAmount').value;
-        const amount = customAmount || (selectedBtn ? selectedBtn.dataset.amount : null);
+        const amount = parseInt(customAmount || (selectedBtn ? selectedBtn.dataset.amount : ''), 10);
 
         if (!amount || amount <= 0) {
             this.displaySystemMessage('Please select or enter an amount');
@@ -1122,7 +1126,7 @@ Object.assign(NYM.prototype, {
 
         let comment = (document.getElementById('zapComment').value || '').trim();
         if (!comment) {
-            comment = this.currentZapTarget.messageId ? 'Zap for your message' : 'Profile zap';
+            comment = target.messageId ? 'Zap for your message' : 'Profile zap';
         }
 
         document.getElementById('zapAmountSection').style.display = 'none';
@@ -1130,34 +1134,35 @@ Object.assign(NYM.prototype, {
         document.getElementById('zapStatus').className = 'zap-status checking';
         document.getElementById('zapStatus').innerHTML = '<span class="loader"></span> Generating invoice...';
 
-        const isPrivate = this._zapMarkPrivate(this.currentZapTarget);
+        const isPrivate = this._zapMarkPrivate(target);
 
         try {
             // Resolved address first, then the project chain for our own targets, so a failing wallet falls through.
             const invoice = await this.fetchLightningInvoiceWithFallback(
                 [
-                    this.currentZapTarget.lnAddress,
-                    ...this.lightningAddressesForPubkey(this.currentZapTarget.recipientPubkey)
+                    target.lnAddress,
+                    ...this.lightningAddressesForPubkey(target.recipientPubkey)
                 ],
                 amount,
                 comment,
                 { private: isPrivate }
             );
 
-            if (invoice) {
+            if (invoice && this.currentZapTarget === target) {
                 this.currentZapInvoice = invoice;
                 this.zapInvoiceData = {
                     ...invoice,
-                    messageId: this.currentZapTarget.messageId,
-                    recipientPubkey: this.currentZapTarget.recipientPubkey
+                    messageId: target.messageId,
+                    recipientPubkey: target.recipientPubkey
                 };
-                this._addPendingZap(invoice, this.currentZapTarget);
+                this._addPendingZap(invoice, target);
 
                 this.displayZapInvoice(invoice);
 
                 this.checkZapPayment(invoice);
             }
         } catch (error) {
+            if (this.currentZapTarget !== target) return;
             document.getElementById('zapStatus').className = 'zap-status';
             document.getElementById('zapStatus').textContent = this.uiText('Failed: {error}', { error: error.message });
         }
@@ -1357,7 +1362,11 @@ Object.assign(NYM.prototype, {
     },
 
     handleZapPaymentSuccess(amount) {
-        if (!this.currentZapTarget) return;
+        const paidFor = this.currentZapTarget;
+        if (!paidFor) return;
+        const settled = this.currentZapInvoice;
+        if (settled && settled.settled) return;
+        if (settled) settled.settled = true;
 
         // Capture before closeZapModal clears state.
         const isBotCreditPurchase = !!this.currentZapTarget.isBotCreditPurchase;
@@ -1414,7 +1423,7 @@ Object.assign(NYM.prototype, {
         }
 
         setTimeout(() => {
-            this.closeZapModal();
+            if (this.currentZapTarget === paidFor) this.closeZapModal();
         }, 2000);
     },
 
@@ -1531,7 +1540,9 @@ Object.assign(NYM.prototype, {
             if (zapper === this.pubkey) {
                 if (!verified && event.pubkey !== this.pubkey) return;
                 this._rebroadcastZapReceipt(event);
-                if (verified && this.currentZapTarget && this.currentZapTarget.messageId === messageId) {
+                const open = this.currentZapInvoice && this.currentZapInvoice.pr;
+                if (verified && this.currentZapTarget && this.currentZapTarget.messageId === messageId
+                    && open && String(open).toLowerCase() === String(bolt11).toLowerCase()) {
                     this.handleZapPaymentSuccess(amount);
                 } else {
                     this._recordOwnMessageZap(messageId, amount, bolt11, isLive);
@@ -2194,6 +2205,7 @@ Object.assign(NYM.prototype, {
         const customAmountInput = document.getElementById('zapCustomAmount');
         if (customAmountInput) {
             customAmountInput.value = '';
+            customAmountInput.style.display = '';
             customAmountInput.readOnly = false;
             customAmountInput.style.background = '';
             customAmountInput.style.cursor = '';
@@ -2229,15 +2241,17 @@ Object.assign(NYM.prototype, {
         });
     },
 
-    copyZapInvoice() {
-        if (!this.currentZapInvoice) return;
+    copyZapInvoice(btn) {
+        const invoice = this.currentZapInvoice || this.currentShopInvoice;
+        if (!invoice) return;
 
-        navigator.clipboard.writeText(this.currentZapInvoice.pr).then(() => {
-            const btn = event.target;
-            const originalText = btn.textContent;
-            btn.textContent = 'Copied!';
-            setTimeout(() => {
-                btn.textContent = originalText;
+        navigator.clipboard.writeText(invoice.pr).then(() => {
+            if (!btn || this._zapCopyTimer) return;
+            const label = btn.innerHTML;
+            btn.textContent = this.uiText('Copied!');
+            this._zapCopyTimer = setTimeout(() => {
+                this._zapCopyTimer = null;
+                btn.innerHTML = label;
             }, 2000);
         }).catch(err => {
             this.displaySystemMessage('Failed to copy invoice');

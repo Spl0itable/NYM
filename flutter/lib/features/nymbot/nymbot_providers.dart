@@ -31,6 +31,7 @@ import '../i18n/i18n.dart';
 import '../pms/pm_logic.dart';
 import '../relays/relay_add.dart' show RelayAdd;
 import '../shop/shop_controller.dart' show shopControllerProvider;
+import '../translate/translate_target.dart' show botWelcomeLines;
 import '../commands/command_i18n.dart';
 import '../toasts/toast_center.dart';
 import 'bot_runs.dart';
@@ -2347,7 +2348,8 @@ String get botBalanceBuyHint =>
 
 /// Pre-translates the welcome copy when the language is picked at signup.
 void primeBotWelcomeCopy() {
-  LocalizationService.instance.prime(botWelcomeSourceStrings());
+  LocalizationService.instance
+      .prime(botWelcomeSourceStrings().expand(botWelcomeLines));
 }
 
 /// Introduction bubble shown when a user first opens the chat.
@@ -2370,7 +2372,7 @@ const String botWelcomeText =
     '• Send or link a picture — models that can see will look at the image itself, not just the link.\n'
     '• `?transfer @nym#xxxx confirm` — move ALL your credits to another pubkey (great for switching nyms).\n'
     '\n'
-    "**Pricing:** general chat, creative writing, and translation replies cost **1 credit**. Coding and reasoning/math replies cost **2 credits** (they use larger models). Pro replies start at **1–2 Pro credits** and scale with reply length (each model's range is in `?model`). `?image` costs **5 credits** (2 Pro) and `?speak` **3 credits** (1 Pro), charged per generation — nothing is charged if it fails. Credits are tied to your nym — save your nsec so you don't lose them.\n"
+    "**Pricing:** replies are metered on the tokens they actually use and charged in thousandths of a credit, so a short question costs a fraction of one and a long answer more. Coding and reasoning/math cost more per token because they use larger models, and repeated context is billed at a cached rate. Pro replies work the same way on separate Pro credits — the per-million-token rates are in `?model`. `?image` costs **5 credits** (2 Pro) and `?speak` **3 credits** (1 Pro), charged per generation — nothing is charged if it fails. Credits are tied to your nym — save your nsec so you don't lose them.\n"
     '\n'
     'So, what can I help you with?';
 
@@ -2380,7 +2382,7 @@ const String botFirstContactText =
     '\n'
     'In any public channel you can ask me anything for **free** — just type `?ask <your question>` or mention `@Nymbot`. Type `?help` in a channel to see everything I can do.\n'
     '\n'
-    "Right here in our private 1:1 chat is the **premium** tier: it's end-to-end encrypted and I route each message to the best AI model for the job (coding, reasoning/math, creative writing, translation, or general chat). These private replies cost **credits** — general chat, creative writing, and translation cost 1 credit each; coding and reasoning/math cost 2 credits each.\n"
+    "Right here in our private 1:1 chat is the **premium** tier: it's end-to-end encrypted and I route each message to the best AI model for the job (coding, reasoning/math, creative writing, translation, or general chat). These private replies cost **credits**, metered on the tokens each reply uses — a short question costs a fraction of a credit, a long answer more, and the coding and reasoning routes cost more per token because they use bigger models.\n"
     '\n'
     'Want even more power? **Nymbot Pro** lets you pick a specific frontier model — Claude Fable 5, Claude Opus, GPT-5.1, and more — for every reply. Type `?model` to see them; Pro replies use separate Pro credits.\n'
     '\n'
@@ -2406,7 +2408,7 @@ const String botWelcomeTextNoBuy =
     '• Send or link a picture — models that can see will look at the image itself, not just the link.\n'
     '• `?transfer @nym#xxxx confirm` — move ALL your credits to another pubkey (great for switching nyms).\n'
     '\n'
-    "**Pricing:** general chat, creative writing, and translation replies cost **1 credit**. Coding and reasoning/math replies cost **2 credits** (they use larger models). Pro replies start at **1–2 Pro credits** and scale with reply length (each model's range is in `?model`). `?image` costs **5 credits** (2 Pro) and `?speak` **3 credits** (1 Pro), charged per generation — nothing is charged if it fails. Credits are tied to your nym — save your nsec so you don't lose them.\n"
+    "**Pricing:** replies are metered on the tokens they actually use and charged in thousandths of a credit, so a short question costs a fraction of one and a long answer more. Coding and reasoning/math cost more per token because they use larger models, and repeated context is billed at a cached rate. Pro replies work the same way on separate Pro credits — the per-million-token rates are in `?model`. `?image` costs **5 credits** (2 Pro) and `?speak` **3 credits** (1 Pro), charged per generation — nothing is charged if it fails. Credits are tied to your nym — save your nsec so you don't lose them.\n"
     '\n'
     'So, what can I help you with?';
 
@@ -2415,7 +2417,7 @@ const String botFirstContactTextNoBuy =
     '\n'
     'In any public channel you can ask me anything for **free** — just type `?ask <your question>` or mention `@Nymbot`. Type `?help` in a channel to see everything I can do.\n'
     '\n'
-    "Right here in our private 1:1 chat is the **premium** tier: it's end-to-end encrypted and I route each message to the best AI model for the job (coding, reasoning/math, creative writing, translation, or general chat). These private replies cost **credits** — general chat, creative writing, and translation cost 1 credit each; coding and reasoning/math cost 2 credits each.\n"
+    "Right here in our private 1:1 chat is the **premium** tier: it's end-to-end encrypted and I route each message to the best AI model for the job (coding, reasoning/math, creative writing, translation, or general chat). These private replies cost **credits**, metered on the tokens each reply uses — a short question costs a fraction of a credit, a long answer more, and the coding and reasoning routes cost more per token because they use bigger models.\n"
     '\n'
     'Want even more power? **Nymbot Pro** lets you pick a specific frontier model — Claude Fable 5, Claude Opus, GPT-5.1, and more — for every reply. Type `?model` to see them; Pro replies use separate Pro credits.\n'
     '\n'

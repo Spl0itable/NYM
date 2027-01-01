@@ -259,7 +259,10 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> {
     _temp = voice == null
         ? await MediaNoteFiles.writeTemp(widget.bytes, widget.mime)
         : await MediaNoteFiles.writeTempExt(voice.bytes, voice.ext);
-    if (!mounted) return;
+    if (!mounted) {
+      await MediaNoteFiles.deleteQuietly(_temp);
+      return;
+    }
     if (widget.kind == 'video') {
       final c = VideoPlayerController.file(File(_temp!));
       try {

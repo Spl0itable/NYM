@@ -20,6 +20,7 @@ import 'modal_chrome.dart';
 import 'nymchat_wordmark.dart';
 import 'panic_overlay.dart';
 import 'setup_backdrop.dart';
+import 'unlock_guard.dart';
 import 'vault_settings_modal.dart' show identityVaultProvider;
 import '../../widgets/common/nym_label.dart' show isolateNymLabel;
 
@@ -97,8 +98,11 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
   String? _error;
   bool _busy = false;
   bool _passed = false;
+  bool _known = false;
   bool _invalidated = false;
   BiometricKind? _kind;
+  Timer? _waitTick;
+  int _wait = 0;
 
   bool get _isBiometric =>
       ref.read(identityVaultProvider).method == 'biometric';
@@ -109,6 +113,22 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     WidgetsBinding.instance.addObserver(this);
     _readKind();
     _usePassedPin();
+    if (!_passed) _wait = _readWait();
+    if (_wait > 0) _startWaitTick();
+  }
+
+  int _readWait() =>
+      _isBiometric ? 0 : ref.read(identityVaultProvider).guard.waitSeconds;
+
+  void _startWaitTick() {
+    _waitTick ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      final left = _readWait();
+      if (left == _wait) return;
+      setState(() => _wait = left);
+      if (left > 0) return;
+      _waitTick?.cancel();
+      _waitTick = null;
+    });
   }
 
   void _usePassedPin() {
@@ -116,7 +136,7 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
     final pin = ref.read(duressProvider)?.takeDuressPin();
     if (pin == null) return;
     _pw.text = pin;
-    _passed = _busy = true;
+    _passed = _known = _busy = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _busy = false;
       if (mounted) _unlock();
@@ -137,18 +157,21 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _waitTick?.cancel();
     _pw.dispose();
     super.dispose();
   }
 
   Future<void> _unlock() async {
-    if (_busy) return;
+    if (_busy || _wait > 0) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     final vault = ref.read(identityVaultProvider);
-    final cover = _passed ? ref.read(duressProvider) : null;
+    final known = _known;
+    _known = false;
+    final cover = known ? ref.read(duressProvider) : null;
     try {
       final Map<String, String> secrets;
       if (_isBiometric) {
@@ -158,14 +181,14 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
         if (password.isEmpty) {
           throw StateError(tr('Enter your password or PIN.'));
         }
-        secrets = await vault.unlock(password);
+        secrets = await vault.unlock(password, known: known);
       }
       if (mounted) widget.onUnlocked(secrets);
       _uncover(cover);
     } catch (e) {
       _uncover(cover);
       if (!mounted) return;
-      if (!_isBiometric && _pw.text.isNotEmpty) {
+      if (!_isBiometric && _pw.text.isNotEmpty && e is! UnlockWaitException) {
         final duress = ref.read(duressProvider);
         if (duress != null && await duress.duressTry(_pw.text)) return;
         if (!mounted) return;
@@ -173,10 +196,15 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
       final invalidated = e is BiometricVaultException &&
           e.failure == BiometricVaultFailure.invalidated;
       _pw.clear();
+      final wait = _readWait();
+      if (wait > 0) _startWaitTick();
       setState(() {
         _busy = false;
+        _wait = wait;
         if (invalidated) _invalidated = true;
-        _error = invalidated
+        _error = wait > 0
+            ? null
+            : invalidated
             ? tr('The fingerprints or face data on this device changed, so '
                 "its biometric key no longer opens Nymchat. Use Can't unlock? "
                 'to start over, then sign back in with your saved nsec and '
@@ -288,7 +316,8 @@ class _VaultBootUnlockState extends ConsumerState<VaultBootUnlock>
         kind: _kind,
         invalidated: _invalidated,
         busy: _busy,
-        error: _error,
+        error: _wait > 0 ? unlockWaitText(_wait) : _error,
+        waiting: _wait > 0,
         autofocus: !_passed,
         onUnlock: _unlock,
         onForget: _forget,
@@ -304,6 +333,7 @@ class VaultGateView extends StatelessWidget {
     this.kind,
     this.invalidated = false,
     this.busy = false,
+    this.waiting = false,
     this.error,
     this.autofocus = true,
     this.onUnlock,
@@ -316,6 +346,7 @@ class VaultGateView extends StatelessWidget {
   final BiometricKind? kind;
   final bool invalidated;
   final bool busy;
+  final bool waiting;
   final String? error;
   final bool autofocus;
   final VoidCallback? onUnlock;
@@ -433,7 +464,7 @@ class VaultGateView extends StatelessWidget {
       icon: bio ? _bioIcon(shown) : null,
       labelOpacity: bio && kind == null ? 0 : 1,
       busy: busy,
-      onTap: busy
+      onTap: busy || waiting
           ? null
           : invalidated
               ? onForget
@@ -463,7 +494,7 @@ class VaultGateView extends StatelessWidget {
             controller: controller,
             autofocus: autofocus,
             obscureText: true,
-            enabled: !busy,
+            enabled: !busy && !waiting,
             keyboardType: TextInputType.visiblePassword,
             onSubmitted: (_) => onUnlock?.call(),
             decoration: ModalChrome.inputDecoration(c, tr('Password or PIN')),

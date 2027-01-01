@@ -333,6 +333,13 @@ Object.assign(NYM.prototype, {
         return 'file';
     },
 
+    _p2pFetching(offerId) {
+        for (const t of this.p2pActiveTransfers.values()) {
+            if (t && t.offerId === offerId && t.status !== 'complete' && t.status !== 'error') return true;
+        }
+        return false;
+    },
+
     async requestP2PFile(offerId) {
         if (!this.isValidOfferId(offerId)) return;
         const offer = this.p2pFileOffers.get(offerId);
@@ -351,6 +358,7 @@ Object.assign(NYM.prototype, {
             this.displaySystemMessage('This file is no longer being seeded by the owner');
             return;
         }
+        if (this._p2pFetching(offerId)) return;
         const sealed = offer.sealed === 1;
         if (sealed && !this._canSendGiftWraps()) {
             this.displaySystemMessage(this.uiText("Your signer isn't available, so the download can't be set up privately. Unlock or reconnect it and try again."));
@@ -362,7 +370,6 @@ Object.assign(NYM.prototype, {
         if (btn) {
             btn.textContent = 'Connecting...';
             btn.classList.add('downloading');
-            btn.onclick = null;
         }
         if (progressDiv) {
             progressDiv.style.display = 'block';
@@ -574,10 +581,10 @@ Object.assign(NYM.prototype, {
             if (offset >= file.size) {
                 // Small delay so all data chunks flush before sending complete.
                 await new Promise(resolve => setTimeout(resolve, 100));
+                transfer.status = 'complete';
                 try {
                     dataChannel.send(JSON.stringify({ type: 'complete' }));
                 } catch (e) {}
-                transfer.status = 'complete';
                 return;
             }
 
@@ -595,6 +602,7 @@ Object.assign(NYM.prototype, {
             if (dataChannel.readyState === 'open') {
                 dataChannel.send(arrayBuffer);
                 offset += chunkSize;
+                transfer.bytesSent = Math.min(offset, file.size);
 
                 // Skip the setTimeout(0) hop when the channel has headroom to keep throughput high.
                 if (dataChannel.bufferedAmount < HIGH_WATER) {
@@ -702,11 +710,14 @@ Object.assign(NYM.prototype, {
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
 
         this.updateTransferStatus(transferId, 'complete', 'Download complete!');
 
         this.p2pReceivedChunks.delete(transferId);
+        for (const id of [...this.p2pConnections.keys()]) {
+            if (String(id).endsWith('-' + transferId)) this.cleanupP2PConnection(id, transferId);
+        }
 
         this.displaySystemMessage(this.uiText(`File "{v1}" downloaded successfully`, { v1: transfer.offer?.name || 'file' }));
     },
@@ -734,6 +745,7 @@ Object.assign(NYM.prototype, {
         if (!transfer) return;
 
         transfer.status = status;
+        if (status === 'error') this.p2pReceivedChunks.delete(transferId);
 
         const offerId = transfer.offerId;
         const progressText = document.getElementById(`progress-text-${offerId}`);
@@ -750,7 +762,6 @@ Object.assign(NYM.prototype, {
         } else if (status === 'error' && btn) {
             btn.textContent = 'Retry';
             btn.classList.remove('downloading');
-            btn.onclick = () => this.requestP2PFile(offerId);
         }
     },
 
@@ -965,7 +976,8 @@ Object.assign(NYM.prototype, {
                 if (transfer.offer) {
                     const item = document.createElement('div');
                     item.className = 'p2p-transfer-item';
-                    const progress = transfer.offer.size > 0 ? (transfer.bytesReceived / transfer.offer.size) * 100 : 0;
+                    const moved = transfer.bytesReceived || transfer.bytesSent || 0;
+                    const progress = transfer.offer.size > 0 ? Math.min(100, (moved / transfer.offer.size) * 100) : 0;
                     item.innerHTML = `
                         <div class="p2p-transfer-header">
                             <span class="p2p-transfer-filename">${this.escapeHtml(transfer.offer.name)}</span>
@@ -1091,72 +1103,6 @@ Object.assign(NYM.prototype, {
         return this.torrentClient;
     },
 
-    async shareP2PFileTorrent(file) {
-        if (!this.connected || !this.pubkey) {
-            this.displaySystemMessage('Must be connected to share files');
-            return;
-        }
-
-        const client = await this.getTorrentClient();
-        if (!client) {
-            this.displaySystemMessage('WebTorrent is not available. Falling back to direct P2P.');
-            return this.shareP2PFile(file);
-        }
-
-        if (!this.currentGeohash && !(this.inPMMode && (this.currentPM || this.currentGroup))) {
-            this.displaySystemMessage('No channel selected for file sharing');
-            return;
-        }
-
-        const isTorrentFile = file.name.endsWith('.torrent') || file.type === 'application/x-bittorrent';
-
-        if (isTorrentFile) {
-            this.displaySystemMessage(this.uiText(`Loading torrent file "{name}"...`, { name: file.name }));
-            const torrentBuffer = await file.arrayBuffer();
-
-            client.add(new Uint8Array(torrentBuffer), (torrent) => {
-                this.onTorrentReady(torrent, file.name);
-            });
-        } else {
-            this.displaySystemMessage(this.uiText(`Creating torrent for "{name}"...`, { name: file.name }));
-            file = await this._cleanMedia(file);
-            client.seed(file, { announceList: [] }, (torrent) => {
-                this.onTorrentReady(torrent, null);
-            });
-        }
-    },
-
-    onTorrentReady(torrent, originalTorrentFileName) {
-        const torrentFile = torrent.files[0];
-        const displayName = torrentFile ? torrentFile.name : (originalTorrentFileName || 'Unknown');
-        const displaySize = torrent.length || 0;
-
-        const offerId = torrent.infoHash.substring(0, 16) + '-' + Date.now().toString(36);
-
-        this.torrentSeeds.set(offerId, torrent);
-
-        const placeholderFile = new File([], displayName, { type: 'application/x-bittorrent' });
-        this.p2pPendingFiles.set(offerId, placeholderFile);
-
-        const fileOffer = {
-            offerId: offerId,
-            name: displayName,
-            size: displaySize,
-            type: torrentFile ? (torrentFile.type || 'application/octet-stream') : 'application/octet-stream',
-            seederPubkey: this.pubkey,
-            timestamp: Math.floor(Date.now() / 1000),
-            magnetURI: torrent.magnetURI,
-            infoHash: torrent.infoHash
-        };
-
-        this.p2pFileOffers.set(offerId, fileOffer);
-
-        const content = `Sharing file via torrent: ${displayName} (${this.formatFileSize(displaySize)})`;
-        this.publishFileOffer(fileOffer, content).then(published => {
-            if (published) this.displaySystemMessage(this.uiText(`Seeding torrent: "{displayName}"`, { displayName }));
-        });
-    },
-
     async downloadTorrent(offerId) {
         const offer = this.p2pFileOffers.get(offerId);
         if (!offer || !offer.magnetURI) {
@@ -1193,21 +1139,20 @@ Object.assign(NYM.prototype, {
             return;
         }
 
+        const existingTorrent = await Promise.resolve(client.get(magnetHash)).catch(() => null);
+        if (existingTorrent || this._p2pFetching(offerId)) {
+            this.displaySystemMessage('Already downloading this torrent');
+            return;
+        }
+
         const btn = document.querySelector(`[data-offer-id="${offerId}"] .file-offer-btn`);
         const progressDiv = document.getElementById(`progress-${offerId}`);
         if (btn) {
             btn.textContent = 'Connecting...';
             btn.classList.add('downloading');
-            btn.onclick = null;
         }
         if (progressDiv) {
             progressDiv.style.display = 'block';
-        }
-
-        const existingTorrent = client.get(magnetHash);
-        if (existingTorrent) {
-            this.displaySystemMessage('Already downloading this torrent');
-            return;
         }
 
         const transferId = offerId + '-torrent-' + Date.now().toString(36);
@@ -1222,9 +1167,9 @@ Object.assign(NYM.prototype, {
 
         const safeMagnetURI = 'magnet:?xt=urn:btih:' + magnetHash;
 
-        client.add(safeMagnetURI, { announce: [] }, (torrent) => {
+        const pending = client.add(safeMagnetURI, { announce: [] }, (torrent) => {
             const transfer = this.p2pActiveTransfers.get(transferId);
-            if (!transfer) return;
+            if (!transfer || transfer.status === 'error') return;
 
             if (torrent.length > this.P2P_MAX_FILE_SIZE ||
                 (typeof offer.size === 'number' && torrent.length > offer.size)) {
@@ -1250,12 +1195,7 @@ Object.assign(NYM.prototype, {
 
             torrent.on('done', () => {
                 torrent.files.forEach((file) => {
-                    file.getBlob((err, blob) => {
-                        if (err) {
-                            this.displaySystemMessage(this.uiText('Error saving file: {error}', { error: err.message }));
-                            return;
-                        }
-
+                    file.blob().then((blob) => {
                         const safeBlob = new Blob([blob], { type: 'application/octet-stream' });
                         const url = URL.createObjectURL(safeBlob);
                         const a = document.createElement('a');
@@ -1264,7 +1204,9 @@ Object.assign(NYM.prototype, {
                         document.body.appendChild(a);
                         a.click();
                         document.body.removeChild(a);
-                        URL.revokeObjectURL(url);
+                        setTimeout(() => URL.revokeObjectURL(url), 30000);
+                    }).catch((err) => {
+                        this.displaySystemMessage(this.uiText('Error saving file: {error}', { error: (err && err.message) || '' }));
                     });
                 });
 
@@ -1281,6 +1223,13 @@ Object.assign(NYM.prototype, {
                 this.updateTransferStatus(transferId, 'error', this.uiText('Torrent error: {error}', { error: err.message }));
             });
         });
+        this.p2pActiveTransfers.get(transferId).torrent = pending;
+        setTimeout(() => {
+            const transfer = this.p2pActiveTransfers.get(transferId);
+            if (!transfer || transfer.status !== 'connecting') return;
+            try { pending.destroy(); } catch (e) {}
+            this.updateTransferStatus(transferId, 'error', 'Connection timed out - peer may be offline');
+        }, 60000);
     },
 
     stopSeedingTorrent(offerId) {

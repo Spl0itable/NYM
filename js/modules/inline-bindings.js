@@ -527,7 +527,7 @@ window.nymHaptic = function (kind) {
             var card = t.closest('[data-ln-invoice]');
             if (card) nym().openInvoiceCard(card.getAttribute('data-ln-invoice'));
         },
-        'copyZapInvoice':             function () { nym().copyZapInvoice(); },
+        'copyZapInvoice':             function (e, node) { nym().copyZapInvoice(node); },
         'openInWallet':               function () { nym().openInWallet(); },
         'manualCheckPayment':         function () { nym().manualCheckPayment(); },
 

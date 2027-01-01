@@ -228,14 +228,18 @@ class _ZapModalState extends ConsumerState<ZapModal> {
     final step = Duration(seconds: lud21 ? 1 : 3);
     final maxChecks = lud21 ? 180 : 60;
     var checks = 0;
+    var busy = false;
     _verifyTimer = Timer.periodic(step, (t) async {
       checks++;
+      if (busy) return;
+      busy = true;
       final paid = await _api.zapVerify(
         pr: invoice.pr,
         verifyUrl: invoice.verify,
         providerPubkey: invoice.providerPubkey,
       );
-      if (!mounted) return;
+      busy = false;
+      if (!mounted || !t.isActive) return;
       if (paid) {
         t.cancel();
         _markPaid(invoice);
@@ -315,7 +319,8 @@ class _ZapModalState extends ConsumerState<ZapModal> {
     }
     setState(() => _phase = _Phase.paid);
     Future<void>.delayed(const Duration(seconds: 2), () {
-      if (mounted) Navigator.of(context).pop();
+      if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent ?? true) Navigator.of(context).pop();
     });
   }
 

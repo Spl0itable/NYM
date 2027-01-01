@@ -65,6 +65,8 @@ class LocalizationService {
   /// In-line attempts with backoff before a source is parked in [_failed].
   static const int _attemptsPerString = 3;
 
+  static const Duration _requestTimeout = Duration(seconds: 45);
+
   /// Delayed retry rounds for parked failures (10s, 20s, 30s, 40s apart).
   static const int _maxRetryRounds = 4;
 
@@ -349,7 +351,7 @@ class LocalizationService {
 
   void _scheduleFlush() {
     if (_flushing || !_anyPending) return;
-    _debounce?.cancel();
+    if (_debounce?.isActive ?? false) return;
     // Coalesce a screen's many `tr()` calls into one batch.
     _debounce = Timer(const Duration(milliseconds: 200), _flush);
   }
@@ -400,12 +402,24 @@ class LocalizationService {
     final translator = _translator;
     if (translator == null) return;
     final lang = _lang;
-    final shielded = _shieldPlaceholders(source);
+    var shielded = _shieldPlaceholders(source);
+    if (shielded.hasCode &&
+        !_rxLetter.hasMatch(shielded.text.replaceAll(_rxSentinel, ''))) {
+      _cache[source] = source;
+      return;
+    }
     for (var attempt = 0; attempt < _attemptsPerString; attempt++) {
       if (lang != _lang) return; // language changed under us
       try {
-        final res = await translator.translate(shielded.text, lang);
+        final res = await translator
+            .translate(shielded.text, lang)
+            .timeout(_requestTimeout);
         if (lang != _lang) return;
+        if (shielded.hasCode && !_keepsTokens(res.translatedText, shielded)) {
+          shielded = _shieldPlaceholders(source, code: false);
+          attempt--;
+          continue;
+        }
         _cache[source] =
             _restorePlaceholders(res.translatedText, shielded.tokens);
         _failed.remove(source);
@@ -460,15 +474,29 @@ class LocalizationService {
   }
 
   /// Replaces `{name}` tokens with a sentinel (`__NYMPH0__`) that survives machine translation.
-  static _Shield _shieldPlaceholders(String text) {
-    if (!text.contains('{')) return _Shield(text, const []);
+  static _Shield _shieldPlaceholders(String text, {bool code = true}) {
+    final rx = code ? _rxCodeOrPlaceholder : _rxPlaceholder;
     final tokens = <String>[];
-    final shielded = text.replaceAllMapped(_rxPlaceholder, (m) {
+    final shielded = text.replaceAllMapped(rx, (m) {
       final idx = tokens.length;
       tokens.add(m.group(0)!);
       return '__NYMPH${idx}__';
     });
-    return _Shield(shielded, tokens);
+    return _Shield(shielded, tokens, tokens.any((t) => t.startsWith('`')));
+  }
+
+  static final RegExp _rxLetter = RegExp(r'\p{L}', unicode: true);
+
+  static final RegExp _rxCodeOrPlaceholder = RegExp(r'`[^`\n]+`|\{(\w+)\}');
+
+  static bool _keepsTokens(String text, _Shield shield) {
+    final found = _rxSentinel
+        .allMatches(text)
+        .map((m) => int.parse(m.group(1)!))
+        .toList();
+    return found.length == shield.tokens.length &&
+        found.toSet().length == found.length &&
+        found.every((i) => i < shield.tokens.length);
   }
 
   static final RegExp _rxSentinel = RegExp(r'__NYMPH(\d+)__');
@@ -483,7 +511,8 @@ class LocalizationService {
 }
 
 class _Shield {
-  const _Shield(this.text, this.tokens);
+  const _Shield(this.text, this.tokens, this.hasCode);
   final String text;
   final List<String> tokens;
+  final bool hasCode;
 }

@@ -1,4 +1,4 @@
-import { turnConfigured, turnServers } from "./_turn.js";
+import { turnConfigured, turnServers, TURN_TTL_SEC, TURN_RING_TTL_SEC } from "./_turn.js";
 import { ledgerCall } from "./_ledger.js";
 export { NymLedger } from "./_ledger.js";
 import {
@@ -2786,6 +2786,56 @@ async function handleZapAction(context, body) {
 var REPORT_DETAILS_MAX = 16384;
 var REPORT_DETAILS_IP_RATE = 20;
 var CALL_ICE_IP_RATE = 12;
+var CALL_ICE_IP_HOUR_RATE = 120;
+var CALL_ICE_USER_RATE = 6;
+var CALL_ICE_USER_HOUR_RATE = 40;
+
+async function handleCallIce(context, body) {
+  var env = context.env;
+  var json = function (obj, status) {
+    return new Response(JSON.stringify(obj), {
+      status: status || 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...CLIENT_CORS_HEADERS }
+    });
+  };
+  if (!turnConfigured(env)) return json({ iceServers: [], ttl: 0 });
+  var ip = requestIp(context);
+  var ipGate = await cacheRateTakeAll([
+    { bucket: "call-ice", who: ip, units: 1, limit: CALL_ICE_IP_RATE, windowMs: STORAGE_RATE_WINDOW_MS },
+    { bucket: "call-ice-ip-hour", who: ip, units: 1, limit: CALL_ICE_IP_HOUR_RATE, windowMs: 3600000 }
+  ]);
+  if (!ipGate.ok) return json({ error: "Too many requests. Try again in a minute." }, 429);
+  var userPubkey = typeof body.pubkey === "string" && /^[0-9a-f]{64}$/.test(body.pubkey) ? body.pubkey : "";
+  if (!userPubkey) return json({ error: "Invalid pubkey" }, 400);
+  if (typeof body.call !== "string" || !/^[0-9a-f]{64}$/.test(body.call)) return json({ error: "Invalid call" }, 400);
+  if (!clientAuthOk(context, body, userPubkey)) return json({ error: "Authentication failed" }, 401);
+  if (!context._wsAuthedPubkey) {
+    var replay = await enforceAuthReplay(ledgerCall, env, body.auth && body.auth.id);
+    if (!replay.ok) return json({ error: replay.error }, replay.status);
+  }
+  var userGate = await cacheRateTakeAll([
+    { bucket: "call-ice-user", who: userPubkey, units: 1, limit: CALL_ICE_USER_RATE, windowMs: STORAGE_RATE_WINDOW_MS },
+    { bucket: "call-ice-hour", who: userPubkey, units: 1, limit: CALL_ICE_USER_HOUR_RATE, windowMs: 3600000 }
+  ]);
+  if (!userGate.ok) return json({ error: "Too many requests. Try again in a minute." }, 429);
+  var seat;
+  try {
+    seat = await ledgerCall(env, {
+      op: "call-seat", call: body.call,
+      seat: bytesToHex(sha256(utf8ToBytes("call-seat:" + body.call + ":" + userPubkey)))
+    });
+  } catch (e) { seat = null; }
+  if (!seat || !seat.ok) {
+    if (seat && seat.reason) return json({ error: "This call can't take more relay requests." }, 429);
+    console.error("call relay seat error:", (seat && seat.error) || "no answer");
+    return json({ iceServers: [], ttl: 0 });
+  }
+  try {
+    return json(await turnServers(env, seat.seats > 1 ? TURN_TTL_SEC : TURN_RING_TTL_SEC));
+  } catch (e) {
+    console.error("call relay error:", (e && e.message) || e);
+    return json({ iceServers: [], ttl: 0 });
+  }
+}
 
 async function handleReportDetails(context, body) {
   var env = context.env;
@@ -2993,20 +3043,13 @@ async function dispatchStorageAction(context, body) {
   }
 
   if (body && body.action === "call-ice") {
-    var iceReply = function (obj, status) {
-      return new Response(JSON.stringify(obj), {
-        status: status || 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...CLIENT_CORS_HEADERS }
-      });
-    };
-    if (!turnConfigured(context.env)) return iceReply({ iceServers: [], ttl: 0 });
-    if (!(await cacheRateTake("call-ice", requestIp(context), 1, CALL_ICE_IP_RATE, STORAGE_RATE_WINDOW_MS))) {
-      return iceReply({ error: "Too many requests. Try again in a minute." }, 429);
-    }
     try {
-      return iceReply(await turnServers(context.env));
+      return await handleCallIce(context, body);
     } catch (e) {
-      console.error("call relay error:", (e && e.message) || e);
-      return iceReply({ iceServers: [], ttl: 0 });
+      console.error("storage action error:", e);
+      return new Response(JSON.stringify({ error: "Internal server error" }), {
+        status: 500, headers: { "Content-Type": "application/json", ...CLIENT_CORS_HEADERS }
+      });
     }
   }
 

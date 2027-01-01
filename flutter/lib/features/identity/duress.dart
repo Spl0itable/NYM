@@ -47,7 +47,7 @@ class DuressStore {
   final AccountRuntime runtime;
 
   static const String shownKey = 'nym_second_pin';
-  static const int pinMin = 4;
+  static const int pinMin = 6;
 
   static const List<String> _lookKeys = [
     StorageKeys.theme,
@@ -144,7 +144,7 @@ class DuressStore {
           tr('Turn on identity encryption with a password or PIN first.'));
     }
     if (pin.length < pinMin) {
-      throw DuressException(tr('Use at least 4 characters.'));
+      throw DuressException(tr('Use at least 6 characters.'));
     }
     for (final a in _index.reals) {
       if (await _opens(a, pin)) {

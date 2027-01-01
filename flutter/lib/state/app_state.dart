@@ -10436,7 +10436,7 @@ class LiveCustomEmojiNotifier extends StateNotifier<CustomEmojiState> {
         !RegExp(r'[a-zA-Z_]').hasMatch(code)) {
       return;
     }
-    if (kEmojiShortcodeMap.containsKey(code.toLowerCase())) return;
+    if (kBuiltinEmoji.containsKey(code.toLowerCase())) return;
     if (_codeToUrl.containsKey(code)) return;
     if (_asked.contains(code) || _asked.length >= 2000) return;
     _asked.add(code);
@@ -10530,7 +10530,7 @@ class LiveCustomEmojiNotifier extends StateNotifier<CustomEmojiState> {
         isAvifUrl(url)) {
       return false;
     }
-    if (kEmojiShortcodeMap.containsKey(shortcode.toLowerCase())) return false;
+    if (kBuiltinEmoji.containsKey(shortcode.toLowerCase())) return false;
     if (_codeToUrl[shortcode] == url) return false;
     _codeToUrl[shortcode] = url;
     // Cap the loose map at 5000, like the PWA.
@@ -10579,7 +10579,7 @@ class LiveCustomEmojiNotifier extends StateNotifier<CustomEmojiState> {
         isAvifUrl(url)) {
       return false;
     }
-    if (kEmojiShortcodeMap.containsKey(shortcode.toLowerCase())) return false;
+    if (kBuiltinEmoji.containsKey(shortcode.toLowerCase())) return false;
     if (_codeToUrl[shortcode] == url) return false;
     _codeToUrl[shortcode] = url;
     return true;

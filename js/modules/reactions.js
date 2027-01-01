@@ -1237,7 +1237,7 @@ Object.assign(NYM.prototype, {
             return `<div class="reactors-modal-user" data-pubkey="${pubkey}">
                 <img src="${this.escapeHtml(this.getAvatarUrl(pubkey))}" class="readers-modal-avatar" data-avatar-pubkey="${safePk}" decoding="async" loading="lazy">
                 <span class="reactors-modal-nym">${window.NymSuffix.sqHtml(baseNym, suffix)}</span>
-                ${isYou ? '<span class="reactors-modal-you">you</span>' : ''}
+                ${isYou ? `<span class="reactors-modal-you">${this.escapeHtml(this.uiText('you'))}</span>` : ''}
             </div>`;
         }).join('');
         const overflow = entries.length - shown.length;

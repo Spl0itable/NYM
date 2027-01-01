@@ -1,8 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:cryptography/cryptography.dart';
-
+import '../../core/crypto/pbkdf2.dart';
 import '../../core/utils/channel_name.dart';
 
 class ChatLockLimits {
@@ -850,16 +849,10 @@ Map<String, String> inputAttrs(bool on) {
   return (imeLearning: !active, autocorrect: !active, suggestions: !active);
 }
 
-final _pbkdfCache = <int, Pbkdf2>{};
-
-Future<String> passcodeHash(String code, List<int> salt, int iterations) async {
-  final it = math.max(1, iterations);
-  final algo = _pbkdfCache.putIfAbsent(
-      it, () => Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: it, bits: 256));
-  final key = await algo.deriveKey(
-      secretKey: SecretKey(utf8.encode(code)), nonce: salt);
-  return base64.encode(await key.extractBytes());
-}
+Future<String> passcodeHash(
+        String code, List<int> salt, int iterations) async =>
+    base64.encode(await pbkdf2Sha256(
+        utf8.encode(code), salt, math.max(1, iterations)));
 
 Future<Map<String, dynamic>> passcodeRecord(String code,
     {List<int>? salt, int? iterations}) async {

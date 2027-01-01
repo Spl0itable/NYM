@@ -1005,7 +1005,7 @@ Object.assign(NYM.prototype, {
         container.innerHTML = html;
     },
 
-    _RING_SURFACES: '.message-author .avatar-message, .me-message > .avatar-message, .message-group-avatar img.avatar-bubble, .user-item .avatar-user-list, .pm-item > .avatar-pm, .sb-frow > .avatar-pm, .nm-mention .avatar-message, .quote-author .avatar-message, .quote-preview-author .avatar-message, .input-mention .avatar-message, .typing-indicator-avatars img, .group-reader-avatar, .group-info-member .avatar-message, .autocomplete-item .avatar-message, .notification-item-header > .avatar-message, .cv-col-icon .avatar-pm, .cv-tab-icon .avatar-pm, .pm-header-avatar .avatar-message, .uh-avatar img, .call-title-avatar, .call-mention-item .avatar-message, .call-tile-avatar',
+    _RING_SURFACES: '.message-author .avatar-message, .me-message > .avatar-message, .message-group-avatar img.avatar-bubble, .user-item .avatar-user-list, .pm-item > .avatar-pm, .sb-frow > .avatar-pm, .nm-mention .avatar-message, .quote-author .avatar-message, .quote-preview-author .avatar-message, .input-mention .avatar-message, .typing-indicator-avatars img, .group-reader-avatar, .group-info-member .avatar-message, .group-ctx-member-avatar, .autocomplete-item .avatar-message, .notification-item-header > .avatar-message, .cv-col-icon .avatar-pm, .cv-tab-icon .avatar-pm, .pm-header-avatar .avatar-message, .uh-avatar img, .call-title-avatar, .call-mention-item .avatar-message, .call-tile-avatar',
 
     _shopRingSlug(item) {
         return item && item.type === 'avatar-ring' && typeof item.id === 'string' && item.id.startsWith('ring-') ? item.id.slice(5) : '';
@@ -1556,6 +1556,7 @@ TRANSFER TO PUBKEY
             const zapRequest = await this._buildShopZapRequest(ctx.amount);
             if (zapRequest) extra.zapRequest = zapRequest;
             const data = await this._shopApiRequest('shop-buy-invoice', extra);
+            if (this.currentPurchaseContext !== ctx) return;
             if (!data.pr) throw new Error('Invoice unavailable');
 
             this.currentShopInvoice = {
@@ -1580,14 +1581,9 @@ TRANSFER TO PUBKEY
                 this._listenForShopReceipt();
             }
         } catch (error) {
+            if (this.currentPurchaseContext !== ctx) return;
             document.getElementById('zapStatus').className = 'zap-status error';
             document.getElementById('zapStatus').textContent = this.uiText('Failed: {error}', { error: error.message });
-            setTimeout(() => {
-                const inv = document.getElementById('zapInvoiceSection');
-                const amt = document.getElementById('zapAmountSection');
-                if (inv) inv.style.display = 'none';
-                if (amt) amt.style.display = 'block';
-            }, 3000);
         }
     },
 

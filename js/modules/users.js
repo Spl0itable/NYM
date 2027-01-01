@@ -1106,7 +1106,7 @@ Object.assign(NYM.prototype, {
         const reactorEl = row.querySelector('.reactors-modal-nym');
         if (reactorEl) { reactorEl.innerHTML = nameHtml; return; }
         const ctxEl = row.querySelector('.group-ctx-member-name');
-        if (ctxEl) { ctxEl.innerHTML = nameHtml; return; }
+        if (ctxEl) { ctxEl.innerHTML = typeof this._groupCtxNameHtml === 'function' ? this._groupCtxNameHtml(pubkey) : nameHtml; return; }
         const infoEl = row.querySelector('.group-info-nym');
         if (infoEl) {
             const flair = (typeof this.getFlairForUser === 'function' && this.getFlairForUser(pubkey)) || '';
@@ -1423,6 +1423,7 @@ Object.assign(NYM.prototype, {
             return r;
         };
         const ringSurfaces = this._RING_SURFACES;
+        if (rings.size && typeof this._refreshGroupCtxFlair === 'function') this._refreshGroupCtxFlair(rings);
         document.querySelectorAll('img[data-avatar-pubkey]').forEach(img => {
             const pk = img.getAttribute('data-avatar-pubkey');
             if (rings.has(pk) && ringSurfaces && img.getAttribute('data-ring') !== 'off' && img.matches(ringSurfaces)) this._setRingClass(img, ringFor(pk));
@@ -2460,7 +2461,8 @@ Object.assign(NYM.prototype, {
 
         const rows = [];
         for (let i = 0; i < displayUsers.length; i++) {
-            const { user, pubkey, effectiveStatus, statusHidden, you } = displayUsers[i];
+            const { user, pubkey, effectiveStatus, statusHidden } = displayUsers[i];
+            const you = pubkey === this.pubkey;
             const safePk = this._safePubkey(pubkey);
             if (!safePk) continue;
 
@@ -2610,13 +2612,6 @@ Object.assign(NYM.prototype, {
     _fillUserLabel(label, baseNym, pubkey, isDev, isBot, you) {
         label.insertAdjacentHTML('beforeend', window.NymSuffix.sqHtml(baseNym, this.getPubkeySuffix(pubkey)));
 
-        if (you) {
-            const tag = document.createElement('span');
-            tag.className = 'group-ctx-you';
-            tag.textContent = this.uiText('you');
-            label.appendChild(tag);
-        }
-
         const flairHtml = this.getFlairForUser(pubkey);
         if (flairHtml) {
             const tmpl = document.createElement('template');
@@ -2638,6 +2633,13 @@ Object.assign(NYM.prototype, {
             const tmpl = document.createElement('template');
             tmpl.innerHTML = friendHtml;
             label.appendChild(tmpl.content);
+        }
+
+        if (you) {
+            const tag = document.createElement('span');
+            tag.className = 'group-ctx-you';
+            tag.textContent = this.uiText('you');
+            label.appendChild(tag);
         }
     },
 

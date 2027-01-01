@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/crypto/keys.dart';
 import '../../../core/theme/nym_colors.dart';
 import '../../../core/theme/nym_metrics.dart';
+import '../../../state/settings_provider.dart';
 import '../../../widgets/common/app_dialog.dart';
 import '../../../widgets/common/dialog_button.dart';
 import '../../../widgets/common/brand_buttons.dart';
@@ -17,11 +18,14 @@ import '../modal_chrome.dart';
 import 'cloudkit_backup_store.dart';
 import 'key_backup_config.dart';
 import 'key_backup_crypto.dart';
+import 'key_backup_reminder.dart';
 import 'key_backup_service.dart';
 import 'key_backup_store.dart';
 import 'passkey_backup_service.dart';
 
-typedef PinSubmit = Future<String?> Function(String pin);
+typedef SecretSubmit = Future<String?> Function(String secret);
+
+enum BackupPrompt { pin, password, either, create }
 
 typedef BackupSignIn = Future<void> Function(BackupSecret restored);
 
@@ -47,36 +51,71 @@ String keyBackupRemoveLabel(BackupCloud cloud) => switch (cloud) {
       BackupCloud.apple => tr('Remove Apple backups'),
     };
 
-String _pinWarning(BackupCloud cloud) => tr(
+String _passwordWarning(BackupCloud cloud) => tr(
     'Your key stays yours. {provider} only stores an encrypted copy that it '
-    "can't read without this PIN. The PIN can't be recovered: if you forget "
-    'it, the backup is lost. Anyone who has both your {provider} account and '
-    'this PIN can get your key.',
+    "can't read without this password. The password can't be recovered: if "
+    'you forget it, the backup is lost. Anyone who has both your {provider} '
+    'account and this password can get your key.',
     {'provider': cloud.label});
 
-class KeyBackupPinDialog extends StatefulWidget {
-  const KeyBackupPinDialog({
+String backupPasswordProblemText(BackupPasswordProblem problem) =>
+    switch (problem) {
+      BackupPasswordProblem.length => tr(
+          'Use 12 to 128 characters. A few unrelated words work well.'),
+      BackupPasswordProblem.digits =>
+        tr('Use letters or words too, not only digits.'),
+      BackupPasswordProblem.same =>
+        tr('Use more than a few different characters.'),
+    };
+
+String? _promptProblem(BackupPrompt prompt, String typed) {
+  switch (prompt) {
+    case BackupPrompt.create:
+      final problem = backupPasswordProblem(typed);
+      return problem == null ? null : backupPasswordProblemText(problem);
+    case BackupPrompt.pin:
+      return isValidBackupPin(typed)
+          ? null
+          : tr('The PIN must be 4 to 8 digits.');
+    case BackupPrompt.password:
+      return isBackupPasswordLength(typed)
+          ? null
+          : backupPasswordProblemText(BackupPasswordProblem.length);
+    case BackupPrompt.either:
+      return isValidBackupPin(typed) || isBackupPasswordLength(typed)
+          ? null
+          : tr('Enter the whole password, or the 4 to 8 digits of the old '
+              'PIN.');
+  }
+}
+
+class KeyBackupSecretDialog extends StatefulWidget {
+  const KeyBackupSecretDialog({
     super.key,
     required this.title,
     required this.message,
     required this.submitLabel,
     required this.busyLabel,
     required this.onSubmit,
-    this.create = false,
+    required this.prompt,
     this.warning,
     this.throttle,
+    this.cancelLabel,
   });
 
   final String title;
   final String message;
   final String submitLabel;
   final String busyLabel;
-  final PinSubmit onSubmit;
-  final bool create;
+  final SecretSubmit onSubmit;
+  final BackupPrompt prompt;
   final String? warning;
   final PinThrottle? throttle;
+  final String? cancelLabel;
 
-  static Future<bool> show(BuildContext context, KeyBackupPinDialog dialog) async {
+  bool get create => prompt == BackupPrompt.create;
+
+  static Future<bool> show(BuildContext context, KeyBackupSecretDialog dialog) async {
     final res = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -87,10 +126,10 @@ class KeyBackupPinDialog extends StatefulWidget {
   }
 
   @override
-  State<KeyBackupPinDialog> createState() => _KeyBackupPinDialogState();
+  State<KeyBackupSecretDialog> createState() => _KeyBackupSecretDialogState();
 }
 
-class _KeyBackupPinDialogState extends State<KeyBackupPinDialog> {
+class _KeyBackupSecretDialogState extends State<KeyBackupSecretDialog> {
   final _pin = TextEditingController();
   final _pin2 = TextEditingController();
   String? _error;
@@ -128,12 +167,13 @@ class _KeyBackupPinDialogState extends State<KeyBackupPinDialog> {
   Future<void> _submit() async {
     if (_busy || _wait > Duration.zero) return;
     final pin = _pin.text;
-    if (!isValidBackupPin(pin)) {
-      setState(() => _error = tr('The PIN must be 4 to 8 digits.'));
+    final problem = _promptProblem(widget.prompt, pin);
+    if (problem != null) {
+      setState(() => _error = problem);
       return;
     }
     if (widget.create && pin != _pin2.text) {
-      setState(() => _error = tr('The two PINs do not match.'));
+      setState(() => _error = tr('The two passwords do not match.'));
       return;
     }
     setState(() {
@@ -199,11 +239,17 @@ class _KeyBackupPinDialogState extends State<KeyBackupPinDialog> {
                     ],
                     const SizedBox(height: 16),
                     _field(c, _pin, const Key('keyBackupPin'),
-                        widget.create ? tr('Choose a PIN (4–8 digits)') : tr('PIN')),
+                        switch (widget.prompt) {
+                          BackupPrompt.create =>
+                            tr('Password (at least 12 characters)'),
+                          BackupPrompt.password => tr('Password'),
+                          BackupPrompt.either => tr('Password or old PIN'),
+                          BackupPrompt.pin => tr('PIN'),
+                        }),
                     if (widget.create) ...[
                       const SizedBox(height: 10),
                       _field(c, _pin2, const Key('keyBackupPinConfirm'),
-                          tr('Enter the PIN again')),
+                          tr('Enter the password again')),
                     ],
                     if (_error != null) ...[
                       const SizedBox(height: 8),
@@ -214,7 +260,7 @@ class _KeyBackupPinDialogState extends State<KeyBackupPinDialog> {
                     if (wait > Duration.zero) ...[
                       const SizedBox(height: 8),
                       Text(
-                        tr('Too many wrong PINs. Try again in {seconds} s.',
+                        tr('Too many wrong tries. Try again in {seconds} s.',
                             {'seconds': waitSeconds}),
                         key: const Key('keyBackupPinWait'),
                         style: TextStyle(color: c.textDim, fontSize: 12),
@@ -242,7 +288,7 @@ class _KeyBackupPinDialogState extends State<KeyBackupPinDialog> {
                       children: [
                         ModalChrome.iconButton(
                           c,
-                          tr('Cancel'),
+                          widget.cancelLabel ?? tr('Cancel'),
                           _busy ? null : () => Navigator.of(context).pop(false),
                         ),
                         ModalChrome.sendButton(
@@ -290,11 +336,14 @@ class _KeyBackupPinDialogState extends State<KeyBackupPinDialog> {
         obscureText: true,
         autocorrect: false,
         enableSuggestions: false,
-        keyboardType: TextInputType.number,
-        maxLength: 8,
+        keyboardType: widget.prompt == BackupPrompt.pin
+            ? TextInputType.number
+            : TextInputType.text,
+        maxLength:
+            widget.prompt == BackupPrompt.pin ? 8 : kBackupPasswordMax,
         inputFormatters: [
-          FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(8),
+          if (widget.prompt == BackupPrompt.pin)
+            FilteringTextInputFormatter.digitsOnly,
         ],
         onSubmitted: (_) => _submit(),
         style: TextStyle(color: c.inputText, fontSize: 15),
@@ -338,8 +387,8 @@ Future<BackupCandidate?> showBackupCandidatePicker(
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        tr('This PIN unlocks more than one backed-up key. Pick '
-                            'the one to sign in with.'),
+                        tr('More than one backed-up key opened. Pick the one to '
+                            'sign in with.'),
                         style: TextStyle(
                             color: c.textDim, fontSize: 13, height: 1.5),
                       ),
@@ -409,7 +458,7 @@ Future<(KeyBackupSession, List<BackupEntry>)?> _openSession(
   final deriver = ref.read(keyBackupDeriverProvider);
   try {
     final session = await KeyBackupSession.open(store, deriver: deriver);
-    final entries = await session.list();
+    final entries = await session.load();
     return (session, entries);
   } on KeyBackupCanceled {
     return null;
@@ -445,108 +494,102 @@ Future<bool> runKeyBackupSignIn(
 
   if (entries.isNotEmpty || legacyEntries.isNotEmpty) {
     final throttle = PinThrottle.forCloud(cloud);
-    List<BackupCandidate> found = const [];
-    Uint8List? migrateKey;
-    final ok = await KeyBackupPinDialog.show(
+    final prompt = _promptFor(entries, legacyEntries);
+    var found = const <BackupCandidate>[];
+    var fromLegacy = false;
+    var byPin = false;
+    var pin = '';
+    final ok = await KeyBackupSecretDialog.show(
       context,
-      KeyBackupPinDialog(
-        title: tr('Enter your backup PIN'),
-        message: tr(
-            'Enter the PIN you chose when you backed up your key to '
-            '{provider}.',
-            {'provider': cloud.label}),
+      KeyBackupSecretDialog(
+        title: tr('Open your backup'),
+        message: _unlockMessage(prompt, cloud),
+        prompt: prompt,
         submitLabel: tr('Unlock'),
         busyLabel: tr('Unlocking…'),
         throttle: throttle,
-        onSubmit: (pin) async {
-          final key = await session.deriveKey(pin);
-          var keep = false;
+        onSubmit: (typed) async {
+          byPin = isValidBackupPin(typed);
+          pin = byPin ? typed : '';
           try {
-            found = entries.isEmpty
-                ? const <BackupCandidate>[]
-                : await session.candidates(key, entries);
-            if (found.isEmpty && legacyEntries.isNotEmpty) {
-              found = await legacy.candidates(pin, legacyEntries);
-              if (found.isNotEmpty) {
-                wipeBytes(migrateKey);
-                migrateKey = key;
-                keep = true;
-              }
+            found = await session.openWith(typed, entries);
+            fromLegacy = false;
+            if (found.isEmpty && byPin && legacyEntries.isNotEmpty) {
+              found = await legacy.open(typed, legacyEntries);
+              fromLegacy = true;
             }
           } on KeyBackupCanceled {
             return tr("Couldn't sign in with {provider}. Please try again.",
                 {'provider': cloud.label});
           } catch (e) {
             return _errorMessage(e, cloud);
-          } finally {
-            if (!keep) wipeBytes(key);
           }
           if (found.isEmpty) {
             throttle.fail();
-            return tr('Wrong PIN');
+            return byPin ? tr('Wrong PIN') : tr('Wrong password');
           }
           throttle.reset();
           return null;
         },
       ),
     );
-    if (!ok || found.isEmpty || !context.mounted) {
-      wipeBytes(migrateKey);
-      return false;
+    if (!ok || found.isEmpty || !context.mounted) return false;
+    var strong = true;
+    if (byPin) {
+      final relocked = await _relockBackups(context, session, found,
+          removeOld: fromLegacy ? legacy.delete : session.deleteEntries,
+          afterwards: fromLegacy || legacyEntries.isEmpty
+              ? null
+              : () => legacy.deleteOpened(
+                  pin, legacyEntries, {for (final c in found) c.pubkeyHex}));
+      if (relocked == null || !context.mounted) return false;
+      strong = relocked;
     }
     var chosen = found.first;
     if (found.length > 1) {
       final picked = await showBackupCandidatePicker(context, found);
-      if (picked == null) {
-        wipeBytes(migrateKey);
-        return false;
-      }
+      if (picked == null) return false;
       chosen = picked;
     }
     found = const [];
-    final resave = migrateKey;
-    if (resave != null) {
-      try {
-        await session.upload(resave, chosen.secretHex, pqCode: chosen.pqCode);
-      } catch (_) {
-      } finally {
-        wipeBytes(resave);
-      }
-    }
     if (!context.mounted) return false;
-    await _completeSignIn(context, chosen.backup, signIn);
+    await _completeSignIn(
+        context,
+        BackupSecret(
+            secretHex: chosen.secretHex,
+            pqCode: chosen.pqCode,
+            pqIgnored: chosen.pqIgnored,
+            strong: strong),
+        signIn);
     return true;
   }
 
   BackupSecret? created;
-  final ok = await KeyBackupPinDialog.show(
+  final ok = await KeyBackupSecretDialog.show(
     context,
-    KeyBackupPinDialog(
-      title: tr('Set a backup PIN'),
+    KeyBackupSecretDialog(
+      title: tr('Choose a backup password'),
       message: tr(
           'No Nymchat key is backed up in this {provider} account yet. '
           'Nymchat will create a new key on this device and back it up '
-          'encrypted with a PIN you choose.',
+          'encrypted with a password you choose.',
           {'provider': cloud.label}),
-      warning: _pinWarning(cloud),
+      warning: _passwordWarning(cloud),
       submitLabel: tr('Create and back up'),
       busyLabel: tr('Encrypting…'),
-      create: true,
-      onSubmit: (pin) async {
+      prompt: BackupPrompt.create,
+      onSubmit: (password) async {
         final sk = generatePrivateKey();
         final secretHex = bytesToHex(sk);
         wipeBytes(sk);
         final pqCode = newBackupPqCode();
-        final key = await session.deriveKey(pin);
         try {
-          await session.upload(key, secretHex, pqCode: pqCode);
+          await session.upload(password, secretHex, pqCode: pqCode);
         } catch (e) {
           return _errorMessage(e, cloud);
-        } finally {
-          wipeBytes(key);
         }
         created = BackupSecret(
-            secretHex: secretHex, pqCode: pqCode, created: true);
+            secretHex: secretHex, pqCode: pqCode, created: true, strong: true);
         return null;
       },
     ),
@@ -555,6 +598,147 @@ Future<bool> runKeyBackupSignIn(
   if (!ok || secret == null || !context.mounted) return false;
   await signIn(secret);
   return true;
+}
+
+BackupPrompt _promptFor(
+    List<BackupEntry> entries, List<BackupEntry> legacyEntries) {
+  final old = entries.where((e) => isOldBackup(e.payload ?? '')).length;
+  if (old == 0 && legacyEntries.isEmpty) return BackupPrompt.password;
+  return old == entries.length ? BackupPrompt.pin : BackupPrompt.either;
+}
+
+String _unlockMessage(BackupPrompt prompt, BackupCloud cloud) =>
+    switch (prompt) {
+      BackupPrompt.pin => tr(
+          'Enter the PIN you chose when you backed up your key to {provider}.',
+          {'provider': cloud.label}),
+      BackupPrompt.either => tr(
+          'Enter the password you chose when you backed up your key to '
+          '{provider}, or the PIN of an older backup.',
+          {'provider': cloud.label}),
+      _ => tr(
+          'Enter the password you chose when you backed up your key to '
+          '{provider}.',
+          {'provider': cloud.label}),
+    };
+
+Future<bool?> _relockBackups(
+  BuildContext context,
+  KeyBackupSession session,
+  List<BackupCandidate> found, {
+  required Future<void> Function(List<BackupEntry>) removeOld,
+  Future<void> Function()? afterwards,
+}) async {
+  final cloud = session.store.cloud;
+  var failed = false;
+  final ok = await KeyBackupSecretDialog.show(
+    context,
+    KeyBackupSecretDialog(
+      title: tr('Choose a longer password'),
+      message: tr(
+          'This backup is locked with a short PIN, which someone who gets into '
+          'your {provider} account could guess. Choose a password to lock it '
+          'again. The old copy is then deleted.',
+          {'provider': cloud.label}),
+      warning: _passwordWarning(cloud),
+      submitLabel: tr('Re-encrypt'),
+      busyLabel: tr('Encrypting…'),
+      prompt: BackupPrompt.create,
+      onSubmit: (password) async {
+        try {
+          for (final c in found) {
+            await session.upload(password, c.secretHex, pqCode: c.pqCode);
+            await removeOld(c.entries);
+          }
+        } catch (_) {
+          failed = true;
+        }
+        if (!failed && afterwards != null) {
+          try {
+            await afterwards();
+          } catch (_) {}
+        }
+        return null;
+      },
+    ),
+  );
+  if (!ok) return null;
+  if (failed && context.mounted) {
+    await showAppAlert(
+      context,
+      tr("Your key opened, but the backup couldn't be locked again with the "
+          "new password. You'll be signed in now. Back up again from View or "
+          "Edit Nym\u2019s Details, or your old PIN stays the only lock on it."),
+      title: tr('Backup not updated yet'),
+    );
+  }
+  return !failed;
+}
+
+Future<bool> _clearOldBackups(
+  BuildContext context,
+  KeyBackupSession session,
+  List<BackupEntry> old,
+  String pubkeyHex,
+) async {
+  final cloud = session.store.cloud;
+  final throttle = PinThrottle.forCloud(cloud);
+  var mine = const <BackupEntry>[];
+  final ok = await KeyBackupSecretDialog.show(
+    context,
+    KeyBackupSecretDialog(
+      title: tr('Delete the old backup'),
+      message: tr(
+          'Your {provider} account still holds a backup locked with a short '
+          'PIN. Enter that PIN to delete the old copies of this key.',
+          {'provider': cloud.label}),
+      submitLabel: tr('Delete'),
+      cancelLabel: tr('Skip'),
+      busyLabel: tr('Unlocking…'),
+      prompt: BackupPrompt.pin,
+      throttle: throttle,
+      onSubmit: (pin) async {
+        try {
+          mine = await session.entriesFor(pin, old, pubkeyHex);
+        } catch (e) {
+          return _errorMessage(e, cloud);
+        }
+        if (mine.isEmpty) {
+          throttle.fail();
+          return tr('Wrong PIN, or no backup of this key uses it.');
+        }
+        throttle.reset();
+        return null;
+      },
+    ),
+  );
+  if (!ok) {
+    if (!context.mounted) return false;
+    final sure = await showAppConfirm(
+      context,
+      old.length == 1
+          ? tr("Nymchat can't tell which key the old backup holds without its "
+              "PIN. Delete it only if you don't need it: if it holds another "
+              'key, that copy is gone for good.')
+          : tr("Nymchat can't tell which keys the {count} old backups hold "
+              "without their PIN. Delete them only if you don't need them: if "
+              'they hold another key, those copies are gone for good.',
+              {'count': old.length}),
+      title: tr('Delete without the PIN?'),
+      okLabel: tr('Delete'),
+      cancelLabel: tr('Keep'),
+      danger: true,
+    );
+    if (!sure) return false;
+    mine = old;
+  }
+  try {
+    await session.deleteEntries(mine);
+    return true;
+  } catch (e) {
+    if (context.mounted) await showAppAlert(context, _errorMessage(e, cloud));
+    return false;
+  }
 }
 
 Future<bool> runKeyBackupCreate(
@@ -570,30 +754,28 @@ Future<bool> runKeyBackupCreate(
   if (opened == null || !context.mounted) return false;
   final (session, entries) = opened;
   var canceled = false;
-  final ok = await KeyBackupPinDialog.show(
+  final ok = await KeyBackupSecretDialog.show(
     context,
-    KeyBackupPinDialog(
-      title: tr('Set a backup PIN'),
+    KeyBackupSecretDialog(
+      title: tr('Choose a backup password'),
       message: tr(
-          'Choose a PIN to encrypt your key before it is stored in your '
+          'Choose a password to encrypt your key before it is stored in your '
           '{provider} account.',
           {'provider': cloud.label}),
-      warning: _pinWarning(cloud),
+      warning: _passwordWarning(cloud),
       submitLabel: tr('Back up'),
       busyLabel: tr('Encrypting…'),
-      create: true,
-      onSubmit: (pin) async {
-        final key = await session.deriveKey(pin);
+      prompt: BackupPrompt.create,
+      onSubmit: (password) async {
         try {
-          final existing = entries.isEmpty
-              ? const <BackupEntry>[]
-              : await session.entriesFor(key, entries, pubkeyHex);
+          final existing =
+              await session.entriesFor(password, entries, pubkeyHex);
           if (existing.isNotEmpty) {
             if (!context.mounted) return null;
             final replace = await showAppConfirm(
               context,
-              tr('This key is already backed up to {provider} with this PIN. '
-                  'Replace the existing backup?',
+              tr('This key is already backed up to {provider} with this '
+                  'password. Replace the existing backup?',
                   {'provider': cloud.label}),
               title: tr('Replace backup?'),
               okLabel: tr('Replace'),
@@ -603,22 +785,28 @@ Future<bool> runKeyBackupCreate(
               return null;
             }
           }
-          await session.upload(key, secretHex, pqCode: pqCode);
+          await session.upload(password, secretHex, pqCode: pqCode);
           await session.deleteEntries(existing);
         } catch (e) {
           return _errorMessage(e, cloud);
-        } finally {
-          wipeBytes(key);
         }
         return null;
       },
     ),
   );
   if (!ok || canceled || !context.mounted) return false;
+  final old = [
+    for (final e in entries)
+      if (isOldBackup(e.payload ?? '')) e,
+  ];
+  final clean = old.isEmpty ||
+      await _clearOldBackups(context, session, old, pubkeyHex);
+  if (!context.mounted) return true;
+  if (clean) KeyBackupReminder(ref.read(keyValueStoreProvider)).done(pubkeyHex);
   await showAppAlert(
     context,
     tr('Your key is backed up to {provider}. Use "Continue with {provider}" '
-        'and your PIN to sign in on another device.',
+        'and your password to sign in on another device.',
         {'provider': cloud.label}),
     title: tr('Backup complete'),
   );
@@ -647,39 +835,50 @@ Future<bool> runKeyBackupRemove(
     return false;
   }
   final throttle = PinThrottle.forCloud(cloud);
+  final prompt = _promptFor(entries, legacyEntries);
   var matches = const <BackupEntry>[];
   var legacyMatches = const <BackupEntry>[];
-  final ok = await KeyBackupPinDialog.show(
+  final ok = await KeyBackupSecretDialog.show(
     context,
-    KeyBackupPinDialog(
+    KeyBackupSecretDialog(
       title: tr('Remove backups'),
-      message: tr(
-          'Enter the backup PIN. Every backup of this key in your {provider} '
-          'account that opens with it will be deleted.',
-          {'provider': cloud.label}),
+      message: switch (prompt) {
+        BackupPrompt.pin => tr(
+            'Enter the backup PIN. Every backup of this key in your {provider} '
+            'account that opens with it will be deleted.',
+            {'provider': cloud.label}),
+        BackupPrompt.either => tr(
+            'Enter the backup password, or the PIN of an older backup. Every '
+            'backup of this key in your {provider} account that opens with it '
+            'will be deleted.',
+            {'provider': cloud.label}),
+        _ => tr(
+            'Enter the backup password. Every backup of this key in your '
+            '{provider} account that opens with it will be deleted.',
+            {'provider': cloud.label}),
+      },
       submitLabel: tr('Continue'),
       busyLabel: tr('Unlocking…'),
+      prompt: prompt,
       throttle: throttle,
-      onSubmit: (pin) async {
-        final key = await session.deriveKey(pin);
+      onSubmit: (typed) async {
+        final pin = isValidBackupPin(typed);
         try {
-          matches = entries.isEmpty
+          matches = await session.entriesFor(typed, entries, pubkeyHex);
+          legacyMatches = legacyEntries.isEmpty || !pin
               ? const <BackupEntry>[]
-              : await session.entriesFor(key, entries, pubkeyHex);
-          legacyMatches = legacyEntries.isEmpty
-              ? const <BackupEntry>[]
-              : await legacy.entriesFor(pin, legacyEntries, pubkeyHex);
+              : await legacy.entriesFor(typed, legacyEntries, pubkeyHex);
         } on KeyBackupCanceled {
           return tr("Couldn't sign in with {provider}. Please try again.",
               {'provider': cloud.label});
         } catch (e) {
           return _errorMessage(e, cloud);
-        } finally {
-          wipeBytes(key);
         }
         if (matches.isEmpty && legacyMatches.isEmpty) {
           throttle.fail();
-          return tr('Wrong PIN, or no backup of this key uses it.');
+          return pin
+              ? tr('Wrong PIN, or no backup of this key uses it.')
+              : tr('Wrong password, or no backup of this key uses it.');
         }
         throttle.reset();
         return null;
@@ -736,25 +935,18 @@ class _LegacyBackups {
   Future<KeyBackupSession> _open() async => _session ??= await KeyBackupSession
       .open(_store!, deriver: _ref.read(keyBackupDeriverProvider));
 
-  Future<List<BackupCandidate>> candidates(
-      String pin, List<BackupEntry> entries) async {
-    final session = await _open();
-    final key = await session.deriveKey(pin);
-    try {
-      return await session.candidates(key, entries);
-    } finally {
-      wipeBytes(key);
-    }
-  }
+  Future<List<BackupCandidate>> open(
+          String pin, List<BackupEntry> entries) async =>
+      (await _open()).openWith(pin, entries);
 
   Future<List<BackupEntry>> entriesFor(
-      String pin, List<BackupEntry> entries, String pubkeyHex) async {
-    final session = await _open();
-    final key = await session.deriveKey(pin);
-    try {
-      return await session.entriesFor(key, entries, pubkeyHex);
-    } finally {
-      wipeBytes(key);
+          String pin, List<BackupEntry> entries, String pubkeyHex) async =>
+      (await _open()).entriesFor(pin, entries, pubkeyHex);
+
+  Future<void> deleteOpened(
+      String pin, List<BackupEntry> entries, Set<String> pubkeys) async {
+    for (final c in await open(pin, entries)) {
+      if (pubkeys.contains(c.pubkeyHex)) await delete(c.entries);
     }
   }
 
@@ -970,10 +1162,10 @@ class _KeyBackupSignInButtonsState
         KeyBackupHint(
           stores.isEmpty
               ? tr('A passkey can hold an encrypted copy of your key, with no '
-                  'PIN. It syncs through your passkey provider.')
+                  'password. It syncs through your passkey provider.')
               : tr('Your key stays yours. Google or Apple only keeps an '
-                  'encrypted copy, locked with a PIN they never see, so you '
-                  'can sign in again on another device.'),
+                  'encrypted copy, locked with a password they never see, so '
+                  'you can sign in again on another device.'),
         ),
         GateFold(
           label: tr('Learn more'),
@@ -982,21 +1174,21 @@ class _KeyBackupSignInButtonsState
               KeyBackupHint(switch (store.cloud) {
                 BackupCloud.google =>
                   tr('Your key is still made on this device and stays yours. '
-                      'Google only keeps a copy of it, encrypted with a PIN '
-                      'you choose, and cannot read it without that PIN. It '
-                      'sits in a hidden app folder of your Google Drive that '
+                      'Google only keeps a copy of it, encrypted with a '
+                      'password you choose, and cannot read it without that '
+                      'password. It sits in a hidden app folder of your Google Drive that '
                       'only Nymbot and Nymchat can see, and never reaches our '
                       'servers.'),
                 BackupCloud.apple =>
                   tr('Your key is still made on this device and stays yours. '
                       'Apple only keeps a copy of it in your iCloud, encrypted '
-                      'with a PIN you choose, and cannot read it without that '
-                      'PIN. The same backup opens in the Nymchat iPhone app '
+                      'with a password you choose, and cannot read it without '
+                      'that password. The same backup opens in the Nymchat iPhone app '
                       'and in any browser, and never reaches our servers.'),
               }),
             if (passkey != null)
               KeyBackupHint(
-                  tr('No PIN to remember: your passkey protects your key. An '
+                  tr('No password to remember: your passkey protects your key. An '
                       'encrypted copy is kept on Nostr relays under a separate '
                       'key that is not linked to your account, and only your '
                       'passkey can find and open it.')),

@@ -1614,20 +1614,20 @@
 
                 <div class="form-group nm-hidden" id="keyBackupGroup">
                     <label class="form-label">Key Backup</label>
-                    <div class="form-hint">Each backup holds your private key and, when this device has it, your post-quantum recovery code. Your key stays yours: the backup is encrypted, and only your PIN or your passkey can unlock it. Back up again after your recovery code changes.</div>
+                    <div class="form-hint">Each backup holds your private key and, when this device has it, your post-quantum recovery code. Your key stays yours: the backup is encrypted, and only your password or your passkey can unlock it. Back up again after your recovery code changes.</div>
                     <div class="nm-hidden nm-kb-section" id="googleBackupSettings">
                         <div class="nm-kb-actions">
                             <button type="button" class="icon-btn" id="googleBackUpBtn" data-action="googleBackUpKey">Back up to Google</button>
                             <button type="button" class="icon-btn" id="googleRemoveBackupsBtn" data-action="googleRemoveBackups">Remove backups</button>
                         </div>
-                        <div class="form-hint">Save an encrypted copy in your Google account, protected by a PIN you choose. Google can't read the copy without your PIN. Restore it on another device with Continue with Google.</div>
+                        <div class="form-hint">Save an encrypted copy in your Google account, protected by a password you choose. Google can't read the copy without your password. Restore it on another device with Continue with Google.</div>
                     </div>
                     <div class="nm-hidden nm-kb-section" id="appleBackupSettings">
                         <div class="nm-kb-actions">
                             <button type="button" class="icon-btn" id="appleBackUpBtn" data-action="appleBackUpKey">Back up to Apple</button>
                             <button type="button" class="icon-btn" id="appleRemoveBackupsBtn" data-action="appleRemoveBackups">Remove backups</button>
                         </div>
-                        <div class="form-hint">Save an encrypted copy in your Apple account's iCloud, protected by a PIN you choose. Apple can't read the copy without your PIN. Restore it on another device, in the iPhone app or any browser, with Continue with Apple.</div>
+                        <div class="form-hint">Save an encrypted copy in your Apple account's iCloud, protected by a password you choose. Apple can't read the copy without your password. Restore it on another device, in the iPhone app or any browser, with Continue with Apple.</div>
                     </div>
                     <div class="nm-hidden nm-kb-section" id="passkeyBackupSettings">
                         <div class="nm-kb-actions">
@@ -1716,13 +1716,13 @@
                             <button type="button" class="brand-btn brand-btn-passkey" id="setupPasskeyBtn" data-action="continueWithPasskey"><svg class="brand-btn-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path fill="currentColor" d="M120-160v-112q0-34 17.5-62.5T184-378q62-31 126-46.5T440-440q20 0 40 1.5t40 4.5q-4 58 21 109.5t73 84.5v80H120ZM760-40l-60-60v-186q-44-13-72-49.5T600-420q0-58 41-99t99-41q58 0 99 41t41 99q0 45-25.5 80T790-290l50 50-60 60 60 60-80 80ZM440-480q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 66-47 113t-113 47Zm300-80q17 0 28.5-11.5T780-600q0-17-11.5-28.5T740-640q-17 0-28.5 11.5T700-600q0 17 11.5 28.5T740-560Z"/></svg><span>Continue with a passkey</span></button>
                         </div>
                         <div class="setup-brand-note">
-                            <div class="form-hint" data-learn="cloud">Your key stays yours. Google or Apple only keeps an encrypted copy, locked with a PIN they never see, so you can sign in again on another device.</div>
-                            <div class="form-hint" data-learn="passkey-only">A passkey can hold an encrypted copy of your key, with no PIN. It syncs through your passkey provider.</div>
+                            <div class="form-hint" data-learn="cloud">Your key stays yours. Google or Apple only keeps an encrypted copy, locked with a password they never see, so you can sign in again on another device.</div>
+                            <div class="form-hint" data-learn="passkey-only">A passkey can hold an encrypted copy of your key, with no password. It syncs through your passkey provider.</div>
                             <details class="setup-fold" id="setupLearn">
                                 <summary>Learn more</summary>
-                                <div class="form-hint" data-learn="google">Your key is still made on this device and stays yours. Google only keeps a copy of it, encrypted with a PIN you choose, and cannot read it without that PIN. It sits in a hidden app folder of your Google Drive that only Nymbot and Nymchat can see, and never reaches our servers.</div>
-                                <div class="form-hint" data-learn="apple">Your key is still made on this device and stays yours. Apple only keeps a copy of it in your iCloud, encrypted with a PIN you choose, and cannot read it without that PIN. The same backup opens in the Nymchat iPhone app and in any browser, and never reaches our servers.</div>
-                                <div class="form-hint" data-learn="passkey">No PIN to remember: your passkey protects your key. An encrypted copy is kept on Nostr relays under a separate key that is not linked to your account, and only your passkey can find and open it.</div>
+                                <div class="form-hint" data-learn="google">Your key is still made on this device and stays yours. Google only keeps a copy of it, encrypted with a password you choose, and cannot read it without that password. It sits in a hidden app folder of your Google Drive that only Nymbot and Nymchat can see, and never reaches our servers.</div>
+                                <div class="form-hint" data-learn="apple">Your key is still made on this device and stays yours. Apple only keeps a copy of it in your iCloud, encrypted with a password you choose, and cannot read it without that password. The same backup opens in the Nymchat iPhone app and in any browser, and never reaches our servers.</div>
+                                <div class="form-hint" data-learn="passkey">No password to remember: your passkey protects your key. An encrypted copy is kept on Nostr relays under a separate key that is not linked to your account, and only your passkey can find and open it.</div>
                             </details>
                         </div>
                     </div>

@@ -27,6 +27,7 @@ class PluginScanCamera implements ScanCamera {
 
   @override
   Future<bool> start(void Function(Map<String, Object?> frame) onFrame) async {
+    await stop();
     try {
       final cameras = await availableCameras();
       if (cameras.isEmpty) return false;
@@ -133,6 +134,7 @@ class _ShareScannerScreenState extends ConsumerState<ShareScannerScreen>
   _ScanState _state = _ScanState.starting;
   bool _busy = false;
   bool _done = false;
+  bool _paused = false;
   DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
@@ -155,17 +157,22 @@ class _ShareScannerScreenState extends ConsumerState<ShareScannerScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
+      if (_paused || _state == _ScanState.starting) return;
+      _paused = true;
       unawaited(_camera.stop());
-    } else if (state == AppLifecycleState.resumed &&
-        !_done &&
-        _state == _ScanState.scanning) {
-      unawaited(_start());
+    } else if (state == AppLifecycleState.resumed && _paused) {
+      _paused = false;
+      if (!_done && _state == _ScanState.scanning) unawaited(_start());
     }
   }
 
   Future<void> _start() async {
     final ok = await _camera.start(_onFrame);
     if (!mounted) {
+      await _camera.stop();
+      return;
+    }
+    if (_state != _ScanState.starting && _state != _ScanState.scanning) {
       await _camera.stop();
       return;
     }
@@ -208,6 +215,7 @@ class _ShareScannerScreenState extends ConsumerState<ShareScannerScreen>
     final text = await ref.read(qrDecoderProvider).decodeFile(path);
     if (!mounted) return;
     if (text == null) {
+      unawaited(_camera.stop());
       setState(() => _state = _ScanState.noCodeInPhoto);
       return;
     }

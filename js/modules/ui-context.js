@@ -6,9 +6,11 @@ Object.assign(NYM.prototype, {
         if (window.innerWidth <= 768) {
             document.addEventListener('touchstart', (e) => {
                 const touch = e.touches[0];
+                this.swipeStartX = null;
                 // Only track swipes starting from the left edge.
-                if (touch.clientX < 50) {
+                if (e.touches.length === 1 && touch.clientX < 50 && !this._scrollsSideways(e.target)) {
                     this.swipeStartX = touch.clientX;
+                    this._swipeStartY = touch.clientY;
                 }
             });
 
@@ -16,6 +18,11 @@ Object.assign(NYM.prototype, {
                 if (this.swipeStartX !== null) {
                     const touch = e.touches[0];
                     const swipeDistance = touch.clientX - this.swipeStartX;
+                    const drift = Math.abs(touch.clientY - this._swipeStartY);
+                    if (e.touches.length !== 1 || (Math.max(Math.abs(swipeDistance), drift) >= 10 && swipeDistance <= drift * 1.5)) {
+                        this.swipeStartX = null;
+                        return;
+                    }
 
                     if (swipeDistance > this.swipeThreshold) {
                         const listOpen = document.getElementById('sidebar').classList.contains('open');
@@ -26,10 +33,19 @@ Object.assign(NYM.prototype, {
                 }
             });
 
-            document.addEventListener('touchend', () => {
-                this.swipeStartX = null;
-            });
+            const endSwipe = () => { this.swipeStartX = null; };
+            document.addEventListener('touchend', endSwipe);
+            document.addEventListener('touchcancel', endSwipe);
         }
+    },
+
+    _scrollsSideways(target) {
+        for (let e = target; e && e.nodeType === 1 && e !== document.body; e = e.parentElement) {
+            if (e.scrollWidth <= e.clientWidth + 1) continue;
+            const o = getComputedStyle(e).overflowX;
+            if (o === 'auto' || o === 'scroll') return true;
+        }
+        return false;
     },
 
     closeSidebar() {
@@ -1758,8 +1774,6 @@ Object.assign(NYM.prototype, {
                 const file = e.target.files[0];
                 if (typeof this.sendFileOverMesh === 'function' && typeof this._mediaRoute === 'function' && this._mediaRoute() === 'mesh') {
                     this.sendFileOverMesh(file);
-                } else if (file.name.endsWith('.torrent') || file.type === 'application/x-bittorrent') {
-                    this.shareP2PFileTorrent(file);
                 } else {
                     this.shareP2PFile(file);
                 }

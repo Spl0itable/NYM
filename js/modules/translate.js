@@ -104,7 +104,7 @@ Object.assign(NYM.prototype, {
     _manualTrSourceFor(messageEl) {
         const contentEl = messageEl && messageEl.querySelector('.message-content');
         if (!contentEl) return null;
-        return this._manualTrPlainText(this._extractNonQuotedText(contentEl));
+        return this._manualTrPlainText(this._extractNonQuotedText(messageEl.querySelector('.message-content > .mt-original') || contentEl));
     },
 
     // Safe to call for every message on every render.
@@ -136,11 +136,8 @@ Object.assign(NYM.prototype, {
     _manualTrPlainText(content) {
         // Drop quoted blocks so they don't skew Google's language detection.
         let plainText = String(content || '').replace(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>/gi, ' ');
-        plainText = plainText.replace(/<[^>]+>/g, '');
-        plainText = plainText.split('\n').filter(line => !line.trim().startsWith('>')).join('\n').trim();
-        if (!plainText) return '';
-        // Strip trailing timestamp (e.g. "12:34 PM", "3:05 AM", "23:59").
-        return plainText.replace(/\s*\d{1,2}:\d{2}\s*(AM|PM)?\s*$/i, '').trim();
+        plainText = plainText.replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, '');
+        return plainText.split('\n').filter(line => !line.trim().startsWith('>')).join('\n').trim();
     },
 
     async translateMessage(content, messageId) {
@@ -165,8 +162,11 @@ Object.assign(NYM.prototype, {
         const live = () => !messageId || ((this._manualTranslations && this._manualTranslations.get(messageId)) || {}).req === req;
 
         // Loading state is recorded too so a mid-request rebuild shows "Translating...".
+        const firstRow = rowFor();
+        const shown = firstRow ? this._manualTrSourceFor(firstRow) : null;
+        const source = shown === null ? plainText : shown;
         const paint = (html) => {
-            this._recordManualTranslation(messageId, { lang: targetLang, source: plainText, html, req });
+            this._recordManualTranslation(messageId, { lang: targetLang, source, html, req });
             const row = rowFor();
             if (row) this._manualTrElement(row).innerHTML = html;
             return !!row;
@@ -547,21 +547,13 @@ Object.assign(NYM.prototype, {
 
     // The first-contact PM is translated on render into the app language (not the translate language).
     _isBotWelcomePM(message) {
-        return !!(message && message.isBot && typeof message.id === 'string'
-            && message.id.startsWith('nymbot-welcome-'));
+        return !!(message && !message.isOwn && typeof message.id === 'string'
+            && message.id.startsWith('nymbot-welcome'));
     },
 
     _maybeTranslateBotWelcomePM(messageEl, message) {
-        try {
-            if (!this._isBotWelcomePM(message) || !messageEl) return;
-            if (typeof this.translateBotWelcomeBubble !== 'function') return;
-            const contentEl = messageEl.querySelector('.message-content');
-            if (!contentEl) return;
-            const clone = contentEl.cloneNode(true);
-            clone.querySelectorAll('.bubble-time-inner').forEach((n) => n.remove());
-            const html = clone.innerHTML.trim();
-            if (html) this.translateBotWelcomeBubble(messageEl, html);
-        } catch (_) { }
+        if (!messageEl || !this._isBotWelcomePM(message)) return;
+        this.trackBotWelcome(messageEl, message.content, (t) => this._botFinishHtml(this.formatMessage(t), message));
     },
 
     retranslateVisibleMessages() {
@@ -573,81 +565,98 @@ Object.assign(NYM.prototype, {
         }, 150);
     },
 
-    // The premium welcome bypasses displayMessage, so translate it here into the app language.
-
-    async _translateHtmlSegment(segment, target) {
-        if (!segment || !segment.trim()) return segment;
-        const tokens = [];
-        const stash = (m) => { tokens.push(m); return `PLH${tokens.length - 1}PLH`; };
-        const shielded = String(segment)
-            .replace(/<code>[\s\S]*?<\/code>/gi, stash)  // literal commands (keep as-is)
-            .replace(/<\/?[a-z][^>]*>/gi, stash)         // other inline tags
-            .replace(/&[a-z#0-9]+;/gi, stash);           // html entities
-        if (!/\p{L}/u.test(shielded.replace(/PLH\d+PLH/g, ''))) return segment;
-        let out;
-        try {
-            const res = await this._doTranslate(shielded, target);
-            out = res && res.translatedText;
-        } catch (_) { return segment; }
-        if (!out || !out.trim()) return segment;
-        return out.replace(/PLH(\d+)PLH/g, (_, i) => tokens[+i] != null ? tokens[+i] : '');
+    _botWelcomeLine(line) {
+        const lead = (String(line).match(/^•\s*/) || [''])[0];
+        const body = String(line).slice(lead.length).trim();
+        return { lead, body: /\p{L}/u.test(body) ? body : '' };
     },
 
-    async _translateBotHtml(html, target) {
-        const segments = String(html).split('<br>');
-        const translated = await Promise.all(segments.map(seg => this._translateHtmlSegment(seg, target)));
-        return translated.join('<br>');
+    botWelcomeSources() {
+        const lines = [this._botFirstContactText(), this._botWelcomeText()].join('\n').split('\n');
+        return [...new Set(lines.map((l) => this._botWelcomeLine(l).body).filter(Boolean))];
     },
 
-    translateBotWelcomeBubble(el, originalHtml) {
-        try {
-            const lang = (typeof this.getUiLanguage === 'function' && this.getUiLanguage()) || '';
-            if (!lang || lang === 'en' || !el) return;
-            this._renderBotWelcomeTranslation(el, originalHtml, lang).catch(() => { });
-        } catch (_) { }
+    localizeBotWelcome(text, enqueue) {
+        const lang = this.getUiLanguage();
+        if (!lang || lang === 'en' || !text) return text;
+        const cache = this._i18nLoadCache(lang);
+        const missing = [];
+        const out = String(text).split('\n').map((line) => {
+            const { lead, body } = this._botWelcomeLine(line);
+            if (!body) return line;
+            const { key, tokens } = this._i18nMakeKey(body);
+            if (cache[key] == null) { missing.push(key); return line; }
+            const shown = this._i18nFill(cache[key], tokens).replace(/\s*\n\s*/g, ' ').trim();
+            if (!shown) return line;
+            return lead + (shown.split('**').length === body.split('**').length ? shown : shown.replace(/\*\*/g, ''));
+        }).join('\n');
+        if (enqueue && missing.length) this._i18nEnqueue(missing, 'hi', lang);
+        return out;
     },
 
-    async _renderBotWelcomeTranslation(el, originalHtml, lang) {
-        // Keyed by source too: two different welcomes share this cache.
-        const cache = this._botWelcomeI18n || (this._botWelcomeI18n = new Map());
-        const key = lang + '\u0000' + originalHtml;
-        if (!cache.has(key)) cache.set(key, await this._translateBotHtml(originalHtml, lang));
-        const translated = cache.get(key);
-        if (!translated || translated.trim() === originalHtml.trim()) return;
-        if (!el.isConnected || el._autoTr) return;
-        const contentEl = el.querySelector('.message-content');
+    trackBotWelcome(el, text, toHtml) {
+        el._botWelcome = { text, toHtml };
+        this._paintBotWelcome(el, true);
+    },
+
+    refreshBotWelcomes(enqueue) {
+        document.querySelectorAll('.message[data-message-id^="nymbot-welcome"]')
+            .forEach((el) => this._paintBotWelcome(el, enqueue));
+    },
+
+    _paintBotWelcome(el, enqueue) {
+        const w = el && el._botWelcome;
+        const contentEl = w && el.querySelector('.message-content');
         if (!contentEl) return;
-        const timeEl = contentEl.querySelector(':scope > .bubble-time-inner');
-
-        const origWrap = document.createElement('span');
-        origWrap.className = 'mt-original';
-        origWrap.style.display = 'none';
-        for (const n of Array.from(contentEl.childNodes)) {
-            if (n === timeEl) continue;
-            origWrap.appendChild(n);
+        const text = this.localizeBotWelcome(w.text, enqueue);
+        const shown = text === w.text ? '' : text;
+        let trans = contentEl.querySelector(':scope > .mt-translated');
+        const painted = trans ? w.shown : '';
+        let footer = el.querySelector(':scope > .message-autotr-footer');
+        if ((painted || '') === shown) {
+            if (trans) this._labelBotWelcomeToggle(footer, trans.style.display === 'none', false);
+            return;
         }
-        const transWrap = document.createElement('span');
-        transWrap.className = 'mt-translated';
-        transWrap.innerHTML = translated;
-        contentEl.insertBefore(transWrap, timeEl);
-        contentEl.insertBefore(origWrap, timeEl);
+        w.shown = shown;
+        let orig = contentEl.querySelector(':scope > .mt-original');
+        if (!shown) {
+            if (orig) orig.replaceWith(...orig.childNodes);
+            if (trans) trans.remove();
+            if (footer) footer.remove();
+            el.classList.remove('has-auto-translation');
+            return;
+        }
+        if (!trans) {
+            const timeEl = contentEl.querySelector(':scope > .bubble-time-inner');
+            trans = document.createElement('span');
+            trans.className = 'mt-translated';
+            orig = document.createElement('span');
+            orig.className = 'mt-original';
+            orig.style.display = 'none';
+            for (const n of Array.from(contentEl.childNodes)) if (n !== timeEl) orig.appendChild(n);
+            contentEl.insertBefore(trans, timeEl);
+            contentEl.insertBefore(orig, timeEl);
+            if (footer) footer.remove();
+            footer = document.createElement('div');
+            footer.className = 'message-autotr-footer';
+            footer.innerHTML = `<button type="button" class="autotr-toggle">${NYM_TRANSLATE_ICON_SVG}<span class="autotr-toggle-text"></span></button>`;
+            contentEl.after(footer);
+            footer.querySelector('.autotr-toggle').addEventListener('click', (e) => {
+                e.stopPropagation();
+                const hide = trans.style.display !== 'none';
+                trans.style.display = hide ? 'none' : '';
+                orig.style.display = hide ? '' : 'none';
+                this._labelBotWelcomeToggle(footer, hide, true);
+            });
+            el.classList.add('has-auto-translation');
+        }
+        trans.innerHTML = w.toHtml(shown);
+        this._labelBotWelcomeToggle(footer, trans.style.display === 'none', true);
+    },
 
-        const footer = document.createElement('div');
-        footer.className = 'message-autotr-footer';
-        footer.innerHTML = `<button type="button" class="autotr-toggle">${NYM_TRANSLATE_ICON_SVG}`
-            + `<span class="autotr-toggle-text">Show original</span></button>`;
-        contentEl.after(footer);
-        const btn = footer.querySelector('.autotr-toggle');
-        const txt = footer.querySelector('.autotr-toggle-text');
-        btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const showingTrans = transWrap.style.display !== 'none';
-            transWrap.style.display = showingTrans ? 'none' : '';
-            origWrap.style.display = showingTrans ? '' : 'none';
-            txt.textContent = showingTrans ? 'Show translation' : 'Show original';
-        });
-        el.classList.add('has-auto-translation');
-        el._autoTr = { lang, origWrap, transWrap, footer };
+    _labelBotWelcomeToggle(footer, showsOriginal, enqueue) {
+        const label = footer && footer.querySelector('.autotr-toggle-text');
+        if (label) label.textContent = this.localizeBotWelcome(showsOriginal ? 'Show the translated text' : 'Show the original text', enqueue);
     },
 
     updateTranslateInputBtn() {

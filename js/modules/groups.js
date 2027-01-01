@@ -4576,7 +4576,7 @@ Object.assign(NYM.prototype, {
             return `<div class="reactors-modal-user readers-modal-user" data-pubkey="${safePk}">
                 <img src="${avatarSrc}" class="readers-modal-avatar" data-avatar-pubkey="${safePk}" decoding="async" loading="lazy">
                 <span class="reactors-modal-nym">${window.NymSuffix.sqHtml(baseNym, suffix)}</span>
-                ${isYou ? '<span class="reactors-modal-you">you</span>' : ''}
+                ${isYou ? `<span class="reactors-modal-you">${this.escapeHtml(this.uiText('you'))}</span>` : ''}
             </div>`;
         }).join('');
 
@@ -4973,15 +4973,35 @@ Object.assign(NYM.prototype, {
 
     _groupCtxBannedRowHtml(pubkey) {
         const safePk = this._safePubkey(pubkey);
+        const unban = `<button type="button" class="group-ctx-unban" data-action="groupCtxUnban" data-pubkey="${safePk}">${this.escapeHtml(this.uiText('Unban'))}</button>`;
+        return `<div class="group-ctx-member banned" data-pubkey="${safePk}">${this._groupCtxAvatarHtml(pubkey)}<span class="group-ctx-member-name">${this._groupCtxNameHtml(pubkey)}</span>${unban}</div>`;
+    },
+
+    _groupCtxAvatarHtml(pubkey) {
+        if (this._maskOf(pubkey)) {
+            return `<img src="${this.escapeHtml((typeof this._maskedAvatar === 'function' ? this._maskedAvatar(pubkey) : ''))}" class="group-ctx-member-avatar" alt="" decoding="async" loading="lazy">`;
+        }
+        const ring = typeof this._ringPeek === 'function' ? this._ringPeek(pubkey) : '';
+        return `<img src="${this.escapeHtml(this.getAvatarUrl(pubkey))}" class="group-ctx-member-avatar${ring}" data-avatar-pubkey="${this._safePubkey(pubkey)}" alt="" decoding="async" loading="lazy">`;
+    },
+
+    _groupCtxNameHtml(pubkey) {
         const mask = this._maskOf(pubkey);
-        const baseNym = this.escapeHtml(mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey)));
-        const suffix = this.getPubkeySuffix(pubkey);
-        const nymHtml = window.NymSuffix.sqHtml(mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey)), suffix);
-        const avatar = mask
-            ? `<img src="${this.escapeHtml((typeof this._maskedAvatar === 'function' ? this._maskedAvatar(pubkey) : ''))}" class="group-ctx-member-avatar" alt="" decoding="async" loading="lazy">`
-            : `<img src="${this.escapeHtml(this.getAvatarUrl(pubkey))}" class="group-ctx-member-avatar" data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy">`;
-        const unban = `<button type="button" class="group-ctx-unban" data-action="groupCtxUnban" data-pubkey="${safePk}">Unban</button>`;
-        return `<div class="group-ctx-member banned">${avatar}<span class="group-ctx-member-name">${nymHtml}</span>${unban}</div>`;
+        const flair = mask || typeof this.getFlairForUser !== 'function' ? '' : (this.getFlairForUser(pubkey) || '');
+        const you = pubkey === this.pubkey ? `<span class="group-ctx-you">${this.escapeHtml(this.uiText('you'))}</span>` : '';
+        return `${window.NymSuffix.sqHtml(mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey)), this.getPubkeySuffix(pubkey))}${flair}${you}`;
+    },
+
+    _refreshGroupCtxFlair(pubkeys) {
+        const menu = document.getElementById('groupContextMenu');
+        if (!menu || !menu.classList.contains('active')) return;
+        menu.querySelectorAll('.group-ctx-member[data-pubkey]').forEach((row) => {
+            const pk = row.dataset.pubkey;
+            if (!pubkeys.has(pk)) return;
+            const name = row.querySelector('.group-ctx-member-name');
+            const html = this._groupCtxNameHtml(pk);
+            if (name && name.innerHTML !== html) name.innerHTML = html;
+        });
     },
 
     async groupCtxUnban(pubkey) {
@@ -4998,21 +5018,13 @@ Object.assign(NYM.prototype, {
         const safePk = this._safePubkey(pubkey);
         const mask = this._maskOf(pubkey);
         const baseNym = this.escapeHtml(mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey)));
-        const suffix = this.getPubkeySuffix(pubkey);
         const isSelf = pubkey === this.pubkey;
-        const roleBadge = this._isGroupOwner(groupId, pubkey)
-            ? '<span class="group-ctx-role owner">Owner</span>'
-            : this._isGroupAdmin(groupId, pubkey)
-                ? '<span class="group-ctx-role admin">Admin</span>'
-                : this._isGroupMod(groupId, pubkey)
-                    ? '<span class="group-ctx-role mod">Mod</span>'
-                    : '';
-        const avatar = mask
-            ? `<img src="${this.escapeHtml((typeof this._maskedAvatar === 'function' ? this._maskedAvatar(pubkey) : ''))}" class="group-ctx-member-avatar" alt="" decoding="async" loading="lazy">`
-            : `<img src="${this.escapeHtml(this.getAvatarUrl(pubkey))}" class="group-ctx-member-avatar" data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy">`;
-        const youTag = isSelf ? '<span class="group-ctx-you">you</span>' : '';
+        const role = this._isGroupOwner(groupId, pubkey) ? 'Owner'
+            : this._isGroupAdmin(groupId, pubkey) ? 'Admin'
+                : this._isGroupMod(groupId, pubkey) ? 'Mod' : '';
+        const roleBadge = role ? `<span class="group-ctx-role ${role.toLowerCase()}">${this.escapeHtml(this.uiText(role))}</span>` : '';
         const invitedTag = !isSelf && typeof this._gnBadge === 'function' ? this._gnBadge(groupId, pubkey, mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey))) : '';
-        return `<div class="group-ctx-member" data-action="groupCtxMemberClick" data-pubkey="${safePk}" data-nym="${baseNym}">${avatar}<span class="group-ctx-member-name ${typeof this._nickTint === 'function' ? this._nickTint(pubkey) : ''}">${window.NymSuffix.sqHtml(mask || this.stripPubkeySuffix(this.getNymFromPubkey(pubkey)), suffix)}${youTag}</span>${invitedTag}${roleBadge}</div>`;
+        return `<div class="group-ctx-member" data-action="groupCtxMemberClick" data-pubkey="${safePk}" data-nym="${baseNym}">${this._groupCtxAvatarHtml(pubkey)}<span class="group-ctx-member-name ${typeof this._nickTint === 'function' ? this._nickTint(pubkey) : ''}">${this._groupCtxNameHtml(pubkey)}</span>${invitedTag}${roleBadge}</div>`;
     },
 
     closeGroupContextMenu() {

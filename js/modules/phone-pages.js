@@ -435,7 +435,7 @@
         return !!(el && el.matches && el.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]'));
     }
 
-    function armScrollBlur(s) {
+    function armScrollBlur(s, when, anywhere) {
         var moved = false;
         var y0 = 0;
         s.addEventListener('touchstart', function (e) {
@@ -447,9 +447,9 @@
             if (t && Math.abs(t.clientY - y0) > 8) moved = true;
         }, { passive: true });
         s.addEventListener('scroll', function () {
-            if (!moved || !phone() || !listOpen()) return;
+            if (!moved || !when()) return;
             var a = document.activeElement;
-            if (editable(a) && s.contains(a)) a.blur();
+            if (editable(a) && (anywhere || s.contains(a))) a.blur();
         }, { passive: true, capture: true });
     }
 
@@ -862,9 +862,11 @@
             listWasOpen = listOpen();
             new MutationObserver(onListChange).observe(s, { attributes: true, attributeFilter: ['class'] });
             s.addEventListener('click', onSidebarClick, true);
-            armScrollBlur(s);
+            armScrollBlur(s, function () { return phone() && listOpen(); });
             armSwipeBack(s);
         }
+        var mesh = document.getElementById('meshPage');
+        if (mesh) armScrollBlur(mesh, function () { return !mesh.hidden; }, true);
         var layerQueued = false;
         var layerObs = new MutationObserver(function (records) {
             if (layerQueued) return;

@@ -39,6 +39,7 @@ import 'call_state.dart';
 import 'call_tuning.dart';
 import 'call_wake.dart';
 import 'mesh_voice_tunnel.dart';
+import 'proximity_setting.dart';
 
 class _Peer {
   _Peer({required this.pc, required this.nym});
@@ -219,6 +220,8 @@ class CallService {
     } catch (_) {}
     _ref.listen(appStateProvider, (_, _) => _dropGoneGroup());
     _ref.listen(appStateProvider, (_, _) => _withdrawBlockedWakes());
+    _ref.listen(callProximityProvider, (_, _) => _syncScreen(),
+        onError: (_, _) {});
     // Hydrate seen calls so a call already handled or relay-replayed isn't re-rung.
     unawaited(_hydrateSeenCalls());
   }
@@ -708,6 +711,7 @@ class CallService {
     _active = active;
     _chBegin(active, 'out', joiner);
     _startOngoing(active);
+    unawaited(_iceServers(callId));
     await _attachLocalPreview(stream);
     _send(joiner, {
       ...CallSignal.invite(
@@ -736,6 +740,7 @@ class CallService {
     inc.timeout?.cancel();
     _stopRingtone();
 
+    unawaited(_iceServers(inc.callId));
     final stream = await _getLocalMedia(inc.kind);
     if (_incoming != inc) {
       if (stream != null) _releaseStream(stream);
@@ -870,6 +875,7 @@ class CallService {
       return;
     }
     _setLeft(null);
+    unawaited(_iceServers(l.callId));
     final active = _ActiveCall(
       callId: l.callId,
       kind: camera ? CallKind.video : l.kind,
@@ -1450,7 +1456,7 @@ class CallService {
     _active = active;
     _chBegin(active, 'out', isGroup ? '' : targets.first);
     _startOngoing(active);
-    unawaited(_iceServers());
+    unawaited(_iceServers(callId));
     await _attachLocalPreview(stream);
 
     final invite = CallSignal.invite(
@@ -1964,7 +1970,6 @@ class CallService {
       unawaited(answer());
       return;
     }
-    unawaited(_iceServers());
     // Only fresh rings reach here, so no silent call rings.
     _startRingtone();
     inc.timeout = Timer(kCallRingTimeout, () {
@@ -2281,7 +2286,9 @@ class CallService {
     if (fakeMedia != null && peerConnectionFactory == null) return;
     if (TorRoute.enabled) return;
 
-    final config = <String, dynamic>{'iceServers': await _iceServers()};
+    final config = <String, dynamic>{
+      'iceServers': await _iceServers(ac.callId)
+    };
     if (_active != ac) return;
     final factory = peerConnectionFactory;
     final pc = factory != null
@@ -2457,12 +2464,43 @@ class CallService {
     });
   }
 
-  Future<List<Map<String, dynamic>>> _iceServers() async {
+  Future<void> _onRelaysRenewed(String callId) async {
+    final ac = _active;
+    if (ac == null || ac.callId != callId) return;
+    final servers = [
+      ...IceServers.servers,
+      ..._ref.read(callRelaysProvider).held(callId),
+    ];
+    for (final entry in ac.peers.entries.toList()) {
+      final peer = entry.value;
+      try {
+        await peer.pc.setConfiguration({'iceServers': servers});
+      } catch (_) {
+        continue;
+      }
+      if (peer.lost || !peer.connected) continue;
+      var relayed = false;
+      try {
+        relayed = linkIsRelayed([
+          for (final s in await peer.pc.getStats())
+            (id: s.id, type: s.type, values: s.values)
+        ]);
+      } catch (_) {}
+      if (_active != ac) return;
+      if (relayed && ac.peers[entry.key] == peer) {
+        await _makeOffer(entry.key, iceRestart: true);
+      }
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _iceServers(String callId) async {
     if (_mesh?.offline ?? false) return IceServers.servers;
+    if (TorRoute.enabled) return IceServers.servers;
     try {
-      final extra = await _ref
-          .read(callRelaysProvider)
-          .servers()
+      final relays = _ref.read(callRelaysProvider)
+        ..onRenewed = (id) => unawaited(_onRelaysRenewed(id));
+      final extra = await relays
+          .servers(callId)
           .timeout(const Duration(milliseconds: 1500));
       return [...IceServers.servers, ...extra];
     } catch (_) {
@@ -2653,7 +2691,11 @@ class CallService {
                 (e.videoOn != false &&
                     (e.stream?.getVideoTracks().isNotEmpty ?? false))));
     unawaited(p.setScreen(
-      nearEar: ac != null && !video && !ac.speakerOn && !ac.headset,
+      nearEar: ac != null &&
+          !video &&
+          !ac.speakerOn &&
+          !ac.headset &&
+          _ref.read(callProximityProvider),
       stayAwake: video,
     ));
   }
@@ -2872,6 +2914,9 @@ class CallService {
       }
     }
     _active = null;
+    try {
+      _ref.read(callRelaysProvider).drop();
+    } catch (_) {}
     _networkTimer?.cancel();
     _networkTimer = null;
     _stopOngoing();

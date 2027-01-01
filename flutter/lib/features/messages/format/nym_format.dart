@@ -12,6 +12,7 @@ import '../../ecash/cashu_token.dart';
 import '../../ecash/ecash_service.dart';
 import '../../zaps/ln_invoice.dart';
 import '../bitchat_verify.dart';
+import '../../emoji/emoji_data.dart' show kBuiltinEmoji;
 import 'discord_timestamp.dart';
 
 /// Characters that can trigger formatting; without any, the fast path applies.
@@ -480,93 +481,6 @@ class CallLinkChip extends InlineNode {
   final bool video;
   final String token;
 }
-
-// Built-in shortcode -> unicode emoji (common subset).
-
-const Map<String, String> kBuiltinEmoji = {
-  'smile': '😄',
-  'smiley': '😃',
-  'grin': '😁',
-  'laughing': '😆',
-  'joy': '😂',
-  'rofl': '🤣',
-  'sweat_smile': '😅',
-  'blush': '😊',
-  'slight_smile': '🙂',
-  'wink': '😉',
-  'heart_eyes': '😍',
-  'kissing_heart': '😘',
-  'yum': '😋',
-  'stuck_out_tongue': '😛',
-  'sunglasses': '😎',
-  'thinking': '🤔',
-  'neutral_face': '😐',
-  'expressionless': '😑',
-  'unamused': '😒',
-  'roll_eyes': '🙄',
-  'smirk': '😏',
-  'pensive': '😔',
-  'confused': '😕',
-  'cry': '😢',
-  'sob': '😭',
-  'angry': '😠',
-  'rage': '😡',
-  'tired_face': '😫',
-  'sleepy': '😪',
-  'sleeping': '😴',
-  'mask': '😷',
-  'dizzy_face': '😵',
-  'scream': '😱',
-  'flushed': '😳',
-  'fearful': '😨',
-  'cold_sweat': '😰',
-  'open_mouth': '😮',
-  'astonished': '😲',
-  'hushed': '😯',
-  'sweat': '😓',
-  'wave': '👋',
-  'raised_hand': '✋',
-  'ok_hand': '👌',
-  'thumbsup': '👍',
-  '+1': '👍',
-  'thumbsdown': '👎',
-  '-1': '👎',
-  'punch': '👊',
-  'fist': '✊',
-  'v': '✌️',
-  'clap': '👏',
-  'pray': '🙏',
-  'muscle': '💪',
-  'point_up': '☝️',
-  'point_down': '👇',
-  'point_left': '👈',
-  'point_right': '👉',
-  'heart': '❤️',
-  'broken_heart': '💔',
-  'sparkling_heart': '💖',
-  'fire': '🔥',
-  'star': '⭐',
-  'sparkles': '✨',
-  'zap': '⚡',
-  'boom': '💥',
-  'tada': '🎉',
-  'rocket': '🚀',
-  'eyes': '👀',
-  'skull': '💀',
-  'poop': '💩',
-  'ghost': '👻',
-  'robot': '🤖',
-  'wave2': '🌊',
-  'sun': '☀️',
-  'moon': '🌙',
-  'check': '✅',
-  'x': '❌',
-  'warning': '⚠️',
-  'question': '❓',
-  'exclamation': '❗',
-  '100': '💯',
-  'ok': '🆗',
-};
 
 class NymFormat {
   const NymFormat._();

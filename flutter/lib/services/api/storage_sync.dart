@@ -3386,6 +3386,12 @@ class StorageSync {
     return _signedWrite(req);
   }
 
+  Future<Map<String, dynamic>> callIce(String callTag) => _signedSend({
+        'action': 'call-ice',
+        'pubkey': _pubkey,
+        'call': callTag,
+      });
+
   Future<String?> fsSeal(String plaintext) async {
     final kems = await _pqSelfKeyCandidates();
     if (kems.isEmpty) return null;
@@ -3692,6 +3698,7 @@ class StorageSync {
         live.add(h);
       }
     }
+    final seen = {for (final h in holds) h.id};
     if (live.isEmpty) {
       holds.clear();
       return changed;
@@ -3702,9 +3709,8 @@ class StorageSync {
         if (verdicts[h.id] == 'hold' || verdicts[h.id] == 'retry') h,
     ];
     if (keep.length != live.length) changed = true;
-    holds
-      ..clear()
-      ..addAll(keep);
+    final kept = {for (final h in keep) h.id};
+    holds.removeWhere((h) => seen.contains(h.id) && !kept.contains(h.id));
     return changed;
   }
 

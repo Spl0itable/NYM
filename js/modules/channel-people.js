@@ -25,7 +25,7 @@
                 const status = this.getEffectiveUserStatus(pubkey);
                 if (status === 'hidden') return;
                 const group = pubkey !== this.pubkey && this.isFriend(pubkey) ? 'friends' : (status === 'away' ? 'away' : 'online');
-                out[group].push({ user, pubkey, effectiveStatus: status === 'away' ? 'away' : 'online', statusHidden: false, you: pubkey === this.pubkey, sortKey: this.parseNymFromDisplay(user.nym).toLowerCase() });
+                out[group].push({ user, pubkey, effectiveStatus: status === 'away' ? 'away' : 'online', statusHidden: false, sortKey: this.parseNymFromDisplay(user.nym).toLowerCase() });
                 out.total++;
             };
             this.users.forEach((user, pubkey) => {

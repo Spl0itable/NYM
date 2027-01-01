@@ -199,10 +199,7 @@ class ReactorsModal extends ConsumerWidget {
               const SizedBox(width: 6),
               Text(
                 tr('you'),
-                style: TextStyle(
-                  fontSize: 10,
-                  color: c.primary.withValues(alpha: 0.7),
-                ),
+                style: TextStyle(fontSize: 11, color: c.textDim),
               ),
             ],
           ],

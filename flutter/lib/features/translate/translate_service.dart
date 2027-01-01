@@ -172,16 +172,10 @@ class TranslateService {
 
   /// Strips `> ` quoted lines so only the user's own reply is translated.
   static String stripQuotes(String content) {
-    final lines = content
+    return content
         .split('\n')
         .where((l) => !l.trimLeft().startsWith('>'))
         .join('\n')
-        .trim();
-    // Strip a trailing timestamp like "12:34 PM" or "23:59".
-    return lines
-        .replaceAll(
-            RegExp(r'\s*\d{1,2}:\d{2}\s*(AM|PM)?\s*$', caseSensitive: false),
-            '')
         .trim();
   }
 }

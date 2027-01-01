@@ -502,14 +502,14 @@ class P2PService extends ChangeNotifier {
       }
       await dc.send(RTCDataChannelMessage.fromBinary(chunk));
       transfer.bytesSent += chunk.length;
-      notifyListeners();
+      _notifyProgress();
     }
 
     await Future<void>.delayed(const Duration(milliseconds: 100));
+    transfer.status = P2PStatus.complete;
     try {
       await dc.send(RTCDataChannelMessage(jsonEncode({'type': 'complete'})));
     } catch (_) {}
-    transfer.status = P2PStatus.complete;
     notifyListeners();
   }
 
@@ -574,6 +574,17 @@ class P2PService extends ChangeNotifier {
       transfer.message =
           '${pct.toStringAsFixed(1)}% • ${formatFileSize(speed.round())}/s';
     }
+    _notifyProgress();
+  }
+
+  DateTime _progressAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _notifyProgress() {
+    final now = DateTime.now();
+    if (now.difference(_progressAt).abs() < const Duration(milliseconds: 100)) {
+      return;
+    }
+    _progressAt = now;
     notifyListeners();
   }
 
@@ -599,6 +610,11 @@ class P2PService extends ChangeNotifier {
     }
     _updateStatus(transferId, P2PStatus.complete, 'Download complete!');
     _received.remove(transferId);
+    for (final id in _connections.keys
+        .where((id) => id.endsWith('-$transferId'))
+        .toList()) {
+      _cleanupConnection(id);
+    }
     final safeName = sanitizeDownloadFilename(offer.name);
     final handler = onDownloadReady;
     if (handler != null) {
@@ -791,6 +807,7 @@ class P2PService extends ChangeNotifier {
     if (t == null) return;
     t.status = status;
     t.message = message;
+    if (status == P2PStatus.error) _received.remove(transferId);
     notifyListeners();
   }
 

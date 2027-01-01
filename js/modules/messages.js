@@ -2278,8 +2278,6 @@ Object.assign(NYM.prototype, {
         // Restore a manual translation, since a re-render drops it and nothing re-issues it.
         if (typeof this._reapplyManualTranslation === 'function') this._reapplyManualTranslation(messageEl);
 
-        if (typeof this._maybeTranslateBotWelcomePM === 'function') this._maybeTranslateBotWelcomePM(messageEl, message);
-
         if (!this._bulkAppending && !this._suppressBubbleRewrap && !message.isHistorical &&
             this._isBubbleGroupedWithPrev(messageEl) &&
             document.body.classList.contains('chat-bubbles')) {
@@ -2384,6 +2382,7 @@ Object.assign(NYM.prototype, {
         } else {
             this._finalizeMessageContent(messageEl, message);
         }
+        if (typeof this._maybeTranslateBotWelcomePM === 'function') this._maybeTranslateBotWelcomePM(messageEl, message);
     },
 
     _attachMediaFallbacks(root) {
@@ -2644,6 +2643,7 @@ Object.assign(NYM.prototype, {
         tpl.innerHTML = formattedHtml;
         contentEl.insertBefore(tpl.content, boundary || null);
         this._finalizeMessageContent(messageEl, message);
+        if (typeof this._maybeTranslateBotWelcomePM === 'function') this._maybeTranslateBotWelcomePM(messageEl, message);
     },
 
     formatMessageWithQuotes(content, depth = 0, commonMark = false, quoted) {
@@ -2921,7 +2921,7 @@ Object.assign(NYM.prototype, {
             || document.getElementById('messagesContainer');
         const messageEl = document.createElement('div');
         messageEl.className = type === 'action' ? 'action-message' : 'system-message';
-        const shown = this.localizeCommandTokensIn(content);
+        const shown = this.localizeCommandTokensIn(content, html);
         if (named.length) {
             messageEl.dataset.people = named.join(',');
             messageEl._feedLine = { content: shown, html, names: this._feedNames(named, html) };
@@ -4026,7 +4026,7 @@ Object.assign(NYM.prototype, {
     },
 
     _botFinishHtml(html, message) {
-        const out = window.NymSuffix.dimHtml(this.localizeCommandTokensIn(html), '*');
+        const out = window.NymSuffix.dimHtml(this.localizeCommandTokensIn(html, true), '*');
         return message && message.thinking ? this._renderBotThinkingHtml(message.thinking) + out : out;
     },
 
@@ -4057,7 +4057,8 @@ Object.assign(NYM.prototype, {
                 icon: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="m12.87 15.07-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7 1.62-4.33L19.12 17h-3.24z"/></svg>',
                 run: (msgEl) => {
                     const messageId = msgEl.dataset.messageId;
-                    const content = msgEl.dataset.rawContent || msgEl.querySelector('.message-content')?.textContent.replace(/\d{1,2}:\d{2}\s*(AM|PM)?\s*$/i, '').trim();
+                    const shown = msgEl.querySelector('.message-content');
+                    const content = msgEl.dataset.rawContent || (shown ? this._extractNonQuotedText(shown) : '');
                     if (content) this.translateMessage(content, messageId);
                 }
             },

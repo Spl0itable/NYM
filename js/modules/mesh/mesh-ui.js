@@ -1344,6 +1344,8 @@
             const page = document.getElementById('meshPage');
             const main = document.querySelector('.main-content');
             if (!page || !main) return;
+            const typing = document.activeElement;
+            if (typing && typing.matches('input, textarea, [contenteditable="true"]')) typing.blur();
             if (!this._meshPageOpen) {
                 this._meshSavedActive = Array.from(document.querySelectorAll('#sidebar .channel-item.active, #sidebar .pm-item.active'));
                 this._meshSavedActive.forEach((el) => el.classList.remove('active'));

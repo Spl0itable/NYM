@@ -7,12 +7,9 @@ import 'package:pointycastle/export.dart'
         AEADParameters,
         AESEngine,
         GCMBlockCipher,
-        HMac,
-        KeyParameter,
-        PBKDF2KeyDerivator,
-        Pbkdf2Parameters,
-        SHA256Digest;
+        KeyParameter;
 
+import '../../core/crypto/pbkdf2.dart';
 import '../../core/utils/isolate_gate.dart';
 
 const String kBackupFormat = 'nymchat-backup';
@@ -20,7 +17,7 @@ const int kBackupVersion = 1;
 const String kBackupKdf = 'PBKDF2-SHA256';
 const int kBackupIterations = 600000;
 const String _aad = 'nymchat-backup:1';
-const int kBackupMinPassword = 8;
+const int kBackupMinPassword = 12;
 const int kBackupMaxFile = 5 * 1024 * 1024;
 const int _maxList = 5000;
 
@@ -209,9 +206,7 @@ bool backupPasswordOk(String password) =>
     password.runes.length >= kBackupMinPassword;
 
 Uint8List _key(String password, Uint8List salt) =>
-    (PBKDF2KeyDerivator(HMac(SHA256Digest(), 64))
-          ..init(Pbkdf2Parameters(salt, kBackupIterations, 32)))
-        .process(Uint8List.fromList(utf8.encode(password)));
+    pbkdf2Sha256Sync(utf8.encode(password), salt, kBackupIterations);
 
 GCMBlockCipher _cipher(bool forward, Uint8List key, Uint8List iv) =>
     GCMBlockCipher(AESEngine())

@@ -343,7 +343,7 @@ class _DuressSettingsModalState extends ConsumerState<DuressSettingsModal> {
   Future<void> _save(DuressStore store) async {
     if (_busy) return;
     if (_pin.text.length < DuressStore.pinMin) {
-      setState(() => _error = tr('Use at least 4 characters.'));
+      setState(() => _error = tr('Use at least 6 characters.'));
       return;
     }
     if (_pin.text != _pin2.text) {

@@ -3,12 +3,15 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 
 import '../../core/constants/storage_keys.dart';
+import '../../core/crypto/pbkdf2.dart';
 import '../../services/platform/background_refresh.dart';
 import '../../services/storage/key_value_store.dart';
 import '../../services/storage/secure_store.dart';
 import 'biometric_secret_store.dart';
+import 'unlock_guard.dart';
 
 /// The [SecureStore] subset the vault uses, so tests can inject an in-memory fake.
 abstract class SecureStoreLike {
@@ -31,22 +34,26 @@ class SecureStoreAdapter implements SecureStoreLike {
   Future<void> wipeAll() => _store.wipeAll();
 }
 
-/// Identity encryption at rest: PBKDF2-SHA256 (310k iterations) to AES-GCM-256, blobs `enc:v1:<b64 iv>:<b64 ct>` like the PWA.
+/// Identity encryption at rest: PBKDF2-SHA256 (600k iterations) to AES-GCM-256, blobs `enc:v1:<b64 iv>:<b64 ct>` like the PWA.
 class IdentityVault {
   IdentityVault(this._kv, this._secure,
-      {bool? escrow, BiometricSecretStore? biometric})
-      : _escrow = escrow ?? BackgroundRefreshService.isSupported,
+      {bool? escrow, BiometricSecretStore? biometric, UnlockGuard? guard})
+      : guard = guard ?? UnlockGuard(_kv),
+        _escrow = escrow ?? BackgroundRefreshService.isSupported,
         _biometric = biometric ?? PlatformBiometricSecretStore();
 
   final KeyValueStore _kv;
   final SecureStoreLike _secure;
   final bool _escrow;
   final BiometricSecretStore _biometric;
+  final UnlockGuard guard;
 
   static const String bioSecretName = 'nym_vault_bio_secret';
   static const String wrongPasswordOrPin = 'Wrong password or PIN. Try again.';
 
-  static const int _iterations = 310000;
+  static const int minLength = 6;
+  static const int _iterations = 600000;
+  static const int _legacyIterations = 310000;
   static const String _checkPlaintext = 'nymchat-vault-ok';
 
   /// Includes the post-quantum root, which must not sit in plaintext beside an encrypted nsec (PQ-ROOT-SPEC §5.3).
@@ -57,22 +64,26 @@ class IdentityVault {
   /// `'password'`, `'pin'`, or `'biometric'`.
   String get method => _kv.getString(StorageKeys.vaultMethod) ?? 'password';
 
-  static final _pbkdf2 = Pbkdf2(
-    macAlgorithm: Hmac.sha256(),
-    iterations: _iterations,
-    bits: 256,
-  );
   static final _aes = AesGcm.with256bits();
 
   /// Derived key kept after [enable]/[unlock] so later [secretSet] writes stay encrypted; cleared by [disable]/[reset].
   SecretKey? _sessionKey;
+
+  final ValueNotifier<bool> _short = ValueNotifier<bool>(false);
+
+  ValueListenable<bool> get shortPassword => _short;
+
+  Future<bool> replaceShortPassword(String next) async {
+    final key = _sessionKey;
+    return _short.value && key != null && await _rekey(key, next);
+  }
 
   /// Vault enabled and its session key is in memory.
   bool get isUnlocked => _sessionKey != null;
 
   static Future<bool> opens(String pin, String saltB64, String check) async {
     try {
-      final key = await _derive(pin, base64.decode(saltB64));
+      final key = await _deriveStored(pin, saltB64);
       return await _open(key, check) == _checkPlaintext;
     } catch (_) {
       return false;
@@ -83,9 +94,9 @@ class IdentityVault {
       String pin, Map<String, String> secrets) async {
     final rng = Random.secure();
     final salt = [for (var i = 0; i < 16; i++) rng.nextInt(256)];
-    final key = await _derive(pin, salt);
+    final key = await _derive(pin, salt, _iterations);
     return (
-      salt: base64.encode(salt),
+      salt: _storedSalt(salt),
       check: await _seal(key, _checkPlaintext),
       blobs: {
         for (final e in secrets.entries) e.key: await _seal(key, e.value),
@@ -93,19 +104,27 @@ class IdentityVault {
     );
   }
 
-  Future<SecretKey> _deriveKey(String password, List<int> salt) =>
-      _derive(password, salt);
-
   Future<String> _encrypt(SecretKey key, String plaintext) =>
       _seal(key, plaintext);
 
   Future<String> _decrypt(SecretKey key, String blob) => _open(key, blob);
 
-  static Future<SecretKey> _derive(String password, List<int> salt) {
-    return _pbkdf2.deriveKey(
-      secretKey: SecretKey(utf8.encode(password)),
-      nonce: salt,
-    );
+  static Future<SecretKey> _derive(
+          String password, List<int> salt, int iterations) async =>
+      SecretKey(await pbkdf2Sha256(utf8.encode(password), salt, iterations));
+
+  static String _storedSalt(List<int> salt) =>
+      '$_iterations:${base64.encode(salt)}';
+
+  static Future<SecretKey> _deriveStored(String password, String stored) {
+    final at = stored.indexOf(':');
+    final iterations =
+        at < 0 ? _legacyIterations : int.parse(stored.substring(0, at));
+    if (iterations < _legacyIterations || iterations > 10000000) {
+      throw const FormatException('bad salt');
+    }
+    return _derive(
+        password, base64.decode(stored.substring(at + 1)), iterations);
   }
 
   static Future<String> _seal(SecretKey key, String plaintext) async {
@@ -142,11 +161,11 @@ class IdentityVault {
       {required String method, required String password}) async {
     if (isEnabled) throw StateError('Encryption is already enabled.');
     final isBio = method == 'biometric';
-    if (!isBio && password.length < 4) {
-      throw ArgumentError('Choose a password or PIN of at least 4 characters.');
+    if (!isBio && password.length < minLength) {
+      throw ArgumentError('Choose a password or PIN of at least 6 characters.');
     }
     final salt = _randomBytes(16);
-    final key = await _deriveKey(password, salt);
+    final key = await _derive(password, salt, _iterations);
 
     for (final name in vaultKeys) {
       final cur = await _secure.get(name);
@@ -154,7 +173,7 @@ class IdentityVault {
       await _secure.set(name, await _encrypt(key, cur));
     }
 
-    await _kv.setString(StorageKeys.vaultSalt, base64.encode(salt));
+    await _kv.setString(StorageKeys.vaultSalt, _storedSalt(salt));
     // PIN persists as `'password'`; only biometric is distinct.
     await _kv.setString(
         StorageKeys.vaultMethod, isBio ? 'biometric' : 'password');
@@ -224,25 +243,30 @@ class IdentityVault {
   }
 
   /// Checks [password] against the stored check token without unlocking.
-  Future<bool> verifyPassword(String password) async {
+  Future<bool> verifyPassword(String password) async =>
+      await _verified(password) != null;
+
+  Future<SecretKey?> _verified(String password) async {
     try {
       final saltB64 = _kv.getString(StorageKeys.vaultSalt);
       final blob = _kv.getString(StorageKeys.vaultCheck);
-      if (saltB64 == null || blob == null) return false;
-      final key = await _deriveKey(password, base64.decode(saltB64));
-      final v = await _decrypt(key, blob);
-      return v == _checkPlaintext;
+      if (saltB64 == null || blob == null) return null;
+      final key = await _deriveStored(password, saltB64);
+      return await _decrypt(key, blob) == _checkPlaintext ? key : null;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
   /// Derives the key, verifies the check token, and returns decrypted secrets by name; throws on a wrong factor.
-  Future<Map<String, String>> unlock(String password) async {
+  Future<Map<String, String>> unlock(String password,
+      {bool known = false}) async {
     if (!isEnabled) return {};
     final saltB64 = _kv.getString(StorageKeys.vaultSalt);
     if (saltB64 == null) throw StateError('Vault metadata is corrupt.');
-    final key = await _deriveKey(password, base64.decode(saltB64));
+    final typed = method != 'biometric';
+    if (typed && !known) await guard.take();
+    final key = await _deriveStored(password, saltB64);
 
     final check = _kv.getString(StorageKeys.vaultCheck);
     if (check != null && check.startsWith('enc:v1:')) {
@@ -258,6 +282,10 @@ class IdentityVault {
     }
     // Retain the key for the session so post-boot secret writes stay encrypted.
     _sessionKey = key;
+    if (typed) {
+      await guard.clear();
+      _short.value = password.length < minLength;
+    }
     await _escrowBackgroundKey(key);
     final out = <String, String>{};
     for (final name in vaultKeys) {
@@ -270,20 +298,31 @@ class IdentityVault {
 
   Future<bool> changePassword(String current, String next) async {
     if (!isEnabled || method == 'biometric') return false;
-    if (next.length < 4) {
-      throw ArgumentError('Use at least 4 characters.');
+    if (next.length < minLength) {
+      throw ArgumentError('Use at least 6 characters.');
+    }
+    await guard.take();
+    final key = await _verified(current);
+    if (key == null) return false;
+    await guard.clear();
+    return _rekey(key, next);
+  }
+
+  Future<bool> _rekey(SecretKey oldKey, String next) async {
+    if (!isEnabled || method == 'biometric') return false;
+    if (next.length < minLength) {
+      throw ArgumentError('Use at least 6 characters.');
     }
     final saltB64 = _kv.getString(StorageKeys.vaultSalt);
     final check = _kv.getString(StorageKeys.vaultCheck);
     if (saltB64 == null || check == null) return false;
-    final oldKey = await _deriveKey(current, base64.decode(saltB64));
     try {
       if (await _decrypt(oldKey, check) != _checkPlaintext) return false;
     } catch (_) {
       return false;
     }
     final salt = _randomBytes(16);
-    final key = await _deriveKey(next, salt);
+    final key = await _derive(next, salt, _iterations);
     final before = <String, String?>{};
     final blobs = <String, String>{};
     for (final name in vaultKeys) {
@@ -297,7 +336,7 @@ class IdentityVault {
       for (final e in blobs.entries) {
         await _secure.set(e.key, e.value);
       }
-      await _kv.setString(StorageKeys.vaultSalt, base64.encode(salt));
+      await _kv.setString(StorageKeys.vaultSalt, _storedSalt(salt));
       await _kv.setString(StorageKeys.vaultCheck, newCheck);
     } catch (_) {
       for (final e in before.entries) {
@@ -312,6 +351,7 @@ class IdentityVault {
       rethrow;
     }
     _sessionKey = key;
+    _short.value = false;
     await _escrowBackgroundKey(key);
     return true;
   }
@@ -321,10 +361,11 @@ class IdentityVault {
     if (!isEnabled) return;
     final saltB64 = _kv.getString(StorageKeys.vaultSalt);
     if (saltB64 == null) throw StateError('Vault metadata is corrupt.');
-    final key = await _deriveKey(password, base64.decode(saltB64));
-    if (!await verifyPassword(password)) {
-      throw StateError('Re-authentication failed.');
-    }
+    final typed = method != 'biometric';
+    if (typed) await guard.take();
+    final key = await _verified(password);
+    if (key == null) throw StateError('Re-authentication failed.');
+    if (typed) await guard.clear();
     for (final name in vaultKeys) {
       final blob = await _secure.get(name);
       if (blob != null && blob.startsWith('enc:v1:')) {
@@ -332,6 +373,7 @@ class IdentityVault {
       }
     }
     _sessionKey = null; // Secrets are plaintext again.
+    _short.value = false;
     await clearBackgroundKey();
     await _clearMeta();
   }
@@ -339,6 +381,8 @@ class IdentityVault {
   /// Discards the vault and its encrypted secrets (forgotten-password escape hatch).
   Future<void> reset() async {
     _sessionKey = null;
+    _short.value = false;
+    await guard.clear();
     final wasBiometric = method == 'biometric';
     await clearBackgroundKey();
     for (final name in vaultKeys) {

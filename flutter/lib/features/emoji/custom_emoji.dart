@@ -77,7 +77,7 @@ CustomEmojiState loadCustomEmojiStateWith(String? Function(String key) read,
   void register(String? shortcode, String? url) {
     if (shortcode == null || url == null) return;
     if (!_rxShortcode.hasMatch(shortcode) || !_rxUrl.hasMatch(url) || isAvifUrl(url)) return;
-    if (kEmojiShortcodeMap.containsKey(shortcode.toLowerCase())) return;
+    if (kBuiltinEmoji.containsKey(shortcode.toLowerCase())) return;
     codeToUrl[shortcode] = url;
   }
 

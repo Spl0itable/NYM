@@ -6652,8 +6652,8 @@ class NostrController {
   void deliverCallSignal(Map<String, dynamic> rumor) =>
       _callSignalHandler?.call(rumor);
 
-  Future<Map<String, dynamic>?> callIceRelays() =>
-      (_api ??= ApiClient()).storageAction({'action': 'call-ice'});
+  Future<Map<String, dynamic>?> callIceRelays(String callTag) async =>
+      _storageSync?.callIce(callTag);
 
   void Function()? _callNetworkHandler;
 

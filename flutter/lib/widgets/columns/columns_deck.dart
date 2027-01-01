@@ -56,6 +56,7 @@ import '../chat/message_skeleton.dart';
 import '../../features/layout/info_dock.dart';
 import '../chat/typing_indicator.dart';
 import '../common/key_resizer.dart';
+import '../common/keyboard_dismiss.dart';
 import '../common/nym_avatar.dart';
 import '../context_menu/profile_badges.dart';
 import '../nym_icons.dart';
@@ -2259,6 +2260,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
         ..observe(n);
     }
     _keeper.observe(n);
+    hideKeyboardOnDrag(context, n);
     if (n.depth == 0) _dayFloat.observe(n);
     if ((n is ScrollUpdateNotification && n.dragDetails != null) ||
         n is UserScrollNotification) {

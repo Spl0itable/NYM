@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,6 +18,9 @@ import '../accounts/account_logic.dart';
 import '../i18n/i18n.dart';
 import '../i18n/language_select.dart';
 import '../i18n/localization_service.dart';
+import '../identity/key_backup/key_backup_reminder.dart';
+import '../identity/key_backup/key_backup_store.dart';
+import '../identity/nick_edit_modal.dart';
 import '../identity/setup_modal.dart';
 import '../identity/vault_settings_modal.dart';
 import '../notifications/background_catch_up.dart';
@@ -152,6 +156,8 @@ class _ShellWithTutorialState extends ConsumerState<_ShellWithTutorial> {
     // A new identity has nothing synced to wait for; any other waits so a tutorial seen on another device isn't shown again.
     if (widget.brandNew && !_tutorialSeen()) _startTutorial();
     unawaited(_startOnboardingWhenHydrated());
+    _shortPin.addListener(_shortPinChanged);
+    _shortPinChanged();
   }
 
   /// Canceled on dispose so a torn-down shell never leaves timers pending.
@@ -160,13 +166,38 @@ class _ShellWithTutorialState extends ConsumerState<_ShellWithTutorial> {
   Timer? _pqNoticeRetry;
   bool _pqNoticeShown = false;
   Timer? _encryptPromptDelay;
+  Timer? _oldBackupTimer;
+  Timer? _shortPinTimer;
+  late final ValueListenable<bool> _shortPin =
+      ref.read(identityVaultProvider).shortPassword;
+  bool _shortPinOpen = false;
+
+  void _shortPinChanged() {
+    _shortPinTimer?.cancel();
+    if (!_shortPin.value || _shortPinOpen) return;
+    _shortPinTimer = Timer(const Duration(seconds: 2), _askLongerPin);
+  }
+
+  Future<void> _askLongerPin() async {
+    if (!mounted || !_shortPin.value) return;
+    if (_showTutorial || !_screenClear()) {
+      _shortPinTimer = Timer(const Duration(seconds: 2), _askLongerPin);
+      return;
+    }
+    _shortPinOpen = true;
+    await VaultSettingsModal.openLonger(context);
+    _shortPinOpen = false;
+  }
 
   @override
   void dispose() {
+    _shortPin.removeListener(_shortPinChanged);
+    _shortPinTimer?.cancel();
     _tutorialDelay?.cancel();
     _pqNoticeDelay?.cancel();
     _pqNoticeRetry?.cancel();
     _encryptPromptDelay?.cancel();
+    _oldBackupTimer?.cancel();
     super.dispose();
   }
 
@@ -221,6 +252,7 @@ class _ShellWithTutorialState extends ConsumerState<_ShellWithTutorial> {
     _encryptPromptDelay = Timer(const Duration(milliseconds: 2500), () {
       if (mounted) unawaited(_maybePromptEncryptAtRest());
     });
+    _oldBackupTimer = Timer(const Duration(seconds: 6), _remindOldBackup);
 
     // Skip the post-quantum notice when the tutorial covers the same ground; dismissed, not deferred.
     if (!seen) {
@@ -342,12 +374,12 @@ class _ShellWithTutorialState extends ConsumerState<_ShellWithTutorial> {
     _encryptPromptShown = true;
     final ok = await showAppConfirm(
       context,
-      'You protect your identity key with encryption on another device. Set it '
-      "up on this device as well so your saved key can't be read without "
-      "unlocking. You'll choose a password, PIN, or passkey for this device.",
-      title: 'Protect your identity here too?',
-      okLabel: 'Set up',
-      cancelLabel: 'Not now',
+      tr('You protect your identity key with encryption on another device. Set it '
+          "up on this device as well so your saved key can't be read without "
+          "unlocking. You'll choose a password, PIN, or passkey for this device."),
+      title: tr('Protect your identity here too?'),
+      okLabel: tr('Set up'),
+      cancelLabel: tr('Not now'),
     );
     if (!mounted) return;
     if (ok) {
@@ -358,6 +390,25 @@ class _ShellWithTutorialState extends ConsumerState<_ShellWithTutorial> {
   }
 
   bool _encryptPromptShown = false;
+
+  Future<void> _remindOldBackup() async {
+    if (!mounted || ref.read(keyBackupStoresProvider).isEmpty) return;
+    final kv = ref.read(keyValueStoreProvider);
+    final me = ref.read(nostrControllerProvider).identity;
+    if (me?.privkey == null ||
+        kv.getString(StorageKeys.nostrLoginMethod) != 'nsec') {
+      return;
+    }
+    final reminder = KeyBackupReminder(kv);
+    if (!reminder.due(me!.pubkey)) return;
+    if (_showTutorial || !_screenClear()) {
+      _oldBackupTimer = Timer(const Duration(seconds: 5), _remindOldBackup);
+      return;
+    }
+    if (await reminder.ask(context, me.pubkey) && mounted) {
+      await NickEditModal.open(context);
+    }
+  }
 
   Future<void> _dismissTutorial() async {
     final kv = ref.read(keyValueStoreProvider);

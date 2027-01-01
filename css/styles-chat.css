@@ -661,9 +661,9 @@ body.theme-swap *::after {
 }
 
 .reactors-modal-you {
-    font-size: 10px;
-    color: var(--primary);
-    opacity: 0.7;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--text-dim);
 }
 
 .message-time {

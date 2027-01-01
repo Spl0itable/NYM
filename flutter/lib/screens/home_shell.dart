@@ -81,7 +81,11 @@ class HomeShellState extends ConsumerState<HomeShell>
   /// Pointer armed by a touch within 50px of an edge, or null.
   int? _edgeSwipePointer;
 
+  static const double _edgeSwipeSlop = 10;
+
   double _edgeSwipeStartX = 0;
+
+  double _edgeSwipeStartY = 0;
 
   /// The right edge drives the thread.
   bool _edgeSwipeFromRight = false;
@@ -424,26 +428,45 @@ class HomeShellState extends ConsumerState<HomeShell>
   /// Only a touch landing within 50px of an edge arms the gesture.
   void _edgePointerDown(PointerDownEvent e) {
     if (e.kind != PointerDeviceKind.touch) return;
-    if (_edgeSwipePointer != null) return;
+    if (_edgeSwipePointer != null) {
+      _edgeSwipePointer = null;
+      return;
+    }
     final width = MediaQuery.of(context).size.width;
     final fromRight = e.position.dx > width - 50;
     if (e.position.dx >= 50 && !fromRight) return;
     _edgeSwipePointer = e.pointer;
     _edgeSwipeStartX = e.position.dx;
+    _edgeSwipeStartY = e.position.dy;
     _edgeSwipeFromRight = fromRight;
+  }
+
+  bool _edgeScrolled(ScrollStartNotification n) {
+    if (n.dragDetails != null && n.metrics.axis == Axis.horizontal) {
+      _edgeSwipePointer = null;
+    }
+    return false;
   }
 
   /// Past the 50px threshold the drawer toggles (so it also closes), then tracking stops for this touch.
   void _edgePointerMove(PointerMoveEvent e) {
     if (e.pointer != _edgeSwipePointer) return;
+    final dx = e.position.dx - _edgeSwipeStartX;
+    final along = _edgeSwipeFromRight ? -dx : dx;
+    final across = (e.position.dy - _edgeSwipeStartY).abs();
+    if (math.max(dx.abs(), across) >= _edgeSwipeSlop &&
+        along <= across * 1.5) {
+      _edgeSwipePointer = null;
+      return;
+    }
     if (_edgeSwipeFromRight) {
-      if (_edgeSwipeStartX - e.position.dx > _sidebarSwipeThreshold) {
+      if (along > _sidebarSwipeThreshold) {
         _edgeSwipePointer = null;
         _swipeForward();
       }
       return;
     }
-    if (e.position.dx - _edgeSwipeStartX > _sidebarSwipeThreshold) {
+    if (along > _sidebarSwipeThreshold) {
       _edgeSwipePointer = null;
       if (_phone && _meshShown) {
         _meshBackToList();
@@ -937,7 +960,10 @@ class HomeShellState extends ConsumerState<HomeShell>
       onPointerMove: phone ? _edgePointerMove : null,
       onPointerUp: phone ? _edgePointerEnd : null,
       onPointerCancel: phone ? _edgePointerEnd : null,
-      child: stack,
+      child: NotificationListener<ScrollStartNotification>(
+        onNotification: _edgeScrolled,
+        child: stack,
+      ),
     );
   }
 }

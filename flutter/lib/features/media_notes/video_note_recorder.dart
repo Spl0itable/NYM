@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_theme_swap.dart';
 import '../i18n/i18n.dart';
+import 'media_note_files.dart';
 import 'media_notes.dart';
 
 class RecordedVideoNote {
@@ -82,6 +83,7 @@ class _VideoNoteRecorderState extends State<VideoNoteRecorder> {
   double _duration = 0;
   Timer? _tick;
   String? _path;
+  bool _sent = false;
   String? _error;
   bool _once = false;
 
@@ -130,6 +132,7 @@ class _VideoNoteRecorderState extends State<VideoNoteRecorder> {
     if (_phase == VideoNotePhase.recording) widget.onRecording?.call(false);
     _camera?.dispose();
     _review?.dispose();
+    if (!_sent) unawaited(MediaNoteFiles.deleteQuietly(_path));
     super.dispose();
   }
 
@@ -144,9 +147,12 @@ class _VideoNoteRecorderState extends State<VideoNoteRecorder> {
     try {
       await cam.startVideoRecording();
     } catch (_) {
-      setState(() => _error = tr(MediaNoteReasons.roundNoCamera));
+      if (mounted) {
+        setState(() => _error = tr(MediaNoteReasons.roundNoCamera));
+      }
       return;
     }
+    if (!mounted) return;
     _startedAt = DateTime.now();
     setState(() => _phase = VideoNotePhase.recording);
     widget.onRecording?.call(true);
@@ -166,6 +172,10 @@ class _VideoNoteRecorderState extends State<VideoNoteRecorder> {
     try {
       final file = await cam.stopVideoRecording();
       _path = file.path;
+      if (!mounted) {
+        await MediaNoteFiles.deleteQuietly(file.path);
+        return;
+      }
       final r = VideoPlayerController.file(File(file.path));
       await r.initialize();
       await r.setVolume(0);
@@ -184,6 +194,7 @@ class _VideoNoteRecorderState extends State<VideoNoteRecorder> {
   void _send() {
     final p = _path;
     if (p == null) return;
+    _sent = true;
     Navigator.of(context).pop(RecordedVideoNote(
       path: p,
       duration: _duration,
@@ -192,15 +203,7 @@ class _VideoNoteRecorderState extends State<VideoNoteRecorder> {
     ));
   }
 
-  void _close() {
-    final p = _path;
-    if (p != null) {
-      try {
-        File(p).deleteSync();
-      } catch (_) {}
-    }
-    Navigator.of(context).pop();
-  }
+  void _close() => Navigator.of(context).pop();
 
   @override
   Widget build(BuildContext context) {

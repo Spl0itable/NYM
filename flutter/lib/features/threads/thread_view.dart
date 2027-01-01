@@ -22,6 +22,7 @@ import '../chat_tools/chat_tools_ui.dart' show ChatToolsReader;
 import '../../widgets/chat/message_row.dart';
 import '../../widgets/chat/message_selection.dart';
 import '../../widgets/chat/typing_indicator.dart';
+import '../../widgets/common/keyboard_dismiss.dart';
 import '../../widgets/common/nym_label.dart';
 import '../../widgets/nym_icons.dart';
 import '../i18n/i18n.dart';
@@ -954,6 +955,7 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
             child: NotificationListener<ScrollNotification>(
             onNotification: (n) {
               _reader.observe(n);
+              hideKeyboardOnDrag(context, n);
               if (n.depth == 0 &&
                   (n is UserScrollNotification ||
                       (n is ScrollUpdateNotification && n.dragDetails != null))) {

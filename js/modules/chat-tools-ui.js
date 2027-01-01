@@ -681,14 +681,17 @@
             const list = this._keepOutboxLoad();
             if (!list.length) return;
             this._keepFlushing = true;
-            const left = [];
+            const idOf = (e) => [e.key, e.nid, !!e.kept, e.at].join('|');
+            const sent = new Set();
             try {
                 for (const e of list) {
-                    if (!(await this._publishKeep(e.key, e.nid, !!e.kept, e.at))) left.push(e);
+                    if (await this._publishKeep(e.key, e.nid, !!e.kept, e.at)) sent.add(idOf(e));
                 }
             } finally {
                 this._keepFlushing = false;
-                try { localStorage.setItem(KEEP_OUTBOX_KEY, JSON.stringify(left)); } catch (_) { }
+                if (sent.size) {
+                    try { localStorage.setItem(KEEP_OUTBOX_KEY, JSON.stringify(this._keepOutboxLoad().filter((e) => !sent.has(idOf(e))))); } catch (_) { }
+                }
             }
         },
 

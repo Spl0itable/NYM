@@ -497,7 +497,9 @@ class ChatToolsService {
     final list = keepOutbox();
     if (list.isEmpty) return;
     _flushing = true;
-    final left = <Map<String, dynamic>>[];
+    String idOf(Map<String, dynamic> e) =>
+        '${e['key']}|${e['nid']}|${e['kept'] == true}|${e['at']}';
+    final sent = <String>{};
     try {
       for (final e in list) {
         var ok = false;
@@ -507,11 +509,18 @@ class ChatToolsService {
         } catch (_) {
           ok = false;
         }
-        if (!ok) left.add(e);
+        if (ok) sent.add(idOf(e));
       }
     } finally {
       _flushing = false;
-      _prefs.write(ChatToolsKeys.keepOutbox, jsonEncode(left));
+      if (sent.isNotEmpty) {
+        _prefs.write(
+            ChatToolsKeys.keepOutbox,
+            jsonEncode([
+              for (final e in keepOutbox())
+                if (!sent.contains(idOf(e))) e,
+            ]));
+      }
     }
   }
 

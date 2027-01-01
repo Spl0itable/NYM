@@ -49,7 +49,7 @@ String backupProblemText(Object e) => switch (e) {
       BackupException(problem: BackupProblem.wrongPassword) =>
         tr('Wrong password, or the file is damaged.'),
       BackupException(problem: BackupProblem.shortPassword) =>
-        tr('Use at least 8 characters.'),
+        tr('Use at least 12 characters.'),
       _ => tr('Something went wrong. Please try again.'),
     };
 
@@ -179,7 +179,7 @@ class _BackupFileModalState extends ConsumerState<BackupFileModal> {
   Future<void> _export() async {
     if (_busy) return;
     if (!backupPasswordOk(_pw.text)) {
-      setState(() => _status = tr('Use at least 8 characters.'));
+      setState(() => _status = tr('Use at least 12 characters.'));
       return;
     }
     if (_pw.text != _pw2.text) {

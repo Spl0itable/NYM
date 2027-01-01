@@ -13,7 +13,7 @@
     box-shadow: none;
 }
 
-:is(.message-group-avatar img.avatar-bubble, .group-info-member .avatar-message, .pm-header-avatar .avatar-message, .cv-tab-icon .avatar-pm, .call-title-avatar, .call-mention-item .avatar-message, .user-item .avatar-user-list, .pm-item > .avatar-pm, .sb-frow > .avatar-pm, img.sr-row, .uh-avatar img, .shop-ring-sample-row).shop-ring {
+:is(.message-group-avatar img.avatar-bubble, .group-info-member .avatar-message, .group-ctx-member-avatar, .pm-header-avatar .avatar-message, .cv-tab-icon .avatar-pm, .call-title-avatar, .call-mention-item .avatar-message, .user-item .avatar-user-list, .pm-item > .avatar-pm, .sb-frow > .avatar-pm, img.sr-row, .uh-avatar img, .shop-ring-sample-row).shop-ring {
     --sr-w: calc(var(--sr-s, 28px) * 0.09);
     --sr-g: calc(var(--sr-s, 28px) * 0.03);
     border: 0;
@@ -96,6 +96,11 @@ img.sr-tiny.shop-ring {
 
 .group-info-member .avatar-message.shop-ring {
     --sr-s: 22px;
+}
+
+.group-ctx-member-avatar.shop-ring {
+    --sr-s: 30px;
+    --sr-fill: rgb(from var(--bg-tertiary) r g b);
 }
 
 .pm-header-avatar .avatar-message.shop-ring {
@@ -650,7 +655,7 @@ body.light-mode .shop-ring-prism {
 }
 
 @media (forced-colors: active) {
-    :is(.message-author .avatar-message, .me-message > .avatar-message, .nm-mention .avatar-message, .quote-author .avatar-message, .quote-preview-author .avatar-message, .input-mention .avatar-message, .typing-indicator-avatars img, .group-reader-avatar, .autocomplete-item .avatar-message, .notification-item-header > .avatar-message, .cv-col-icon .avatar-pm, img.sr-tiny, .shop-ring-sample-tiny).shop-ring, :is(.message-group-avatar img.avatar-bubble, .group-info-member .avatar-message, .pm-header-avatar .avatar-message, .cv-tab-icon .avatar-pm, .call-title-avatar, .call-mention-item .avatar-message, .user-item .avatar-user-list, .pm-item > .avatar-pm, .sb-frow > .avatar-pm, img.sr-row, .uh-avatar img, .shop-ring-sample-row).shop-ring, :is(.avatar-context, .call-tile-avatar, img.sr-profile, .shop-ring-sample-profile).shop-ring {
+    :is(.message-author .avatar-message, .me-message > .avatar-message, .nm-mention .avatar-message, .quote-author .avatar-message, .quote-preview-author .avatar-message, .input-mention .avatar-message, .typing-indicator-avatars img, .group-reader-avatar, .autocomplete-item .avatar-message, .notification-item-header > .avatar-message, .cv-col-icon .avatar-pm, img.sr-tiny, .shop-ring-sample-tiny).shop-ring, :is(.message-group-avatar img.avatar-bubble, .group-info-member .avatar-message, .group-ctx-member-avatar, .pm-header-avatar .avatar-message, .cv-tab-icon .avatar-pm, .call-title-avatar, .call-mention-item .avatar-message, .user-item .avatar-user-list, .pm-item > .avatar-pm, .sb-frow > .avatar-pm, img.sr-row, .uh-avatar img, .shop-ring-sample-row).shop-ring, :is(.avatar-context, .call-tile-avatar, img.sr-profile, .shop-ring-sample-profile).shop-ring {
         border: 1.5px solid CanvasText;
         padding: 0;
         background: none;

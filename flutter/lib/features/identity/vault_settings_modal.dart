@@ -15,6 +15,7 @@ import 'biometric_secret_store.dart';
 import 'identity_vault.dart';
 import '../../widgets/common/dialog_button.dart';
 import 'modal_chrome.dart';
+import 'unlock_guard.dart';
 
 final identityVaultProvider = Provider<IdentityVault>((ref) {
   return IdentityVault(
@@ -25,14 +26,24 @@ final identityVaultProvider = Provider<IdentityVault>((ref) {
 
 /// Identity encryption-at-rest settings: enable or disable, with a Password, PIN or Biometric factor.
 class VaultSettingsModal extends ConsumerStatefulWidget {
-  const VaultSettingsModal({super.key, this.forDuress = false});
+  const VaultSettingsModal(
+      {super.key, this.forDuress = false, this.longer = false});
 
   final bool forDuress;
+  final bool longer;
 
   static Future<void> open(BuildContext context) {
     return showNymSheet<void>(
       context,
       (_) => const VaultSettingsModal(),
+      barrierColor: Colors.black.withValues(alpha: 0.7),
+    );
+  }
+
+  static Future<void> openLonger(BuildContext context) {
+    return showNymSheet<void>(
+      context,
+      (_) => const VaultSettingsModal(longer: true),
       barrierColor: Colors.black.withValues(alpha: 0.7),
     );
   }
@@ -70,6 +81,7 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       _method = 'pin';
       if (ref.read(identityVaultProvider).isEnabled) _view = 'off';
     }
+    if (widget.longer) _view = 'longer';
     _checkBiometric();
   }
 
@@ -183,7 +195,7 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       child: CircularProgressIndicator(strokeWidth: 2, color: c.primary));
 
   Widget _enabledView(NymColors c, IdentityVault vault) {
-    if (_view == 'change') return _changeView(c, vault);
+    if (_view == 'change' || _view == 'longer') return _changeView(c, vault);
     if (_view == 'off') return _offView(c, vault);
     final isBio = vault.method == 'biometric';
     return Column(
@@ -225,17 +237,26 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
   }
 
   Widget _changeView(NymColors c, IdentityVault vault) {
+    final longer = _view == 'longer';
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _modalHeader(c, tr('Change password or PIN')),
+        _modalHeader(
+            c,
+            longer
+                ? tr('Choose a longer password or PIN')
+                : tr('Change password or PIN')),
         Text(
-          tr('Enter your current password or PIN, then choose a new one.'),
+          longer
+              ? tr('Your password or PIN has fewer than 6 characters, so it '
+                  'is easier to guess. Choose a new one with at least 6 '
+                  'characters to keep your identity safe on this device.')
+              : tr('Enter your current password or PIN, then choose a new one.'),
           style: TextStyle(color: c.textDim, fontSize: 13, height: 1.5),
         ),
         const SizedBox(height: 6),
-        _field(c, _cur, tr('Current password or PIN')),
+        if (!longer) _field(c, _cur, tr('Current password or PIN')),
         _field(c, _next, tr('New password or PIN')),
         _field(c, _next2, tr('Confirm'),
             last: true, onDone: () => _change(vault)),
@@ -243,8 +264,8 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
         const SizedBox(height: 24),
         DialogActions(
           children: [
-            ModalChrome.iconButton(
-                c, tr('Cancel'), () => Navigator.of(context).pop()),
+            ModalChrome.iconButton(c, longer ? tr('Not now') : tr('Cancel'),
+                () => Navigator.of(context).pop()),
             ModalChrome.sendButton(
               c,
               tr('Change'),
@@ -445,8 +466,8 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
     setState(() => _error = null);
     String password = '';
     if (_method != 'biometric') {
-      if (_pw.text.length < 4) {
-        setState(() => _error = tr('Use at least 4 characters.'));
+      if (_pw.text.length < IdentityVault.minLength) {
+        setState(() => _error = tr('Use at least 6 characters.'));
         return;
       }
       if (_pw.text != _pw2.text) {
@@ -486,11 +507,12 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
 
   Future<void> _change(IdentityVault vault) async {
     if (_busy) return;
+    final longer = _view == 'longer';
     String? problem;
-    if (_cur.text.isEmpty) {
+    if (!longer && _cur.text.isEmpty) {
       problem = tr('Enter your password or PIN.');
-    } else if (_next.text.length < 4) {
-      problem = tr('Use at least 4 characters.');
+    } else if (_next.text.length < IdentityVault.minLength) {
+      problem = tr('Use at least 6 characters.');
     } else if (_next.text != _next2.text) {
       problem = tr('The two entries do not match.');
     }
@@ -514,8 +536,14 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       return;
     }
     bool ok;
+    String? wait;
     try {
-      ok = await vault.changePassword(_cur.text, _next.text);
+      ok = longer
+          ? await vault.replaceShortPassword(_next.text)
+          : await vault.changePassword(_cur.text, _next.text);
+    } on UnlockWaitException catch (e) {
+      ok = false;
+      wait = e.toString();
     } catch (_) {
       ok = false;
     }
@@ -524,7 +552,10 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
       _cur.clear();
       setState(() {
         _busy = false;
-        _error = tr('Your current password or PIN is incorrect.');
+        if (longer) _view = 'change';
+        _error = longer
+            ? null
+            : wait ?? tr('Your current password or PIN is incorrect.');
       });
       return;
     }
@@ -567,7 +598,9 @@ class _VaultSettingsModalState extends ConsumerState<VaultSettingsModal> {
         _busy = false;
         _error = e is BiometricVaultException
             ? e.message
-            : isBio
+            : e is UnlockWaitException
+                ? e.toString()
+                : isBio
                 ? tr('Re-authentication failed. Encryption was not turned off.')
                 : tr('Your current password or PIN is incorrect.');
       });

@@ -359,7 +359,6 @@ class _ChannelPeoplePanelState extends ConsumerState<ChannelPeoplePanel> {
           textSize: textSize,
           onTap: () => _openPerson(u),
           onMenu: () => _openPerson(u),
-          showYou: true,
         ),
       if (all.length > limit)
         SidebarViewMoreButton(

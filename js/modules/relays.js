@@ -4930,17 +4930,19 @@ Object.assign(NYM.prototype, {
         try {
             const D = window.NymD1Cursor;
             const now = Date.now();
-            const keep = [];
-            for (const h of st.holds.slice()) {
+            const keep = new Set();
+            const held = st.holds.slice();
+            const seen = new Set(held.map((h) => h.id));
+            for (const h of held) {
                 if (this._decryptedWrapIds && this._decryptedWrapIds.has(h.id)) { changed = true; continue; }
                 if (now - h.since >= D.HOLD_MS) { changed = true; continue; }
                 try { await this.handleGiftWrapDM(h.ev, { fromD1: true }); } catch (_) { }
                 if (this._decryptedWrapIds && this._decryptedWrapIds.has(h.id)) { changed = true; continue; }
-                keep.push(h);
+                keep.add(h.id);
             }
             if (this._pmInboxCur === st) {
-                st.holds = keep;
-                if (!keep.length) st.heldSince = 0;
+                st.holds = st.holds.filter((h) => !seen.has(h.id) || keep.has(h.id));
+                if (!st.holds.length) st.heldSince = 0;
             }
         } finally {
             this._pmInboxRetrying = false;

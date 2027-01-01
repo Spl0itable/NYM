@@ -276,9 +276,35 @@ Object.assign(NYM.prototype, {
 
     // The returned value keeps PLH sentinels so token values can be filled back per instance.
     async _i18nTranslateOne(key, lang) {
+        const codes = [];
+        const shielded = key.replace(/`[^`\n]+`/g, (m) => { codes.push(m); return `PLH${899 + codes.length}PLH`; });
+        if (codes.length) {
+            if (!/\p{L}/u.test(shielded.replace(/PLH\d+PLH/g, ''))) return key;
+            const { translatedText } = await this._doTranslate(shielded, lang);
+            const out = this._i18nUnshieldCode(translatedText, codes);
+            if (out) return out;
+            const parts = await Promise.all(key.split(/(`[^`\n]+`)/).map(async (part, i) => {
+                if (i % 2 || !/\p{L}/u.test(part.replace(/PLH\d+PLH/g, ''))) return part;
+                const [, lead, body, trail] = part.match(/^(\s*)([\s\S]*?)(\s*)$/);
+                return lead + (await this._doTranslate(body, lang)).translatedText.trim() + trail;
+            }));
+            return parts.join('');
+        }
         const { translatedText } = await this._doTranslate(key, lang);
         if (!translatedText || !translatedText.trim()) return key;
         return translatedText;
+    },
+
+    _i18nUnshieldCode(text, codes) {
+        const seen = new Set();
+        let extra = false;
+        const out = String(text || '').replace(/PLH(9\d\d)PLH/g, (m, n) => {
+            const i = +n - 900;
+            if (codes[i] == null || seen.has(i)) { extra = true; return ''; }
+            seen.add(i);
+            return codes[i];
+        });
+        return !extra && seen.size === codes.length && out.trim() ? out : '';
     },
 
     // Background translation: on-screen strings go first at high priority, the rest fills in behind.
@@ -421,6 +447,7 @@ Object.assign(NYM.prototype, {
         for (const node of textNodes) this._i18nApplyTextNode(node, lang);
         for (const t of attrTargets) this._i18nApplyAttr(t, lang);
         this._i18nApplyBound(lang, false);
+        if (typeof this.refreshBotWelcomes === 'function') this.refreshBotWelcomes(false);
     },
 
     i18nBindAttr(el, attr, value) {
@@ -585,6 +612,7 @@ Object.assign(NYM.prototype, {
             this._i18nResetQueue();
             this._i18nRestoreAll();
             this._i18nApplyBound('', false);
+            if (typeof this.refreshBotWelcomes === 'function') this.refreshBotWelcomes(false);
             this._i18nUpdateIndicator();
             document.documentElement.setAttribute('lang', 'en');
             return;
@@ -620,6 +648,7 @@ Object.assign(NYM.prototype, {
             if (key && cache[key] == null) missing.add(key);
         }
         this._i18nApplyBound(lang, true);
+        if (typeof this.refreshBotWelcomes === 'function') this.refreshBotWelcomes(true);
 
         // On-screen modals first, then the tutorial, then the rest of the app.
         document.querySelectorAll('.modal.active').forEach((m) => {
@@ -635,6 +664,7 @@ Object.assign(NYM.prototype, {
                     this._i18nEnqueue(tutorialStrings.map(s => this._i18nKeyOf(s)), 'hi', lang);
                 }
             }
+            if (!seen && typeof this.botWelcomeSources === 'function') this.i18nPrioritize(this.botWelcomeSources());
         } catch (_) { }
 
         if (missing.size) this._i18nEnqueue([...missing], 'lo', lang);

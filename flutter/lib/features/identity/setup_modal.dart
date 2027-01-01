@@ -13,6 +13,7 @@ import '../../core/constants/relays.dart';
 import '../../core/constants/site_links.dart';
 import '../../core/constants/storage_keys.dart';
 import '../../core/crypto/key_format.dart' show normalizePrivkeyInput;
+import '../../core/crypto/keys.dart' show getPublicKeyHex, hexToBytes;
 import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
@@ -31,6 +32,7 @@ import 'deleted_notice.dart';
 import 'dev_nsec_modal.dart';
 import 'key_backup/key_backup_crypto.dart';
 import 'key_backup/key_backup_pq_restore.dart';
+import 'key_backup/key_backup_reminder.dart';
 import 'key_backup/key_backup_store.dart';
 import 'key_backup/key_backup_ui.dart';
 import 'key_backup/passkey_backup_service.dart';
@@ -38,6 +40,7 @@ import 'gate_buttons.dart';
 import 'nymchat_wordmark.dart';
 import 'nip46_service.dart';
 import 'setup_backdrop.dart';
+import 'unlock_guard.dart';
 import '../../widgets/common/nym_field.dart';
 import '../media_notes/profile_image.dart';
 import '../messages/avif.dart' show avifUploadRefusal;
@@ -361,10 +364,13 @@ class _SetupModalState extends ConsumerState<SetupModal> {
     // Accepts `nsec1…` or bare 64-char hex.
     if (normalizePrivkeyInput(input) == null) {
       final duress = ref.read(duressProvider);
-      if (duress != null &&
-          duress.duress.state.covered &&
-          await duress.duressTry(input)) {
-        return;
+      if (duress != null && duress.duress.state.covered) {
+        final guard =
+            UnlockGuard(ref.read(keyValueStoreProvider), slot: 'setup');
+        if (guard.waitSeconds == 0) {
+          await guard.take();
+          if (await duress.duressTry(input)) return;
+        }
       }
       if (!mounted) return;
       setState(() => _loginError =
@@ -408,6 +414,10 @@ class _SetupModalState extends ConsumerState<SetupModal> {
       await showAppAlert(
           context, tr('Invalid nsec key. Please check and try again.'));
       return;
+    }
+    if (restored.strong || restored.created) {
+      KeyBackupReminder(ref.read(keyValueStoreProvider))
+          .done(getPublicKeyHex(hexToBytes(restored.secretHex)));
     }
     if (restored.pqCode != null && !restored.created) {
       unawaited(restoreBackupPqCode(ctrl, restored));

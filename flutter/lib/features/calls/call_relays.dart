@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/nostr_controller.dart';
 
-final callRelaysProvider = Provider<CallRelays>((ref) => CallRelays(() =>
-    ref.read(nostrControllerProvider).callIceRelays()));
+final callRelaysProvider = Provider<CallRelays>((ref) => CallRelays((call) =>
+    ref.read(nostrControllerProvider).callIceRelays(call)));
 
 List<Map<String, dynamic>> parseIceRelays(Object? raw) {
   final out = <Map<String, dynamic>>[];
@@ -21,34 +25,82 @@ List<Map<String, dynamic>> parseIceRelays(Object? raw) {
   return out;
 }
 
+String callRelayTag(String callId) =>
+    sha256.convert(utf8.encode('nymchat-call:$callId')).toString();
+
 class CallRelays {
   CallRelays(this._fetch, {int Function()? now})
       : _now = now ?? (() => DateTime.now().millisecondsSinceEpoch);
 
-  static const int retryMs = 10 * 60 * 1000;
+  static const Duration retry = Duration(seconds: 30);
+  static const Duration offRetry = Duration(minutes: 10);
 
-  final Future<Map<String, dynamic>?> Function() _fetch;
+  final Future<Map<String, dynamic>?> Function(String callTag) _fetch;
   final int Function() _now;
+  String? _callId;
   List<Map<String, dynamic>> _servers = const [];
   int _until = 0;
+  int _next = 0;
+  Timer? _timer;
   Future<List<Map<String, dynamic>>>? _pending;
 
-  Future<List<Map<String, dynamic>>> servers() {
-    if (_now() < _until) return Future.value(_servers);
-    return _pending ??= _load().whenComplete(() => _pending = null);
+  void Function(String callId)? onRenewed;
+
+  List<Map<String, dynamic>> held(String callId) =>
+      _callId == callId && _now() < _until ? _servers : const [];
+
+  Future<List<Map<String, dynamic>>> servers(String callId) {
+    if (_callId != callId) {
+      drop();
+      _callId = callId;
+    }
+    final pending = _pending;
+    if (pending != null) return pending;
+    if (_now() < _next) return Future.value(held(callId));
+    late final Future<List<Map<String, dynamic>>> load;
+    load = _load(callId).whenComplete(() {
+      if (identical(_pending, load)) _pending = null;
+    });
+    return _pending = load;
   }
 
-  Future<List<Map<String, dynamic>>> _load() async {
+  void drop() {
+    _timer?.cancel();
+    _timer = null;
+    _pending = null;
+    _callId = null;
+    _servers = const [];
+    _until = 0;
+    _next = 0;
+  }
+
+  Future<List<Map<String, dynamic>>> _load(String callId) async {
+    final had = held(callId).isNotEmpty;
+    var found = const <Map<String, dynamic>>[];
+    var wait = retry;
     try {
-      final reply = await _fetch();
+      final reply = await _fetch(callRelayTag(callId));
+      if (_callId != callId) return const [];
       final ttl = reply?['ttl'];
-      _servers = parseIceRelays(reply?['iceServers']);
-      final keep = ttl is num ? (ttl * 500).toInt() : 0;
-      _until = _now() + (_servers.isEmpty || keep < retryMs ? retryMs : keep);
-    } catch (_) {
-      _servers = const [];
-      _until = _now() + 30000;
-    }
-    return _servers;
+      found = parseIceRelays(reply?['iceServers']);
+      if (found.isEmpty) {
+        wait = offRetry;
+      } else {
+        final life = ttl is num && ttl > 60 ? ttl.toInt() : 60;
+        wait = Duration(seconds: life ~/ 2);
+        _servers = found;
+        _until = _now() + (life - 30) * 1000;
+      }
+    } catch (_) {}
+    if (_callId != callId) return const [];
+    _next = _now() + wait.inMilliseconds;
+    _timer?.cancel();
+    _timer = Timer(wait, () {
+      if (_callId != callId) return;
+      _next = 0;
+      unawaited(servers(callId));
+    });
+    if (had && found.isNotEmpty) onRenewed?.call(callId);
+    return held(callId);
   }
 }

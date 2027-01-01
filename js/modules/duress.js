@@ -67,7 +67,7 @@
             const erase = !cur.decoy && target.decoy === N.DECOY_ERASE;
             const r = N.plan(idx, erase ? { type: 'decoyErase', id: target.id } : { type: 'switch', id: target.id, unread: cur.unread });
             if (!r.ok) return false;
-            if (!cur.decoy) await N.carryPut(PASS_ID, { id: target.id, key, at: Date.now() });
+            if (!cur.decoy) await N.carryPut(PASS_ID, { id: target.id, key, at: Date.now(), short: pin.length < PIN_MIN });
             for (const w of (this._acctWatchers || new Map()).values()) { try { w.stop(); } catch (_) { } }
             let res = null;
             try { res = await N.apply(r, idx, { before: () => N.freeze() }); } catch (_) { res = null; }
@@ -95,7 +95,7 @@
             let pass = null;
             try { pass = await N.carryTake(PASS_ID); } catch (_) { pass = null; }
             if (!pass || pass.id !== N.pageId || !pass.key || Math.abs(Date.now() - Number(pass.at)) > PASS_MS) return null;
-            return pass.key;
+            return pass;
         },
 
         async duressSetUp(o) {

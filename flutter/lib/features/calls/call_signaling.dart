@@ -16,13 +16,12 @@ enum CallKind {
 /// Call lifecycle for the UI; [ended] collapses back to [idle] for the next call.
 enum CallPhase { idle, ringing, incoming, connecting, active, ended }
 
-/// `'call-' + base36 random + base36 Date.now()`, like the PWA.
+/// `'call-' + 24 random hex + base36 Date.now()`, like the PWA.
 String genCallId([Random? rng]) {
-  final r = rng ?? Random();
-  // 11 base36 chars approximates JS `Math.random().toString(36).slice(2)`.
+  final r = rng ?? Random.secure();
   final buf = StringBuffer();
-  for (var i = 0; i < 11; i++) {
-    buf.write(r.nextInt(36).toRadixString(36));
+  for (var i = 0; i < 12; i++) {
+    buf.write(r.nextInt(256).toRadixString(16).padLeft(2, '0'));
   }
   final t = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
   return 'call-$buf$t';

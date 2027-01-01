@@ -27,14 +27,12 @@ class UserListItem extends ConsumerStatefulWidget {
     required this.textSize,
     required this.onTap,
     this.onMenu,
-    this.showYou = false,
   });
 
   final User user;
   final double textSize;
   final VoidCallback onTap;
   final VoidCallback? onMenu;
-  final bool showYou;
 
   @override
   ConsumerState<UserListItem> createState() => _UserListItemState();
@@ -102,7 +100,8 @@ class _UserListItemState extends ConsumerState<UserListItem> {
                   borderRadius: NymRadius.rxs,
                   border: Border.all(color: Colors.transparent, width: 1),
                 ),
-                child: Row(
+                child: LayoutBuilder(
+                  builder: (context, box) => Row(
                   children: [
                     SizedBox(
                       key: const ValueKey('sidebarLead'),
@@ -126,14 +125,6 @@ class _UserListItemState extends ConsumerState<UserListItem> {
                         ),
                       ),
                     ),
-                    if (widget.showYou && user.pubkey == selfPubkey) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        tr('you'),
-                        key: const ValueKey('userListYou'),
-                        style: TextStyle(color: c.textDim, fontSize: 11),
-                      ),
-                    ],
                     Consumer(
                       builder: (context, ref, _) => CosmeticNymBadges(
                         cosmetics: ref.watch(userCosmeticsProvider(user.pubkey)),
@@ -149,7 +140,16 @@ class _UserListItemState extends ConsumerState<UserListItem> {
                       const SizedBox(width: 2),
                       const FriendBadge(size: 13),
                     ],
+                    if (user.pubkey == selfPubkey && box.maxWidth >= 120) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        tr('you'),
+                        key: const ValueKey('userListYou'),
+                        style: TextStyle(color: c.textDim, fontSize: 11),
+                      ),
+                    ],
                   ],
+                  ),
                 ),
               ),
             ),

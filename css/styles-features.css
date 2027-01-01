@@ -6766,9 +6766,19 @@ body.light-mode .call-tile { box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12); }
     flex: 1;
     font-size: 14px;
     color: var(--text);
+    display: flex;
+    align-items: center;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+.group-ctx-member-name > .nym-sq {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+.group-ctx-member-name > :is(.flair-badge, .group-ctx-you) {
+    flex: none;
 }
 .group-ctx-you {
     margin-left: 6px;

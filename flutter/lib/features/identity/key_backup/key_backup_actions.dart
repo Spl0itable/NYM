@@ -33,10 +33,10 @@ String keyBackupHint({required bool passkeyOnly}) => passkeyOnly
     ? tr('Back up your key with a passkey so you can restore it on '
         'another device. Your key stays yours: the backup is encrypted, '
         'and only your passkey can unlock it.')
-    : tr('Back up your key, encrypted with a PIN, to your own cloud '
+    : tr('Back up your key, encrypted with a password, to your own cloud '
         'account so you can restore it on another device. Your key stays '
         "yours: Google and Apple only store an encrypted copy that they "
-        "can't read without your PIN.");
+        "can't read without your password.");
 
 class KeyBackupActions extends ConsumerWidget {
   const KeyBackupActions({super.key});

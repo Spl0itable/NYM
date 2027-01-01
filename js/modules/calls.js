@@ -1,7 +1,7 @@
 Object.assign(NYM.prototype, {
 
     _genCallId() {
-        return 'call-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        return 'call-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('') + Date.now().toString(36);
     },
 
     _nymForPubkey(pubkey) {
@@ -139,7 +139,6 @@ Object.assign(NYM.prototype, {
             return;
         }
 
-        this._warmCallRelays();
         this._callStarting = true;
         let stream;
         try { stream = await this._getLocalMedia(kind); } finally { this._callStarting = false; }
@@ -167,6 +166,7 @@ Object.assign(NYM.prototype, {
         this._watchLocalTracks(this.activeCall);
         if (typeof this._chBegin === 'function') this._chBegin(this.activeCall, 'out', isGroup ? '' : targets[0]);
 
+        this._warmCallRelays(callId);
         this._broadcastCallSignal(targets, { type: 'invite', callId, kind, isGroup, groupId, members: this.activeCall.members });
         if (!offline) this._ringWakes(targets);
         this._showCallOverlay();
@@ -520,7 +520,6 @@ Object.assign(NYM.prototype, {
             this.acceptCall();
             return;
         }
-        this._warmCallRelays();
         this._showIncomingCallUI();
         this._startRingtone();
         this.incomingCall.timeout = setTimeout(() => {
@@ -611,7 +610,9 @@ Object.assign(NYM.prototype, {
         if (inc.timeout) clearTimeout(inc.timeout);
         this._hideIncomingCallUI();
 
+        const relays = this._warmCallRelays(inc.callId);
         const stream = await this._getLocalMedia(inc.kind);
+        if (stream) await this._callRelaysSoon(relays);
         if (this.incomingCall !== inc) {
             if (stream) stream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } });
             return;
@@ -1055,7 +1056,13 @@ Object.assign(NYM.prototype, {
 
     _callIceServers() {
         const r = this._callRelays;
-        return r && Date.now() < r.until && r.list.length ? [...this.p2pIceServers, ...r.list] : this.p2pIceServers;
+        const ac = this.activeCall;
+        return r && ac && r.callId === ac.callId && r.list.length && Date.now() < r.until ? [...this.p2pIceServers, ...r.list] : this.p2pIceServers;
+    },
+
+    _callRelayTag(callId) {
+        const sum = window.NostrTools._sha256(new TextEncoder().encode('nymchat-call:' + callId));
+        return Array.from(sum, b => b.toString(16).padStart(2, '0')).join('');
     },
 
     _cleanCallRelays(list) {
@@ -1068,18 +1075,69 @@ Object.assign(NYM.prototype, {
         return out;
     },
 
-    _warmCallRelays() {
+    _warmCallRelays(callId) {
+        if (!callId || !this.connected || !this.pubkey || typeof this._storageApiRequest !== 'function') return Promise.resolve();
+        let r = this._callRelays;
+        if (!r || r.callId !== callId) {
+            this._dropCallRelays();
+            r = this._callRelays = { callId, list: [], until: 0, next: 0, loading: null, timer: null };
+        }
+        if (r.loading || Date.now() < r.next) return r.loading || Promise.resolve();
+        r.loading = (async () => {
+            const had = r.list.length > 0;
+            let wait = 30000;
+            try {
+                const d = await this._storageApiRequest('call-ice', { call: this._callRelayTag(callId) });
+                const list = this._cleanCallRelays(d && d.iceServers);
+                const ttl = Math.max(60, Number(d && d.ttl) || 0) * 1000;
+                wait = list.length ? ttl / 2 : 600000;
+                if (list.length) {
+                    r.list = list;
+                    r.until = Date.now() + ttl - 30000;
+                }
+            } catch (e) { }
+            r.loading = null;
+            r.next = Date.now() + wait;
+            if (this._callRelays !== r) return;
+            r.timer = setTimeout(() => {
+                r.next = 0;
+                if (this.activeCall && this.activeCall.callId === callId) this._warmCallRelays(callId);
+            }, wait);
+            const ac = this.activeCall;
+            if (!r.list.length || !ac || ac.callId !== callId) return;
+            ac.peers.forEach(entry => { try { entry.pc.setConfiguration({ iceServers: this._callIceServers() }); } catch (e) { } });
+            if (had) this._moveRelayedPeers(ac);
+        })();
+        return r.loading;
+    },
+
+    _callRelaysSoon(loading) {
+        return Promise.race([loading, new Promise(done => setTimeout(done, this._CALL_RELAYS_WAIT_MS))]);
+    },
+
+    _CALL_RELAYS_WAIT_MS: 1500,
+
+    _dropCallRelays() {
         const r = this._callRelays;
-        if ((r && Date.now() < r.until) || this._callRelaysLoading || !this.connected || typeof this._storageApiRequest !== 'function') return;
-        this._callRelaysLoading = this._storageApiRequest('call-ice', {}, false).then(d => {
-            const list = this._cleanCallRelays(d && d.iceServers);
-            const keep = list.length ? Math.max(600000, (Number(d.ttl) || 0) * 500) : 600000;
-            this._callRelays = { list, until: Date.now() + keep };
-            if (!list.length || !this.activeCall) return;
-            this.activeCall.peers.forEach(entry => { try { entry.pc.setConfiguration({ iceServers: this._callIceServers() }); } catch (e) { } });
-        }).catch(() => {
-            this._callRelays = { list: [], until: Date.now() + 30000 };
-        }).finally(() => { this._callRelaysLoading = null; });
+        if (r && r.timer) clearTimeout(r.timer);
+        this._callRelays = null;
+    },
+
+    async _moveRelayedPeers(ac) {
+        for (const [pk, entry] of Array.from(ac.peers.entries())) {
+            if (entry.lost || entry.pc.connectionState !== 'connected' || typeof entry.pc.getStats !== 'function') continue;
+            let relayed = false;
+            try {
+                const report = await entry.pc.getStats();
+                report.forEach(v => {
+                    if (v.type !== 'candidate-pair' || !v.nominated || (v.state && v.state !== 'succeeded')) return;
+                    const local = report.get(v.localCandidateId);
+                    if (local && local.candidateType === 'relay') relayed = true;
+                });
+            } catch (e) { }
+            if (this.activeCall !== ac) return;
+            if (relayed) this._makeOffer(pk, { iceRestart: true });
+        }
     },
 
     async _holdCallScreen(on) {
@@ -1324,6 +1382,7 @@ Object.assign(NYM.prototype, {
             if (ac.screenStream) ac.screenStream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } });
         }
         this.activeCall = null;
+        this._dropCallRelays();
         this._stopRingtone();
         this._stopRingback();
         this._hideCallOverlay();
@@ -1384,7 +1443,11 @@ Object.assign(NYM.prototype, {
         const camera = want === 'video' || want === 'audio' ? want === 'video' : r.kind === 'video';
         this._callStarting = true;
         let stream;
-        try { stream = await this._getLocalMedia(camera ? 'video' : 'audio'); } finally { this._callStarting = false; }
+        const relays = this._warmCallRelays(r.callId);
+        try {
+            stream = await this._getLocalMedia(camera ? 'video' : 'audio');
+            if (stream) await this._callRelaysSoon(relays);
+        } finally { this._callStarting = false; }
         if (!stream) return;
         if (this.activeCall || this.incomingCall || this._leftGroupCall !== r) {
             stream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } });

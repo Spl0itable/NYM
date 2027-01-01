@@ -637,7 +637,7 @@ Object.assign(NYM.prototype, {
             return `<div class="reactors-modal-user poll-voters-row" data-pubkey="${pubkey}">
                 <img src="${this.escapeHtml(avatar)}" class="poll-voter-avatar" data-avatar-pubkey="${sk}" alt="" decoding="async" loading="lazy">
                 <span class="reactors-modal-nym">${window.NymSuffix.sqHtml(nym, suffix)}</span>
-                ${isYou ? '<span class="reactors-modal-you">you</span>' : ''}
+                ${isYou ? `<span class="reactors-modal-you">${this.escapeHtml(this.uiText('you'))}</span>` : ''}
                 <span class="poll-voters-choice">${this.escapeHtml(choice)}</span>
             </div>`;
         }).join('');

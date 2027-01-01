@@ -237,9 +237,13 @@ Object.assign(NYM.prototype, {
     },
 
     // Rewrite canonical tokens in rendered text so shown names match what the app accepts.
-    localizeCommandTokensIn(text) {
+    localizeCommandTokensIn(text, html) {
         const maps = this._cmdI18nMaps();
         if (!maps || !text) return text;
+        if (html) {
+            return String(text).replace(/<[a-z\/!](?:"[^"]*"|'[^']*'|[^'">])*>|(?:[^<]|<(?![a-z\/!]))+/gi,
+                (part) => /^<[a-z\/!]/i.test(part) ? part : this.localizeCommandTokensIn(part));
+        }
         return String(text).replace(/(^|[\s(<>`*_;])([/?])([a-z0-9]{3,})\b/gi, (whole, lead, prefix, name) => {
             const local = maps.local.get(prefix + name.toLowerCase());
             return local ? lead + local : whole;

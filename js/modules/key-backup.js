@@ -1,7 +1,10 @@
 (function () {
     'use strict';
 
-    const FORMAT = 'nym-key-backup-v1';
+    const FORMAT = 'nym-key-backup-v2';
+    const SEALED_RE = /^nymbk2\.([0-9a-f]{32})\.([A-Za-z0-9+/=]+)$/;
+    const PASSWORD_MIN = 12;
+    const PASSWORD_MAX = 128;
     const CONTEXTS = { google: 'nym-google-backup', apple: 'nym-apple-backup' };
     const ITERATIONS = 600000;
     const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
@@ -12,6 +15,8 @@
     const UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
     const NAME_RE = /^nym_bk_[0-9a-f-]{36}\.bin$/;
     const LIMIT_KEY = 'nym_key_backup_failures';
+    const STRONG_KEY = 'nym_key_backup_strong';
+    const REMIND_MS = 3 * 86400000;
     const MAX_DELAY_S = 300;
     const CLOUDKIT = {
         SCRIPT_URL: 'https://cdn.apple-cloudkit.com/ck/2/cloudkit.js',
@@ -54,6 +59,19 @@
         return typeof pin === 'string' && /^[0-9]{4,8}$/.test(pin);
     }
 
+    function longEnough(password) {
+        if (typeof password !== 'string') return false;
+        const n = [...password].length;
+        return n >= PASSWORD_MIN && n <= PASSWORD_MAX;
+    }
+
+    function passwordProblem(password) {
+        if (!longEnough(password)) return S.passwordFormat;
+        if (/^\p{Nd}+$/u.test(password)) return S.passwordDigits;
+        if (new Set(password).size < 5) return S.passwordSame;
+        return '';
+    }
+
     function nip44() {
         const tools = window.NostrTools;
         if (!tools || !tools.nip44 || !tools.nip44.v2) throw new BackupError('crypto');
@@ -67,7 +85,7 @@
     }
 
     async function deriveBackupKey(pin, salt) {
-        if (!validPin(pin)) throw new BackupError('pin');
+        if (!validPin(pin) && !longEnough(pin)) throw new BackupError('pin');
         const base = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
         const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: ITERATIONS }, base, 256);
         return new Uint8Array(bits);
@@ -130,6 +148,18 @@
         const b = parseBundle(text);
         if (!b) return null;
         return { secret: fromHex(b.skHex), pq: b.pq };
+    }
+
+    function splitSealed(payload) {
+        const m = SEALED_RE.exec(String(payload || '').trim());
+        return m ? { salt: m[1], body: m[2] } : null;
+    }
+
+    async function sealBackup(secretKey, pq, password) {
+        if (passwordProblem(password)) throw new BackupError('password');
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const key = await deriveBackupKey(password, salt);
+        try { return 'nymbk2.' + toHex(salt) + '.' + encryptBundle(secretKey, pq, key); } finally { wipe(key); }
     }
 
     function decryptSecret(payload, key) {
@@ -462,10 +492,31 @@
         return out;
     }
 
-    function matchBackups(backups, key) {
+    function countOld(backups) {
+        return backups.filter((b) => !splitSealed(b.payload)).length;
+    }
+
+    async function openBackups(backups, secret, oldSalt) {
+        const keys = new Map();
+        try {
+            if (validPin(secret)) {
+                const old = backups.filter((b) => !splitSealed(b.payload));
+                if (!old.length) return [];
+                keys.set('', await deriveBackupKey(secret, oldSalt));
+                return matchBackups(old, () => keys.get(''));
+            }
+            const sealed = backups.map((b) => ({ b, s: splitSealed(b.payload) })).filter((x) => x.s);
+            for (const { s } of sealed) if (!keys.has(s.salt)) keys.set(s.salt, await deriveBackupKey(secret, fromHex(s.salt)));
+            return matchBackups(sealed.map(({ b, s }) => Object.assign({}, b, { payload: s.body, salt: s.salt })), (b) => keys.get(b.salt));
+        } finally {
+            keys.forEach(wipe);
+        }
+    }
+
+    function matchBackups(backups, keyOf) {
         const byPubkey = new Map();
         for (const b of backups) {
-            const opened = decryptBundle(b.payload, key);
+            const opened = decryptBundle(b.payload, keyOf(b));
             if (!opened) continue;
             const secret = opened.secret;
             const pubkey = pubkeyOf(secret);
@@ -522,16 +573,43 @@
         encrypting: 'Encrypting…',
         signingIn: 'Signing in…',
         removing: 'Removing backups…',
-        unlockTitle: 'Unlock your backup',
-        unlockText: 'Enter the PIN you chose when you backed up your key to Google.',
-        createTitle: 'Choose a backup PIN',
-        createText: 'Your key stays yours. Google only stores an encrypted copy, which it can\'t read without your PIN.',
-        createWarning: 'Your PIN can\'t be recovered. If you forget it, the backup can\'t be opened. Anyone who has both your Google account and your PIN can get your key.',
+        unlockTitle: 'Open your backup',
+        unlockText: 'Enter the password you chose when you backed up your key to Google.',
+        unlockOldText: 'Enter the PIN you chose when you backed up your key to Google.',
+        unlockEitherText: 'Enter the password you chose when you backed up your key to Google, or the PIN of an older backup.',
+        createTitle: 'Choose a backup password',
+        createText: 'Your key stays yours. Google only stores an encrypted copy, which it can\'t read without your password.',
+        createWarning: 'Your password can\'t be recovered. If you forget it, the backup can\'t be opened. Anyone who has both your Google account and your password can get your key.',
         pinPlaceholder: 'PIN (4 to 8 digits)',
-        pinAgainPlaceholder: 'Enter the PIN again',
+        passwordPlaceholder: 'Password',
+        newPasswordPlaceholder: 'Password (at least 12 characters)',
+        passwordAgainPlaceholder: 'Enter the password again',
+        eitherPlaceholder: 'Password or old PIN',
         pinFormat: 'Use 4 to 8 digits.',
-        pinMismatch: 'The PINs don\'t match.',
+        passwordFormat: 'Use 12 to 128 characters. A few unrelated words work well.',
+        passwordDigits: 'Use letters or words too, not only digits.',
+        passwordSame: 'Use more than a few different characters.',
+        eitherFormat: 'Enter the whole password, or the 4 to 8 digits of the old PIN.',
+        passwordMismatch: 'The passwords don\'t match.',
         wrongPin: 'Wrong PIN',
+        wrongPassword: 'Wrong password',
+        upgradeTitle: 'Choose a longer password',
+        upgradeText: 'This backup is locked with a short PIN, which someone who gets into your Google account could guess. Choose a password to lock it again. The old copy is then deleted.',
+        upgrade: 'Re-encrypt',
+        upgradeFailedTitle: 'Backup not updated yet',
+        upgradeFailed: 'Your key opened, but the backup couldn\'t be locked again with the new password. You\'ll be signed in now. Back up again from View or Edit Nym\'s Details, or your old PIN stays the only lock on it.',
+        oldLeftTitle: 'Delete the old backup',
+        oldLeftText: 'Your Google account still holds a backup locked with a short PIN. Enter that PIN to delete the old copies of this key.',
+        oldForgotTitle: 'Delete without the PIN?',
+        oldForgotOne: 'Nymchat can\'t tell which key the old backup holds without its PIN. Delete it only if you don\'t need it: if it holds another key, that copy is gone for good.',
+        oldForgotMany: 'Nymchat can\'t tell which keys the {n} old backups hold without their PIN. Delete them only if you don\'t need them: if they hold another key, those copies are gone for good.',
+        skip: 'Skip',
+        keep: 'Keep',
+        remindTitle: 'Replace your old key backup',
+        remindText: 'If you backed up your key to Google or Apple with a PIN, replace that backup now. Someone who gets into your account could guess a PIN that short. Backups now use a password of at least 12 characters.',
+        remindGo: 'Replace it',
+        remindLater: 'Not now',
+        remindNone: 'I have no backup with a PIN',
         waitOne: 'Too many attempts. Try again in a second.',
         wait: 'Too many attempts. Try again in {n} seconds.',
         unlock: 'Unlock',
@@ -539,16 +617,18 @@
         cancel: 'Cancel',
         ok: 'OK',
         pickTitle: 'Choose an identity',
-        pickText: 'More than one key opened with this PIN. Choose the one to sign in with.',
+        pickText: 'More than one key opened. Choose the one to sign in with.',
         replaceTitle: 'Replace backup',
-        replaceText: 'This key already has a backup in your Google account. Replace it with a new one protected by this PIN?',
+        replaceText: 'This key already has a backup in your Google account. Replace it with a new one protected by this password?',
         replace: 'Replace',
         backedUpTitle: 'Backed up',
-        backedUpText: 'Your key is backed up to your Google account. To restore it on another device, choose Continue with Google and enter your PIN.',
-        backedUpPqText: 'Your key and your post-quantum recovery code are backed up to your Google account. To restore them on another device, choose Continue with Google and enter your PIN.',
+        backedUpText: 'Your key is backed up to your Google account. To restore it on another device, choose Continue with Google and enter your password.',
+        backedUpPqText: 'Your key and your post-quantum recovery code are backed up to your Google account. To restore them on another device, choose Continue with Google and enter your password.',
         removeTitle: 'Remove Google backups',
-        removeText: 'Enter your backup PIN to find this key\'s backups.',
-        removeNone: 'No backups of this key opened with that PIN.',
+        removeText: 'Enter your backup password to find this key\'s backups.',
+        removeOldText: 'Enter your backup PIN to find this key\'s backups.',
+        removeEitherText: 'Enter your backup password, or the PIN of an older backup, to find this key\'s backups.',
+        removeNone: 'No backups of this key opened with that.',
         removeEmpty: 'There are no Nymchat key backups in this Google account.',
         removeOne: 'Delete this key\'s backup from your Google account?',
         removeMany: 'Delete {n} backups of this key from your Google account?',
@@ -572,12 +652,16 @@
         connecting: 'Connecting to Apple…',
         signInTitle: 'Sign in with Apple',
         signInText: 'Apple\'s sign-in opens in a new window. Your Apple Account password goes only to Apple, and Nymchat is told only an ID for your iCloud, never your email or name.',
-        unlockText: 'Enter the PIN you chose when you backed up your key to Apple.',
-        createText: 'Your key stays yours. Apple only stores an encrypted copy, which it can\'t read without your PIN.',
-        createWarning: 'Your PIN can\'t be recovered. If you forget it, the backup can\'t be opened. Anyone who has both your Apple account and your PIN can get your key.',
-        replaceText: 'This key already has a backup in your Apple account. Replace it with a new one protected by this PIN?',
-        backedUpText: 'Your key is backed up to your Apple account. To restore it on another device, choose Continue with Apple and enter your PIN.',
-        backedUpPqText: 'Your key and your post-quantum recovery code are backed up to your Apple account. To restore them on another device, choose Continue with Apple and enter your PIN.',
+        unlockText: 'Enter the password you chose when you backed up your key to Apple.',
+        unlockOldText: 'Enter the PIN you chose when you backed up your key to Apple.',
+        unlockEitherText: 'Enter the password you chose when you backed up your key to Apple, or the PIN of an older backup.',
+        createText: 'Your key stays yours. Apple only stores an encrypted copy, which it can\'t read without your password.',
+        createWarning: 'Your password can\'t be recovered. If you forget it, the backup can\'t be opened. Anyone who has both your Apple account and your password can get your key.',
+        upgradeText: 'This backup is locked with a short PIN, which someone who gets into your Apple account could guess. Choose a password to lock it again. The old copy is then deleted.',
+        oldLeftText: 'Your Apple account still holds a backup locked with a short PIN. Enter that PIN to delete the old copies of this key.',
+        replaceText: 'This key already has a backup in your Apple account. Replace it with a new one protected by this password?',
+        backedUpText: 'Your key is backed up to your Apple account. To restore it on another device, choose Continue with Apple and enter your password.',
+        backedUpPqText: 'Your key and your post-quantum recovery code are backed up to your Apple account. To restore them on another device, choose Continue with Apple and enter your password.',
         removeTitle: 'Remove Apple backups',
         removeEmpty: 'There are no Nymchat key backups in this Apple account.',
         removeOne: 'Delete this key\'s backup from your Apple account?',
@@ -620,73 +704,118 @@
         return t(S.errOther);
     }
 
-    async function askPinChecked(ui, limiter, opts, error) {
+    const ASK = {
+        pin: { ok: validPin, format: 'pinFormat' },
+        password: { ok: longEnough, format: 'passwordFormat' },
+        either: { ok: (v) => validPin(v) || longEnough(v), format: 'eitherFormat' },
+    };
+
+    function secretProblem(kind, value) {
+        if (kind === 'new') return passwordProblem(value);
+        return ASK[kind].ok(value) ? '' : S[ASK[kind].format];
+    }
+
+    function kindOf(backups) {
+        const old = countOld(backups);
+        return !old ? 'password' : old === backups.length ? 'pin' : 'either';
+    }
+
+    async function askChecked(ui, limiter, opts, error) {
         for (;;) {
             const wait = limiter.waitMs();
-            const pin = await ui.askPin(Object.assign({}, opts, {
+            const typed = await ui.askSecret(Object.assign({}, opts, {
                 error,
                 waitText: wait <= 0 ? '' : wait <= 1000 ? t(S.waitOne) : t(S.wait, { n: Math.ceil(wait / 1000) }),
                 waitMs: wait,
             }));
-            if (pin == null) return null;
+            if (typed == null) return null;
             if (limiter.waitMs() > 0) continue;
-            if (!validPin(pin)) { error = t(S.pinFormat); continue; }
-            return pin;
+            const problem = secretProblem(opts.kind, typed);
+            if (problem) { error = t(problem); continue; }
+            return typed;
         }
+    }
+
+    async function askNewPassword(ui, opts) {
+        const typed = await ui.askSecret(Object.assign({ kind: 'new' }, opts));
+        return typed == null || passwordProblem(typed) ? null : typed;
     }
 
     function providerOf(ctx) {
         return ctx && ctx.provider === 'apple' ? 'apple' : 'google';
     }
 
+    async function relockBackups(ctx, candidates) {
+        const { ui, drive } = ctx;
+        const S = stringsFor(providerOf(ctx));
+        const password = await askNewPassword(ui, {
+            title: t(S.upgradeTitle), text: t(S.upgradeText), warning: t(S.createWarning), okLabel: t(S.upgrade),
+        });
+        if (password == null) return 'cancelled';
+        ui.busy(t(S.encrypting));
+        try {
+            for (const c of candidates) {
+                await drive.upload(await sealBackup(c.secret, c.pq, password));
+                for (const id of c.ids) await drive.remove(id);
+            }
+            return 'done';
+        } catch (_) {
+            await ui.notice({ title: t(S.upgradeFailedTitle), text: t(S.upgradeFailed) });
+            return 'failed';
+        }
+    }
+
     async function restoreFromBackups(ctx) {
         const { ui, limiter, accountId, backups, importKey } = ctx;
         const S = stringsFor(providerOf(ctx));
         const salt = await backupSalt(CONTEXTS[providerOf(ctx)], accountId);
+        const kind = kindOf(backups);
         let error = '';
         for (;;) {
-            const pin = await askPinChecked(ui, limiter, {
-                mode: 'unlock', title: t(S.unlockTitle), text: t(S.unlockText), okLabel: t(S.unlock),
+            const typed = await askChecked(ui, limiter, {
+                kind, title: t(S.unlockTitle), okLabel: t(S.unlock),
+                text: t(kind === 'pin' ? S.unlockOldText : kind === 'either' ? S.unlockEitherText : S.unlockText),
             }, error);
-            if (pin == null) return false;
+            if (typed == null) return false;
             ui.busy(t(S.unlocking));
-            const key = await deriveBackupKey(pin, salt);
-            let candidates;
-            try { candidates = matchBackups(backups, key); } finally { wipe(key); }
+            const candidates = await openBackups(backups, typed, salt);
             if (!candidates.length) {
                 limiter.fail();
-                error = t(S.wrongPin);
+                error = t(validPin(typed) ? S.wrongPin : S.wrongPassword);
                 continue;
             }
             limiter.reset();
+            const drop = () => { for (const c of candidates) wipe(c.secret); };
+            let strong = true;
+            if (validPin(typed)) {
+                const outcome = await relockBackups(ctx, candidates);
+                if (outcome === 'cancelled') { drop(); return false; }
+                strong = outcome === 'done';
+            }
             let chosen = candidates[0];
             if (candidates.length > 1) chosen = await ui.pick(candidates);
-            for (const c of candidates) if (c !== chosen) wipe(c.secret);
-            if (!chosen) return false;
+            if (!chosen) { drop(); return false; }
             const hex = toHex(chosen.secret);
-            wipe(chosen.secret);
+            drop();
             ui.busy(t(S.signingIn));
-            await importKey(hex, checkPq(chosen.pq));
+            await importKey(hex, Object.assign(checkPq(chosen.pq), { strong }));
             return true;
         }
     }
 
     async function createAndBackUp(ctx) {
-        const { ui, drive, accountId, importKey, newSecretKey } = ctx;
+        const { ui, drive, importKey, newSecretKey } = ctx;
         const S = stringsFor(providerOf(ctx));
         const makePq = ctx.newPqCode || newPqCode;
-        const pin = await ui.askPin({
-            mode: 'create', title: t(S.createTitle), text: t(S.createText), warning: t(S.createWarning), okLabel: t(S.backUp),
+        const password = await askNewPassword(ui, {
+            title: t(S.createTitle), text: t(S.createText), warning: t(S.createWarning), okLabel: t(S.backUp),
         });
-        if (pin == null || !validPin(pin)) return false;
+        if (password == null) return false;
         ui.busy(t(S.encrypting));
         const secret = newSecretKey();
         const pq = makePq();
-        const key = await deriveBackupKey(pin, await backupSalt(CONTEXTS[providerOf(ctx)], accountId));
-        let payload;
-        try { payload = encryptBundle(secret, pq, key); } finally { wipe(key); }
         try {
-            await drive.upload(payload);
+            await drive.upload(await sealBackup(secret, pq, password));
         } catch (e) {
             wipe(secret);
             throw e;
@@ -694,7 +823,7 @@
         const hex = toHex(secret);
         wipe(secret);
         ui.busy(t(S.signingIn));
-        await importKey(hex, { pq, pqBad: false, fresh: true });
+        await importKey(hex, { pq, pqBad: false, fresh: true, strong: true });
         return true;
     }
 
@@ -709,6 +838,47 @@
         return backups.length ? restoreFromBackups(next) : createAndBackUp(next);
     }
 
+    async function idsOfKey(backups, typed, salt, pubkey) {
+        const ids = [];
+        for (const c of await openBackups(backups, typed, salt)) {
+            wipe(c.secret);
+            if (c.pubkey === pubkey) ids.push(...c.ids);
+        }
+        return ids;
+    }
+
+    async function clearOldBackups(ctx, old, accountId) {
+        const { ui, drive, limiter, pubkey } = ctx;
+        const S = stringsFor(providerOf(ctx));
+        const salt = await backupSalt(CONTEXTS[providerOf(ctx)], accountId);
+        let error = '';
+        for (;;) {
+            const pin = await askChecked(ui, limiter, {
+                kind: 'pin', title: t(S.oldLeftTitle), text: t(S.oldLeftText), okLabel: t(S.remove), cancelLabel: t(S.skip),
+            }, error);
+            let ids = old.map((b) => b.id);
+            if (pin != null) {
+                ui.busy(t(S.unlocking));
+                ids = await idsOfKey(old, pin, salt, pubkey);
+                if (!ids.length) {
+                    limiter.fail();
+                    error = t(S.removeNone);
+                    continue;
+                }
+                limiter.reset();
+            } else {
+                const ok = await ui.confirm({
+                    title: t(S.oldForgotTitle), okLabel: t(S.remove), cancelLabel: t(S.keep), danger: true,
+                    text: ids.length === 1 ? t(S.oldForgotOne) : t(S.oldForgotMany, { n: ids.length }),
+                });
+                if (!ok) return false;
+            }
+            ui.busy(t(S.removing));
+            for (const id of ids) await drive.remove(id);
+            return true;
+        }
+    }
+
     async function backUpKey(ctx) {
         const { ui, auth, drive, secretKey, pubkey } = ctx;
         const S = stringsFor(providerOf(ctx));
@@ -716,29 +886,24 @@
         try {
             ui.busy(t(S.connecting));
             const accountId = await auth.accountId();
-            const pin = await ui.askPin({
-                mode: 'create', title: t(S.createTitle), text: t(S.createText), warning: t(S.createWarning), okLabel: t(S.backUp),
+            const password = await askNewPassword(ui, {
+                title: t(S.createTitle), text: t(S.createText), warning: t(S.createWarning), okLabel: t(S.backUp),
             });
-            if (pin == null || !validPin(pin)) return false;
+            if (password == null) return false;
             ui.busy(t(S.encrypting));
-            const key = await deriveBackupKey(pin, await backupSalt(CONTEXTS[providerOf(ctx)], accountId));
-            try {
-                const backups = await loadBackups(drive);
-                const same = matchBackups(backups, key).filter((c) => {
-                    wipe(c.secret);
-                    return c.pubkey === pubkey;
-                });
-                const oldIds = same.flatMap((c) => c.ids);
-                if (oldIds.length) {
-                    const ok = await ui.confirm({ title: t(S.replaceTitle), text: t(S.replaceText), okLabel: t(S.replace) });
-                    if (!ok) return false;
-                    ui.busy(t(S.encrypting));
-                }
-                await drive.upload(encryptBundle(secretKey, pq, key));
-                for (const id of oldIds) await drive.remove(id);
-            } finally {
-                wipe(key);
+            const backups = await loadBackups(drive);
+            const sameIds = await idsOfKey(backups, password, null, pubkey);
+            if (sameIds.length) {
+                const ok = await ui.confirm({ title: t(S.replaceTitle), text: t(S.replaceText), okLabel: t(S.replace) });
+                if (!ok) return false;
+                ui.busy(t(S.encrypting));
             }
+            await drive.upload(await sealBackup(secretKey, pq, password));
+            for (const id of sameIds) await drive.remove(id);
+            const old = backups.filter((b) => !splitSealed(b.payload));
+            let clean = !old.length;
+            if (!clean) { try { clean = await clearOldBackups(ctx, old, accountId); } catch (_) { } }
+            if (clean && ctx.markStrong) ctx.markStrong();
             await ui.notice({ title: t(S.backedUpTitle), text: t(pq ? S.backedUpPqText : S.backedUpText) });
             return true;
         } finally {
@@ -758,23 +923,16 @@
             return false;
         }
         const salt = await backupSalt(CONTEXTS[providerOf(ctx)], accountId);
+        const kind = kindOf(backups);
         let error = '';
         for (;;) {
-            const pin = await askPinChecked(ui, limiter, {
-                mode: 'unlock', title: t(S.removeTitle), text: t(S.removeText), okLabel: t(S.unlock),
+            const typed = await askChecked(ui, limiter, {
+                kind, title: t(S.removeTitle), okLabel: t(S.unlock),
+                text: t(kind === 'pin' ? S.removeOldText : kind === 'either' ? S.removeEitherText : S.removeText),
             }, error);
-            if (pin == null) return false;
+            if (typed == null) return false;
             ui.busy(t(S.unlocking));
-            const key = await deriveBackupKey(pin, salt);
-            let ids;
-            try {
-                ids = matchBackups(backups, key).filter((c) => {
-                    wipe(c.secret);
-                    return c.pubkey === pubkey;
-                }).flatMap((c) => c.ids);
-            } finally {
-                wipe(key);
-            }
+            const ids = await idsOfKey(backups, typed, salt, pubkey);
             if (!ids.length) {
                 limiter.fail();
                 error = t(S.removeNone);
@@ -914,22 +1072,25 @@
                 line.appendChild(document.createTextNode(' ' + text));
                 render(null, [line], []);
             },
-            askPin(opts) {
+            askSecret(opts) {
                 return ask(() => {
-                    const create = opts.mode === 'create';
-                    const pinInput = () => {
+                    const create = opts.kind === 'new';
+                    const pin = opts.kind === 'pin';
+                    const secretInput = () => {
                         const i = el('input', 'form-input');
                         i.type = 'password';
-                        i.inputMode = 'numeric';
-                        i.autocomplete = 'off';
-                        i.maxLength = 8;
-                        i.addEventListener('input', () => { i.value = i.value.replace(/[^0-9]/g, ''); });
+                        i.autocomplete = create ? 'new-password' : 'off';
+                        i.maxLength = pin ? 8 : PASSWORD_MAX * 2;
+                        if (pin) {
+                            i.inputMode = 'numeric';
+                            i.addEventListener('input', () => { i.value = i.value.replace(/[^0-9]/g, ''); });
+                        }
                         return i;
                     };
-                    const p1 = pinInput();
-                    p1.placeholder = t(S.pinPlaceholder);
-                    const p2 = create ? pinInput() : null;
-                    if (p2) p2.placeholder = t(S.pinAgainPlaceholder);
+                    const p1 = secretInput();
+                    p1.placeholder = t(create ? S.newPasswordPlaceholder : pin ? S.pinPlaceholder : opts.kind === 'either' ? S.eitherPlaceholder : S.passwordPlaceholder);
+                    const p2 = create ? secretInput() : null;
+                    if (p2) p2.placeholder = t(S.passwordAgainPlaceholder);
                     const g1 = el('div', 'form-group');
                     g1.appendChild(p1);
                     let g2 = null;
@@ -943,13 +1104,14 @@
                     const okBtn = button(opts.okLabel || t(S.ok), 'send-btn', () => {
                         if (okBtn.disabled) return;
                         const a = p1.value;
-                        if (!validPin(a)) { showErr(t(S.pinFormat)); return; }
-                        if (p2 && p2.value !== a) { showErr(t(S.pinMismatch)); return; }
+                        const problem = secretProblem(opts.kind, a);
+                        if (problem) { showErr(t(problem)); return; }
+                        if (p2 && p2.value !== a) { showErr(t(S.passwordMismatch)); return; }
                         p1.value = '';
                         if (p2) p2.value = '';
                         settle(a);
                     });
-                    const cancelBtn = button(t(S.cancel), 'icon-btn', () => { p1.value = ''; if (p2) p2.value = ''; settle(null); });
+                    const cancelBtn = button(opts.cancelLabel || t(S.cancel), 'icon-btn', () => { p1.value = ''; if (p2) p2.value = ''; settle(null); });
                     const onKey = (e) => { if (e.key === 'Enter') okBtn.onclick(); };
                     p1.addEventListener('keydown', onKey);
                     if (p2) p2.addEventListener('keydown', onKey);
@@ -995,7 +1157,7 @@
             confirm(opts) {
                 return ask(() => {
                     render(opts.title, [el('p', 'form-hint nm-vault-text', opts.text)], [
-                        button(t(S.cancel), 'icon-btn', () => settle(false)),
+                        button(opts.cancelLabel || t(S.cancel), 'icon-btn', () => settle(false)),
                         button(opts.okLabel || t(S.ok), opts.danger ? 'send-btn danger' : 'send-btn', () => settle(true)),
                     ]);
                 }).then((v) => v === true);
@@ -1042,12 +1204,51 @@
     async function finishSignIn(handoff) {
         const restored = handoff.restored || {};
         presetPq(handoff.hex, restored);
-        const outcome = await window.nostrLoginImportKey(handoff.hex, { fresh: !!restored.fresh, pq: restored.pq || null, pqBad: !!restored.pqBad });
+        const outcome = await window.nostrLoginImportKey(handoff.hex, { fresh: !!restored.fresh, pq: restored.pq || null, pqBad: !!restored.pqBad, strong: !!restored.strong });
         if (outcome === 'restart') return;
         afterSignIn(restored);
     }
 
+    function markStrong(until) {
+        const n = window.nym;
+        if (!n || !n.pubkey) return;
+        try { localStorage.setItem(STRONG_KEY, n.pubkey + ':' + (until || 0)); } catch (_) { }
+    }
+
+    function reminderDue() {
+        try {
+            if (localStorage.getItem('nym_nostr_login_method') !== 'nsec') return false;
+            const [pubkey, until] = String(localStorage.getItem(STRONG_KEY) || '').split(':');
+            return pubkey !== window.nym.pubkey || (Number(until) > 0 && Date.now() >= Number(until));
+        } catch (_) { return false; }
+    }
+
+    let reminded = false;
+
+    async function remindOldBackup() {
+        if (reminded || !hasLocalKey() || !(enabled() || appleEnabled()) || !reminderDue() || typeof window.showAppConfirm !== 'function') return;
+        const at = document.activeElement;
+        const typing = at && at !== document.body && (at.value || (at.isContentEditable && at.textContent));
+        if (running || typing || document.querySelector('.modal.active, .tutorial-overlay.active, [data-sheet].active')) {
+            setTimeout(remindOldBackup, 5000);
+            return;
+        }
+        reminded = true;
+        const pubkey = window.nym.pubkey;
+        const answer = await window.showAppConfirm(t(S.remindText), {
+            title: t(S.remindTitle), okLabel: t(S.remindGo), cancelLabel: t(S.remindLater), checkboxLabel: t(S.remindNone),
+        });
+        if (window.nym.pubkey !== pubkey) return;
+        if (answer && answer.confirmed) {
+            markStrong(Date.now() + REMIND_MS);
+            openBackupDetails();
+        } else {
+            markStrong(answer && answer.checked ? 0 : Date.now() + REMIND_MS);
+        }
+    }
+
     function afterSignIn(restored) {
+        if (restored && (restored.strong || restored.fresh)) markStrong();
         if (!restored || restored.fresh) return;
         if (restored.pq && typeof window.restorePqRootFromBackup === 'function') {
             Promise.resolve(window.restorePqRootFromBackup(restored.pq)).then((status) => {
@@ -1103,7 +1304,7 @@
         if (!hasLocalKey()) return Promise.resolve(false);
         const n = window.nym;
         return runWithUi(provider === 'apple' ? appleBackUpKey : backUpKey,
-            { secretKey: new Uint8Array(n.privkey), pubkey: n.pubkey, pq: currentPq() }, provider);
+            { secretKey: new Uint8Array(n.privkey), pubkey: n.pubkey, pq: currentPq(), markStrong: () => markStrong() }, provider);
     }
 
     function startRemove(provider) {
@@ -1179,7 +1380,7 @@
 
     window.NymKeyBackup = {
         FORMAT, CONTEXTS, ITERATIONS, SCOPES, GSI_URL, NAME_RE,
-        BackupError, toHex, fromHex, validPin,
+        BackupError, toHex, fromHex, validPin, passwordProblem, sealBackup, splitSealed, openBackups, remindOldBackup,
         backupSalt, deriveBackupKey, bundleText, parseBundle, validPq, checkPq, currentPq, newPqCode,
         encryptBundle, decryptBundle, decryptSecret,
         newFileName, createGoogleAuth, createDrive, loadBackups, matchBackups, createLimiter,

@@ -37,13 +37,11 @@ class KeyBackupSession {
     required this.store,
     required this.accountId,
     required this._deriver,
-    this._nonce,
   });
 
   final KeyBackupStore store;
   final String accountId;
   final BackupKeyDeriver _deriver;
-  final Uint8List? Function()? _nonce;
 
   static Future<KeyBackupSession> open(
     KeyBackupStore store, {
@@ -53,29 +51,47 @@ class KeyBackupSession {
     return KeyBackupSession(store: store, accountId: accountId, deriver: deriver);
   }
 
-  Future<Uint8List> deriveKey(String pin) {
-    if (!isValidBackupPin(pin)) {
-      return Future.error(ArgumentError('PIN must be 4 to 8 digits'));
-    }
-    return _deriver(pin, backupSalt(store.cloud, accountId));
-  }
-
-  Future<List<BackupEntry>> list() => store.list();
-
-  Future<List<BackupCandidate>> candidates(
-      Uint8List key, List<BackupEntry> entries) async {
-    final byPubkey = <String, BackupCandidate>{};
-    for (final entry in entries) {
-      String payload;
+  Future<List<BackupEntry>> load() async {
+    final out = <BackupEntry>[];
+    Object? failed;
+    for (final entry in await store.list()) {
       try {
-        payload = await store.read(entry);
+        out.add(BackupEntry(id: entry.id, payload: await store.read(entry)));
       } on KeyBackupAuthExpired {
         rethrow;
-      } catch (_) {
-        continue;
+      } catch (e) {
+        failed = e;
       }
-      final bundle = decryptBackupSecret(payload, key);
-      if (bundle == null) continue;
+    }
+    if (out.isEmpty && failed != null) throw failed;
+    return out;
+  }
+
+  Future<List<BackupCandidate>> openWith(
+      String secret, List<BackupEntry> entries) async {
+    final pin = isValidBackupPin(secret);
+    final keys = <String, Uint8List>{};
+    final opened = <(BackupEntry, BackupSecret)>[];
+    try {
+      for (final entry in entries) {
+        final payload = entry.payload ?? '';
+        final sealed = splitSealedBackup(payload);
+        if (pin != (sealed == null)) continue;
+        final id = sealed == null ? '' : bytesToHex(sealed.salt);
+        final key = keys[id] ??= await _deriver(
+            secret, sealed?.salt ?? backupSalt(store.cloud, accountId));
+        final bundle = decryptBackupSecret(sealed?.body ?? payload, key);
+        if (bundle != null) opened.add((entry, bundle));
+      }
+    } finally {
+      keys.values.forEach(wipeBytes);
+    }
+    return _group(opened);
+  }
+
+  List<BackupCandidate> _group(List<(BackupEntry, BackupSecret)> opened) {
+    final byPubkey = <String, BackupCandidate>{};
+    for (final (entry, bundle) in opened) {
       final secret = bundle.secretHex;
       final sk = hexToBytes(secret);
       final String pubkey;
@@ -113,18 +129,18 @@ class KeyBackupSession {
   }
 
   Future<List<BackupEntry>> entriesFor(
-      Uint8List key, List<BackupEntry> entries, String pubkeyHex) async {
-    final found = await candidates(key, entries);
+      String secret, List<BackupEntry> entries, String pubkeyHex) async {
+    final found = await openWith(secret, entries);
     return [
       for (final c in found)
         if (c.pubkeyHex == pubkeyHex.toLowerCase()) ...c.entries,
     ];
   }
 
-  Future<void> upload(Uint8List key, String secretHex, {String? pqCode}) async {
-    final payload = encryptBackupSecret(secretHex, key,
-        pqCode: pqCode, nonce: _nonce?.call());
-    await store.write(payload);
+  Future<void> upload(String password, String secretHex,
+      {String? pqCode}) async {
+    await store.write(await sealBackup(secretHex, password,
+        deriver: _deriver, pqCode: pqCode));
   }
 
   Future<void> deleteEntries(List<BackupEntry> entries) async {

@@ -313,6 +313,11 @@ class AccountLogic {
     'nym_screen_security',
     'nym_incognito_keyboard',
     'nym_background_connectivity',
+    'nym_unlock_guard',
+    'nym_mesh_enabled',
+    'nym_mesh_box',
+    'nym_tor',
+    'nym_call_proximity_off',
   };
 
   static const List<String> devicePrefixes = ['nym_ui_i18n_', 'nym_cmd_i18n_'];
@@ -326,9 +331,6 @@ class AccountLogic {
 
   static const Set<String> nativeDeviceKeys = {
     'nym_installed',
-    'nym_mesh_enabled',
-    'nym_mesh_box',
-    'nym_tor',
     'nym_ghost_mode',
     'nym_heartbeat_token',
     'nym_geo_relays',

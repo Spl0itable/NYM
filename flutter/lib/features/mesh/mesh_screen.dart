@@ -12,6 +12,7 @@ import '../../services/mesh/transport/mesh_transport.dart';
 import '../../state/app_state.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/chat/chat_pane.dart' show NymPageAction, NymPageHeader;
+import '../../widgets/common/keyboard_dismiss.dart';
 import '../../widgets/common/list_empty_note.dart';
 import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/common/nym_field.dart';
@@ -121,6 +122,14 @@ class MeshScreen extends ConsumerStatefulWidget {
 }
 
 class _MeshScreenState extends ConsumerState<MeshScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) hideKeyboard(context);
+    });
+  }
+
   void _close() {
     ref.read(meshScreenOpenProvider.notifier).state = false;
   }
@@ -168,7 +177,7 @@ class _MeshScreenState extends ConsumerState<MeshScreen> {
     final ghost = ref.watch(ghostModeProvider.select((s) => s.enabled));
     final subtitle = ref.watch(meshControllerProvider.select(
         (m) => meshStatusSubtitle(m, enabled: enabled, ghost: ghost)));
-    return Material(
+    final page = Material(
       color: c.bg,
       child: Column(
         children: [
@@ -224,6 +233,13 @@ class _MeshScreenState extends ConsumerState<MeshScreen> {
           }),
         ],
       ),
+    );
+    return NotificationListener<ScrollUpdateNotification>(
+      onNotification: (n) {
+        hideKeyboardOnDrag(context, n);
+        return false;
+      },
+      child: page,
     );
   }
 }

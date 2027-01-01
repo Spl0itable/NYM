@@ -2622,24 +2622,26 @@ Object.assign(NYM.prototype, {
         try {
             const D = window.NymD1Cursor;
             const now = Date.now();
-            const keep = [];
+            const keep = new Set();
+            const held = st.holds.slice();
+            const seen = new Set(held.map((h) => h.id));
             this._restoreFromD1Depth = (this._restoreFromD1Depth || 0) + 1;
             try {
-                for (const h of st.holds.slice()) {
+                for (const h of held) {
                     if (this._decryptedWrapIds && this._decryptedWrapIds.has(h.id)) { changed = true; continue; }
                     if (now - h.since >= D.HOLD_MS) { changed = true; continue; }
                     if (this._pmWrapAttempted) this._pmWrapAttempted.delete(h.id);
                     try { await this.handleGiftWrapDM(h.ev, { fromD1: true }); } catch (_) { }
                     if (this._decryptedWrapIds && this._decryptedWrapIds.has(h.id)) { changed = true; continue; }
-                    keep.push(h);
+                    keep.add(h.id);
                     await this._yieldIfDue();
                 }
             } finally {
                 this._restoreDepthLeave();
             }
             if (this._pmCurState === st) {
-                st.holds = keep;
-                if (!keep.length) st.heldSince = 0;
+                st.holds = st.holds.filter((h) => !seen.has(h.id) || keep.has(h.id));
+                if (!st.holds.length) st.heldSince = 0;
             }
         } finally {
             this._pmRetrying = false;
@@ -2905,30 +2907,36 @@ Object.assign(NYM.prototype, {
         try { localStorage.setItem('nym_botpm_cleared_at', String(ts)); } catch { }
     },
 
-    _botWelcomeHtml() {
+    _botWelcomeText() {
         return [
-            'Hey, I\'m <strong>Nymbot</strong> 👋 — your private, end-to-end encrypted 1:1 AI assistant.',
+            'Hey, I\'m **Nymbot** 👋 — your private, end-to-end encrypted 1:1 AI assistant.',
             '',
             'I\'m smarter than the free public-channel bot. I read each message, figure out the type of task (coding, reasoning/math, creative writing, translation, or general chat) and route it to the best AI model for the job — so my answers are sharper.',
             '',
-            '<strong>Here\'s how to get the most out of me:</strong>',
-            '• <code>?help</code> — full guide to premium vs Pro, credits, and every command (free).',
+            '**Here\'s how to get the most out of me:**',
+            '• `?help` — full guide to premium vs Pro, credits, and every command (free).',
             '• Just type normally — I use our whole conversation as context.',
-            '• Start a message with <code>!</code> to get a one-off answer that ignores all earlier chat history (e.g. <code>!what is 2+2</code>).',
+            '• Start a message with `!` to get a one-off answer that ignores all earlier chat history (e.g. `!what is 2+2`).',
             '• Quote-reply any message to ask a follow-up about it — I\'ll see what you\'re replying to.',
-            '• <code>?clear</code> — wipe this chat and start fresh.',
-            '• <code>?balance</code> — check your credit balance (also shown in the header).',
-            '• <code>?buy</code> — purchase more credits. <code>?gift @nym#xxxx</code> — gift credits to someone.',
-            '• <code>?model</code> — go <strong>Pro</strong>: pick a specific frontier model (Claude Fable 5, Claude Opus/Sonnet/Haiku, GPT-5.6 Sol, Gemini, Grok, Kimi K3, Qwen, MiniMax) for every reply, paid with separate Pro credits.',
-            '• <code>?image &lt;description&gt;</code> — generate a picture. On Pro, add <code>--model &lt;name&gt;</code> to pick a frontier generator (Nano Banana Pro, Imagen 4, FLUX 2, Seedream, GPT Image 2, Grok Imagine, Recraft) — <code>?image models</code> lists them free.',
-            '• <code>?speak &lt;text&gt;</code> — get it read aloud as a voice clip.',
+            '• `?clear` — wipe this chat and start fresh.',
+            '• `?balance` — check your credit balance (also shown in the header).',
+            '• `?buy` — purchase more credits. `?gift @nym#xxxx` — gift credits to someone.',
+            '• `?model` — go **Pro**: pick a specific frontier model (Claude Fable 5, Claude Opus/Sonnet/Haiku, GPT-5.6 Sol, Gemini, Grok, Kimi K3, Qwen, MiniMax) for every reply, paid with separate Pro credits.',
+            '• `?image <description>` — generate a picture. On Pro, add `--model <name>` to pick a frontier generator (Nano Banana Pro, Imagen 4, FLUX 2, Seedream, GPT Image 2, Grok Imagine, Recraft) — `?image models` lists them free.',
+            '• `?speak <text>` — get it read aloud as a voice clip.',
             '• Send or link a picture — models that can see will look at the image itself, not just the link.',
-            '• <code>?transfer @nym#xxxx confirm</code> — move ALL your credits to another pubkey (great for switching nyms).',
+            '• `?transfer @nym#xxxx confirm` — move ALL your credits to another pubkey (great for switching nyms).',
             '',
-            '<strong>Pricing:</strong> replies are metered on the tokens they actually use and charged in thousandths of a credit, so a short question costs a fraction of one and a long answer more. Coding and reasoning/math cost more per token because they use larger models, and repeated context is billed at a cached rate. Pro replies work the same way on separate Pro credits — the per-million-token rates are in <code>?model</code>. <code>?image</code> costs <strong>5 credits</strong> (2 Pro) and <code>?speak</code> <strong>3 credits</strong> (1 Pro), charged per generation — nothing is charged if it fails. Credits are tied to your nym — save your nsec so you don\'t lose them.',
+            '**Pricing:** replies are metered on the tokens they actually use and charged in thousandths of a credit, so a short question costs a fraction of one and a long answer more. Coding and reasoning/math cost more per token because they use larger models, and repeated context is billed at a cached rate. Pro replies work the same way on separate Pro credits — the per-million-token rates are in `?model`. `?image` costs **5 credits** (2 Pro) and `?speak` **3 credits** (1 Pro), charged per generation — nothing is charged if it fails. Credits are tied to your nym — save your nsec so you don\'t lose them.',
             '',
             'So, what can I help you with?'
-        ].join('<br>');
+        ].join('\n');
+    },
+
+    _botWelcomeHtml(text) {
+        return String(text == null ? this._botWelcomeText() : text).split('\n').map((line) => this.escapeHtml(line)
+            .replace(/`([^`]+)`/g, '<code>$1</code>')
+            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')).join('<br>');
     },
 
     _displayBotPmHelp() {
@@ -3011,10 +3019,10 @@ Object.assign(NYM.prototype, {
     },
 
     _displayBotWelcomeMessage() {
-        const html = this._botWelcomeHtml();
-        const el = this._displayBotInfoMessage(html, 'nymbot-welcome');
-        if (el && typeof this.translateBotWelcomeBubble === 'function') {
-            this.translateBotWelcomeBubble(el, html);
+        const text = this._botWelcomeText();
+        const el = this._displayBotInfoMessage(this._botWelcomeHtml(text), 'nymbot-welcome');
+        if (el && typeof this.trackBotWelcome === 'function') {
+            this.trackBotWelcome(el, text, (t) => this.localizeCommandTokensIn(this._botWelcomeHtml(t), true));
         }
     },
 
@@ -4502,7 +4510,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
             this._renderPMHeaderForPubkey(this.currentPM, convo && convo.nym);
         }
         if (typeof this._cvRefreshColumnTitles === 'function') this._cvRefreshColumnTitles();
-        document.querySelectorAll('.group-ctx-member[data-pubkey] .group-ctx-member-name').forEach((el) => this._tintNick(el, el.parentElement.dataset.pubkey));
+        document.querySelectorAll('.group-ctx-member[data-pubkey]:not(.banned) .group-ctx-member-name').forEach((el) => this._tintNick(el, el.parentElement.dataset.pubkey));
         document.querySelectorAll('.call-chat-from[data-pubkey]').forEach((el) => this._tintNick(el, el.dataset.pubkey));
         if (typeof this._refreshCallTitle === 'function') this._refreshCallTitle({ noFetch: true });
     },
@@ -4774,6 +4782,7 @@ ${this._pmSupportBadgeHtml(pubkey)}<span class="unread-badge nm-hidden">0</span>
         const cached = this.channelDOMCache.get(conversationKey);
 
         if (cached && this._tryRestoreCachedDOM(container, cached, conversationKey, filteredMessages, true)) {
+            if (typeof this.refreshBotWelcomes === 'function') this.refreshBotWelcomes(true);
             return;
         }
 

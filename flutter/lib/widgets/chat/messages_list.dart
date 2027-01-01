@@ -34,6 +34,7 @@ import '../../features/mesh/mesh_diagnostics.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
+import '../common/keyboard_dismiss.dart';
 import '../common/focus_rebuild_boundary.dart';
 import '../common/nym_tooltip.dart';
 import '../nym_icons.dart';
@@ -1167,14 +1168,6 @@ class _MessagesListState extends ConsumerState<MessagesList> {
     ));
   }
 
-  /// Returns false so the scroll notification keeps bubbling.
-  bool _dismissKeyboardOnDrag(ScrollUpdateNotification n) {
-    if (n.dragDetails != null && MediaQuery.of(context).viewInsets.bottom > 0) {
-      FocusManager.instance.primaryFocus?.unfocus();
-    }
-    return false;
-  }
-
   bool _onScroll(ScrollNotification n) {
     if (n.depth == 0 &&
         ((n is UserScrollNotification &&
@@ -1206,7 +1199,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
         n is UserScrollNotification) {
       _nav.userScrolled();
     }
-    if (n is ScrollUpdateNotification) _dismissKeyboardOnDrag(n);
+    hideKeyboardOnDrag(context, n);
     if (n is ScrollEndNotification && _keeper.pending && !_keeper.retargeting) {
       _keeper.pending = false;
       _keepAnchor();

@@ -231,6 +231,7 @@ class _NewPmModalState extends ConsumerState<NewPmModal> {
       // Picker unavailable (tests, desktop).
       return;
     }
+    if (!mounted) return;
 
     // Enforce the size cap before uploading.
     final cap = profileImageMaxBytes(avatar: avatar);

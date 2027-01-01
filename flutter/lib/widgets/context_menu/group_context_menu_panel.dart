@@ -19,6 +19,7 @@ import '../../features/group_tools/group_tools_providers.dart';
 import '../../features/group_tools/group_tools_ui.dart';
 import '../../features/i18n/i18n.dart';
 import '../../features/share/share_links.dart' show groupInviteLink;
+import '../../features/shop/cosmetics.dart';
 import '../../features/share/share_sheet.dart';
 import '../../features/pms/new_pm_modal.dart' show resolveRecipientPubkey;
 import '../../features/settings/settings_widgets.dart' show SettingsToggleRow;
@@ -856,12 +857,18 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
     final mask = ref.watch(appStateProvider).personMaskLabel(pubkey);
     final user = mask.isNotEmpty ? null : ref.watch(usersProvider)[pubkey];
     final base = mask.isNotEmpty ? mask : stripPubkeySuffix(user?.nym ?? '');
+    final cosmetics = mask.isNotEmpty
+        ? UserCosmetics.none
+        : ref.watch(userCosmeticsProvider(pubkey));
     return _MemberTile(
       colors: c,
+      cosmetics: cosmetics,
       avatar: NymAvatar(
         seed: pubkey,
         size: 30,
         ring: c.avatarRing,
+        ringId: cosmetics.ringId,
+        ringFill: flattenOver(c.bgTertiary, c.bg),
         imageUrl: user?.profile?.picture,
         label: mask.isEmpty ? nymInitial(base) : null,
       ),
@@ -946,16 +953,22 @@ class _GroupContextMenuPanelState extends ConsumerState<GroupContextMenuPanel> {
                 isVerifiedBot:
                     ref.read(nostrControllerProvider).isVerifiedBot(pubkey))
             .name);
+    final cosmetics = mask.isNotEmpty
+        ? UserCosmetics.none
+        : ref.watch(userCosmeticsProvider(pubkey));
     final avatar = NymAvatar(
       seed: pubkey,
       size: 30,
       ring: c.avatarRing,
+      ringId: cosmetics.ringId,
+      ringFill: flattenOver(c.bgTertiary, c.bg),
       imageUrl: user?.profile?.picture,
       label: mask.isEmpty ? nymInitial(base) : null,
     );
     return _MemberTile(
       key: ValueKey('memberRow-$pubkey'),
       colors: c,
+      cosmetics: cosmetics,
       tint: nickTint(context, ref, pubkey),
       avatar: presence.isEmpty
           ? avatar
@@ -1286,6 +1299,7 @@ class _MemberTile extends StatefulWidget {
     required this.base,
     required this.suffix,
     required this.isSelf,
+    required this.cosmetics,
     this.roleBadge,
     this.badge,
     this.trailing,
@@ -1299,6 +1313,7 @@ class _MemberTile extends StatefulWidget {
   final String base;
   final String suffix;
   final bool isSelf;
+  final UserCosmetics cosmetics;
   final String? roleBadge;
   final Widget? badge;
   final Widget? trailing;
@@ -1342,6 +1357,11 @@ class _MemberTileState extends State<_MemberTile> {
                                 : widget.tint ?? c.text,
                             fontSize: 14),
                       ),
+                    ),
+                    CosmeticNymBadges(
+                      cosmetics: widget.cosmetics,
+                      flairSize: 16,
+                      supporterHeight: 16,
                     ),
                     if (widget.isSelf) ...[
                       const SizedBox(width: 6),

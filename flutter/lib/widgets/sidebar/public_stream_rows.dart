@@ -15,7 +15,7 @@ import '../../features/i18n/i18n.dart';
 import '../../features/identity/deleted_notice.dart' show dimRangeSpans;
 import '../../features/layout/layout_model.dart';
 import '../../features/messages/format/message_content.dart' show proxiedMedia;
-import '../../features/messages/format/nym_format.dart' show kBuiltinEmoji;
+import '../../features/emoji/emoji_data.dart' show kBuiltinEmoji;
 import '../../features/messages/inline_network_image.dart';
 import '../../features/messages/low_data_media.dart';
 import '../../features/messages/media_fallbacks.dart';

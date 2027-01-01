@@ -1231,25 +1231,26 @@ Object.assign(NYM.prototype, {
         const rootId = this.threadKeyForMessage(rootMsg);
         if (!rootId) return;
         const list = this._threadListForMessage(rootMsg) || [];
+        const ids = new Set();
         for (const m of list) {
             if (!m || m.threadRoot !== rootId) continue;
             for (const id of [m.id, m.nymMessageId]) {
                 if (!id) continue;
-                const sel = `.message[data-message-id="${String(id).replace(/"/g, '\\"')}"]`;
-                document.querySelectorAll(sel).forEach(el => {
-                    if (el.closest('.thread-view-active')) return;
-                    el.remove();
-                });
+                ids.add(String(id));
                 if (this.renderedMessageIds) this.renderedMessageIds.delete(id);
             }
         }
+        if (!ids.size) return;
+        document.querySelectorAll('.message[data-message-id]').forEach(el => {
+            if (ids.has(el.dataset.messageId) && !el.closest('.thread-view-active')) el.remove();
+        });
     },
 
     _refreshThreadIndicators(rootId, sampleMsg) {
         if (!rootId) return;
         const list = sampleMsg ? this._threadListForMessage(sampleMsg) : null;
         const rootMsg = list ? (list.find(m => this.threadKeyForMessage(m) === rootId) || null) : null;
-        const count = rootMsg ? this._threadRepliesFor(rootMsg).length : 0;
+        const count = rootMsg ? list.filter(m => m && m.threadRoot === rootId && !this._threadReplyFiltered(m)).length : 0;
         if (rootMsg && count > 0) this._sweepInlineThreadReplies(rootMsg);
         // `.message` rows only; the hover reaction button carries the same data-message-id.
         document.querySelectorAll(`.message[data-message-id="${rootId}"]`).forEach(el => {

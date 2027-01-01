@@ -80,7 +80,7 @@ const LLM_LANG_NAMES = new Map(Object.entries({
   ha: "Hausa", haw: "Hawaiian", he: "Hebrew", hi: "Hindi", hmn: "Hmong",
   hu: "Hungarian", is: "Icelandic", ig: "Igbo", ilo: "Ilocano",
   id: "Indonesian", ga: "Irish", it: "Italian", ja: "Japanese",
-  jv: "Javanese", kn: "Kannada", kk: "Kazakh", km: "Khmer",
+  jv: "Javanese", kab: "Kabyle (Taqbaylit, Latin alphabet)", kn: "Kannada", kk: "Kazakh", km: "Khmer",
   rw: "Kinyarwanda", gom: "Konkani", ko: "Korean", kri: "Krio",
   ku: "Kurdish (Kurmanji)", ckb: "Kurdish (Sorani)", ky: "Kyrgyz", lo: "Lao",
   la: "Latin", lv: "Latvian", ln: "Lingala", lt: "Lithuanian", lg: "Luganda",

@@ -51,6 +51,7 @@ class MeshSheetFrame extends StatelessWidget {
     return nymSheetOr(
       context,
       SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: ModalChrome.sheetPadding,
         child: column,
       ),

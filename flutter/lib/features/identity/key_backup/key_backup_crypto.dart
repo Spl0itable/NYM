@@ -2,16 +2,16 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
-import 'package:pointycastle/export.dart'
-    show HMac, KeyDerivator, PBKDF2KeyDerivator, Pbkdf2Parameters, SHA256Digest;
 
 import '../../../core/crypto/keys.dart';
 import '../../../core/crypto/nip44.dart' as nip44;
+import '../../../core/crypto/pbkdf2.dart';
 import '../../../core/crypto/pq.dart' as pq;
 import '../pq_root.dart';
-import '../../../core/utils/isolate_gate.dart';
 
-const String kKeyBackupFormat = 'nym-key-backup-v1';
+const String kKeyBackupFormat = 'nym-key-backup-v2';
+const int kBackupPasswordMin = 12;
+const int kBackupPasswordMax = 128;
 const int kKeyBackupIterations = 600000;
 const int kKeyBackupKeyBytes = 32;
 
@@ -26,13 +26,37 @@ enum BackupCloud {
 }
 
 typedef BackupKeyDeriver = Future<Uint8List> Function(
-    String pin, Uint8List salt);
+    String secret, Uint8List salt);
 
 final RegExp _pinPattern = RegExp(r'^[0-9]{4,8}$');
+final RegExp _digitsOnly = RegExp(r'^\p{Nd}+$', unicode: true);
+final RegExp _sealedPattern =
+    RegExp(r'^nymbk2\.([0-9a-f]{32})\.([A-Za-z0-9+/=]+)$');
 final RegExp _secretPattern = RegExp(r'^[0-9a-f]{64}$');
 final RegExp _pqTextPattern = RegExp(r'^nympq1[02-9ac-hj-np-z]+$');
 
 bool isValidBackupPin(String pin) => _pinPattern.hasMatch(pin);
+
+bool isBackupPasswordLength(String password) {
+  final n = password.runes.length;
+  return n >= kBackupPasswordMin && n <= kBackupPasswordMax;
+}
+
+enum BackupPasswordProblem { length, digits, same }
+
+BackupPasswordProblem? backupPasswordProblem(String password) {
+  if (!isBackupPasswordLength(password)) return BackupPasswordProblem.length;
+  if (_digitsOnly.hasMatch(password)) return BackupPasswordProblem.digits;
+  if (password.runes.toSet().length < 5) return BackupPasswordProblem.same;
+  return null;
+}
+
+({Uint8List salt, String body})? splitSealedBackup(String payload) {
+  final m = _sealedPattern.firstMatch(payload.trim());
+  return m == null ? null : (salt: hexToBytes(m[1]!), body: m[2]!);
+}
+
+bool isOldBackup(String payload) => splitSealedBackup(payload) == null;
 
 Uint8List backupSalt(BackupCloud cloud, String accountId) =>
     backupSaltFor(cloud.context, accountId);
@@ -42,23 +66,32 @@ Uint8List backupSaltFor(String context, String accountId) {
   return Uint8List.fromList(mac.convert(utf8.encode(accountId)).bytes);
 }
 
-Uint8List deriveBackupKeySync(String pin, Uint8List salt) {
-  if (!isValidBackupPin(pin)) {
-    throw ArgumentError('PIN must be 4 to 8 digits');
+Future<Uint8List> deriveBackupKey(String secret, Uint8List salt) {
+  if (!isValidBackupPin(secret) && !isBackupPasswordLength(secret)) {
+    return Future.error(ArgumentError('not a backup password or PIN'));
   }
-  final KeyDerivator derivator = PBKDF2KeyDerivator(HMac(SHA256Digest(), 64))
-    ..init(Pbkdf2Parameters(salt, kKeyBackupIterations, kKeyBackupKeyBytes));
-  return derivator.process(Uint8List.fromList(utf8.encode(pin)));
+  return pbkdf2Sha256(utf8.encode(secret), salt, kKeyBackupIterations);
 }
 
-Uint8List _deriveInIsolate(List<Object> args) =>
-    deriveBackupKeySync(args[0] as String, args[1] as Uint8List);
-
-Future<Uint8List> deriveBackupKey(String pin, Uint8List salt) {
-  if (!isValidBackupPin(pin)) {
-    return Future.error(ArgumentError('PIN must be 4 to 8 digits'));
+Future<String> sealBackup(
+  String secretHex,
+  String password, {
+  required BackupKeyDeriver deriver,
+  String? pqCode,
+  Uint8List? salt,
+  Uint8List? nonce,
+}) async {
+  if (backupPasswordProblem(password) != null) {
+    throw ArgumentError('the backup password is too weak');
   }
-  return gatedCompute(_deriveInIsolate, <Object>[pin, Uint8List.fromList(salt)]);
+  final s = salt ?? randomBytes(16);
+  final key = await deriver(password, s);
+  try {
+    return 'nymbk2.${bytesToHex(s)}.'
+        '${encryptBackupSecret(secretHex, key, pqCode: pqCode, nonce: nonce)}';
+  } finally {
+    wipeBytes(key);
+  }
 }
 
 class BackupSecret {
@@ -67,12 +100,14 @@ class BackupSecret {
     this.pqCode,
     this.pqIgnored = false,
     this.created = false,
+    this.strong = false,
   });
 
   final String secretHex;
   final String? pqCode;
   final bool pqIgnored;
   final bool created;
+  final bool strong;
 }
 
 bool isValidBackupPqCode(String code) => pqRootFromCode(code) != null;

@@ -6,7 +6,7 @@
     const KDF = 'PBKDF2-SHA256';
     const ITERATIONS = 600000;
     const AAD = 'nymchat-backup:1';
-    const MIN_PASSWORD = 8;
+    const MIN_PASSWORD = 12;
     const MAX_FILE = 5 * 1024 * 1024;
     const MAX_LIST = 5000;
 

@@ -121,8 +121,7 @@ const Map<String, String> kEmojiShortcodeMap = <String, String>{
   'thumbsup': '👍', 'thumbsdown': '👎', 'ok_hand': '👌', 'pinched': '🤌', 'pinch': '🤏',
   'peace': '✌️', 'crossed': '🤞', 'hand_with_fingers': '🫰', 'rock_on': '🤟', 'metal': '🤘',
   'call': '🤙', 'left': '👈', 'right': '👉', 'up': '👆', 'middle_finger': '🖕',
-  // `'wave'` is 🌊 in the PWA (last duplicate key wins), so 👋 is keyed `wave_hand`.
-  'down': '👇', 'point': '☝️', 'point_at_you': '🫵', 'wave_hand': '👋', 'backhand': '🤚',
+  'down': '👇', 'point': '☝️', 'point_at_you': '🫵', 'wave': '👋', 'backhand': '🤚',
   'fingers_splayed': '🖐️', 'hand': '✋', 'vulcan': '🖖', 'rightward_hand': '🫱', 'leftward_hand': '🫲',
   'palm_down': '🫳', 'palm_up': '🫴', 'clap': '👏', 'raised': '🙌', 'heart_hands': '🫶',
   'open': '👐', 'palms': '🤲', 'handshake': '🤝', 'pray': '🙏', 'writing': '✍️',
@@ -292,7 +291,7 @@ const Map<String, String> kEmojiShortcodeMap = <String, String>{
   'sun_rain': '🌦️', 'rain': '🌧️', 'thunder': '⛈️', 'lightning_cloud': '🌩️', 'snow_cloud': '🌨️',
   'snow': '❄️', 'snowman_snow': '☃️', 'snowman': '⛄', 'wind_face': '🌬️', 'wind': '💨',
   'tornado': '🌪️', 'fog': '🌫️', 'rainbow': '🌈', 'umbrella_rain': '☔', 'droplet': '💧',
-  'wave': '🌊', 'moon': '🌙', 'crescent_moon': '🌛', 'last_quarter_face': '🌜', 'new_moon_face': '🌚',
+  'ocean': '🌊', 'moon': '🌙', 'crescent_moon': '🌛', 'last_quarter_face': '🌜', 'new_moon_face': '🌚',
   'full_moon': '🌕', 'waning_gibbous': '🌖', 'last_quarter': '🌗', 'waning_crescent': '🌘',
   'new_moon': '🌑', 'waxing_crescent': '🌒', 'first_quarter': '🌓', 'waxing_gibbous': '🌔',
   'earth_africa': '🌍', 'earth_americas': '🌎', 'earth_asia': '🌏', 'ringed_planet': '🪐',
@@ -312,6 +311,28 @@ const Map<String, String> kEmojiShortcodeMap = <String, String>{
   'ok': '👌', 'money': '🤑', 'hearts': '💕', 'celebrate': '🙌',
   'sunglasses': '😎', 'nauseous': '🤢', 'cold_sweat': '😰',
   'scream_cat': '🙀', 'exploding': '🤯', 'sunset': '🌆',
+};
+
+final Map<String, String> kBuiltinEmoji = {
+  ...kEmojiShortcodeMap,
+  'clock': '🕐', 'joy': '😂', '+1': '👍', '-1': '👎', 'thumbs_up': '👍', 'thumbs_down': '👎',
+  'fingers_crossed': '🤞', 'raised_hands': '🙌', 'pray_hands': '🙏', 'flex': '💪',
+  'eyes_emoji': '👀', 'tongue_out': '😛', 'lol': '😂', 'crying': '😭', 'smiling': '😊',
+  'kissing_heart': '😘', 'winking': '😉', 'grinning_face': '😀', 'happy': '😊',
+  'smiley_face': '😃', 'rolling_eyes': '🙄', 'face_palm': '🤦', 'shrugging': '🤷',
+  'clapping': '👏', 'wave_hand': '👋', 'fist': '✊', 'punch': '👊', 'pointing_up': '☝️',
+  'pointing_down': '👇', 'pointing_left': '👈', 'pointing_right': '👉', 'red_heart': '❤️',
+  'love_heart': '❤️', 'heartbreak': '💔', 'skull_emoji': '💀', 'poo': '💩', 'hundred': '💯',
+  'flames': '🔥', 'sparkle': '✨', 'zap': '⚡', 'snow_emoji': '❄️', 'rain_emoji': '🌧️',
+  'sun_emoji': '☀️', 'moon_emoji': '🌙', 'earth': '🌍', 'globe': '🌎', 'usa': '🇺🇸',
+  'uk': '🇬🇧', 'canada': '🇨🇦', 'japan': '🇯🇵', 'germany': '🇩🇪', 'france': '🇫🇷',
+  'brazil': '🇧🇷', 'mexico': '🇲🇽', 'italy': '🇮🇹', 'pizza_emoji': '🍕', 'beer_emoji': '🍺',
+  'coffee_emoji': '☕', 'wine_emoji': '🍷', 'rocket_emoji': '🚀', 'car_emoji': '🚗',
+  'airplane_emoji': '✈️', 'cash': '💵', 'btc': '₿', 'blush': '😊', 'slight_smile': '🙂',
+  'stuck_out_tongue': '😛', 'neutral_face': '😐', 'roll_eyes': '🙄', 'tired_face': '😫',
+  'dizzy_face': '😵', 'open_mouth': '😮', 'hushed': '😯', 'raised_hand': '✋', 'v': '✌️',
+  'point_up': '☝️', 'point_down': '👇', 'point_left': '👈', 'point_right': '👉',
+  'broken_heart': '💔', 'sparkling_heart': '💖', 'wave2': '🌊',
 };
 
 const Map<String, List<String>> kEmojiExtraNames = <String, List<String>>{

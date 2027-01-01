@@ -14,6 +14,7 @@ import '../../features/layout/layout_model.dart';
 import '../../features/messages/format/nym_format.dart';
 import '../../features/notifications/notifications_service.dart';
 import '../../features/search/unified_search_panel.dart' show nymSuffixStyle;
+import '../../features/translate/translate_target.dart' show localizeBotWelcome;
 import '../../models/message.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
@@ -87,7 +88,7 @@ RowPreview sidebarRowPreview(WidgetRef ref, String storageKey, String kind) {
     author: pickDisplayNym(live, last.author),
     pubkey: last.pubkey,
     self: last.own,
-    text: previewBody(last.content),
+    text: previewBody(localizeBotWelcome(last.id, last.content)),
     hide: hide,
     locked: locked,
     redacted: locked ? lock.redact('', '', true).body : '',

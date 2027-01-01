@@ -165,8 +165,9 @@ class _AudioMessageState extends State<AudioMessage> {
   Future<void> _seek(double fraction) async {
     final s = _session;
     if (s == null || s.duration <= Duration.zero) return;
-    final target =
-        Duration(milliseconds: (s.duration.inMilliseconds * fraction).round());
+    final target = Duration(
+        milliseconds:
+            (s.duration.inMilliseconds * fraction.clamp(0.0, 1.0)).round());
     await s.player.seek(target);
     s.position = target;
     if (mounted) setState(() {});

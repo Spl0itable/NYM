@@ -1377,6 +1377,7 @@
             this._initCallExtras(this.activeCall);
             if (typeof this._watchLocalTracks === 'function') this._watchLocalTracks(this.activeCall);
             if (typeof this._chBegin === 'function') this._chBegin(this.activeCall, 'out', joiner);
+            this._warmCallRelays(callId);
             this._sendCallSignal(joiner, { type: 'invite', callId, kind: link.kind, isGroup: false, groupId: null, members: this.activeCall.members.slice(), link: link.id });
             this._showCallOverlay();
             this._setCallStatus(this._gx('Connecting…'));

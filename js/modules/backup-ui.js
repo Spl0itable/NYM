@@ -34,7 +34,7 @@
                 newer: 'This backup was made with a newer version of Nymchat. Update the app and try again.',
                 damaged: 'This backup file is damaged.',
                 'wrong-password': 'Wrong password, or the file is damaged.',
-                'short-password': 'Use at least 8 characters.',
+                'short-password': 'Use at least 12 characters.',
             };
             return this._ct(t[e && e.code] || 'Something went wrong. Please try again.');
         },
@@ -69,7 +69,7 @@
                 <div class="bk-actions"><button type="button" class="send-btn" id="bkGo">${esc(this._ct('Save file'))}</button></div>`;
             const pw = body.querySelector('#bkPw'), pw2 = body.querySelector('#bkPw2'), status = body.querySelector('#bkStatus');
             const go = async () => {
-                if (!B().passwordOk(pw.value)) { status.textContent = this._ct('Use at least 8 characters.'); pw.focus(); return; }
+                if (!B().passwordOk(pw.value)) { status.textContent = this._ct('Use at least 12 characters.'); pw.focus(); return; }
                 if (pw.value !== pw2.value) { status.textContent = this._ct('The two entries do not match.'); pw2.focus(); return; }
                 status.textContent = this._ct('Encrypting...');
                 this._bkBusy(body, true);

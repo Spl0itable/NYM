@@ -852,6 +852,7 @@ Object.assign(NYM.prototype, {
         if (typeof this.maybePromptEncryptAtRest === 'function') {
             setTimeout(() => { try { this.maybePromptEncryptAtRest(); } catch (_) { } }, 2500);
         }
+        if (window.NymKeyBackup) setTimeout(() => { window.NymKeyBackup.remindOldBackup().catch(() => { }); }, 6000);
     },
 
     // Device-spanning flags (tutorial seen, bot welcome sent) must apply before onboarding decides.

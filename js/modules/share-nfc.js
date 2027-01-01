@@ -71,7 +71,8 @@
                     this.shareNfcStop();
                     this._nfcOfferLock(row, status);
                 } catch (_) {
-                    status.textContent = '';
+                    if (this._nfcAbort && this._nfcAbort.signal !== signal) return;
+                    status.textContent = this._shT('Could not write to the sticker. Try again.');
                 }
             });
             this._nfcWatch(modal);
@@ -95,7 +96,10 @@
                     try {
                         await new window.NDEFReader().makeReadOnly({ signal });
                         status.textContent = this._shT('Sticker locked');
-                    } catch (_) { }
+                    } catch (_) {
+                        status.textContent = this._shT('Could not lock the sticker.');
+                        confirm.disabled = false;
+                    }
                     this.shareNfcStop();
                 });
                 row.appendChild(confirm);

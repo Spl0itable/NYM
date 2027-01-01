@@ -959,7 +959,7 @@ class NYM {
             'men_holding_hands': '👬', 'kiss_couple': '💏', 'couple_heart': '💑', 'family': '👪',
             'speaking_head': '🗣️', 'silhouette': '👤', 'silhouettes': '👥', 'people_hugging': '🫂',
             'thumbsup': '👍', 'thumbsdown': '👎', 'ok_hand': '👌', 'pinched': '🤌', 'pinch': '🤏',
-            'peace': '✌️', 'crossed': '🤞', 'hand_with_fingers': '🫰', 'rock': '🤟', 'metal': '🤘',
+            'peace': '✌️', 'crossed': '🤞', 'hand_with_fingers': '🫰', 'rock_on': '🤟', 'metal': '🤘',
             'call': '🤙', 'left': '👈', 'right': '👉', 'up': '👆', 'middle_finger': '🖕',
             'down': '👇', 'point': '☝️', 'point_at_you': '🫵', 'wave': '👋', 'backhand': '🤚',
             'fingers_splayed': '🖐️', 'hand': '✋', 'vulcan': '🖖', 'rightward_hand': '🫱', 'leftward_hand': '🫲',
@@ -1006,7 +1006,7 @@ class NYM {
             'receipt': '🧾', 'gem': '💎', 'balance': '⚖️', 'ladder': '🪜', 'toolbox': '🧰',
             'screwdriver': '🪛', 'wrench': '🔧', 'hammer': '🔨', 'hammer_wrench': '🛠️', 'pick': '⛏️',
             'saw': '🪚', 'nut_bolt': '🔩', 'gear': '⚙️', 'mousetrap': '🪤', 'chains': '⛓️',
-            'magnet': '🧲', 'gun': '🔫', 'bomb': '💣', 'firecracker': '🧨', 'axe': '🪓',
+            'magnet': '🧲', 'gun': '🔫', 'firecracker': '🧨', 'axe': '🪓',
             'knife': '🔪', 'dagger': '🗡️', 'crossed_swords': '⚔️', 'shield': '🛡️', 'coffin': '⚰️',
             'headstone': '🪦', 'urn': '⚱️', 'amphora': '🏺', 'barber': '💈', 'alembic': '⚗️',
             'telescope': '🔭', 'microscope': '🔬', 'xray': '🩻', 'adhesive': '🩹', 'stethoscope': '🩺',
@@ -1070,7 +1070,7 @@ class NYM {
             'sweet_potato': '🍠', 'beans': '🫘', 'croissant': '🥐', 'bagel': '🥯', 'bread': '🍞',
             'flatbread': '🫓', 'baguette': '🥖', 'pretzel': '🥨', 'cheese': '🧀', 'egg': '🥚',
             'cooking': '🍳', 'butter': '🧈', 'pancakes': '🥞', 'waffle': '🧇', 'bacon': '🥓',
-            'steak': '🥩', 'poultry_leg': '🍗', 'meat': '🍖', 'bone': '🦴', 'hotdog': '🌭',
+            'steak': '🥩', 'poultry_leg': '🍗', 'meat': '🍖', 'hotdog': '🌭',
             'hamburger': '🍔', 'fries': '🍟', 'pizza': '🍕', 'tamale': '🫔', 'sandwich': '🥪',
             'pita': '🥙', 'falafel': '🧆', 'taco': '🌮', 'burrito': '🌯', 'fondue': '🫕',
             'salad': '🥗', 'stew': '🥘', 'jar': '🫙', 'canned': '🥫', 'spaghetti': '🍝',
@@ -1122,7 +1122,7 @@ class NYM {
             'sun_rain': '🌦️', 'rain': '🌧️', 'thunder': '⛈️', 'lightning_cloud': '🌩️', 'snow_cloud': '🌨️',
             'snow': '❄️', 'snowman_snow': '☃️', 'snowman': '⛄', 'wind_face': '🌬️', 'wind': '💨',
             'tornado': '🌪️', 'fog': '🌫️', 'rainbow': '🌈', 'umbrella_rain': '☔', 'droplet': '💧',
-            'wave': '🌊', 'moon': '🌙', 'crescent_moon': '🌛', 'last_quarter_face': '🌜', 'new_moon_face': '🌚',
+            'ocean': '🌊', 'moon': '🌙', 'crescent_moon': '🌛', 'last_quarter_face': '🌜', 'new_moon_face': '🌚',
             'full_moon': '🌕', 'waning_gibbous': '🌖', 'last_quarter': '🌗', 'waning_crescent': '🌘',
             'new_moon': '🌑', 'waxing_crescent': '🌒', 'first_quarter': '🌓', 'waxing_gibbous': '🌔',
             'earth_africa': '🌍', 'earth_americas': '🌎', 'earth_asia': '🌏', 'ringed_planet': '🪐',
@@ -1157,7 +1157,10 @@ class NYM {
             'france': '🇫🇷', 'brazil': '🇧🇷', 'mexico': '🇲🇽', 'italy': '🇮🇹',
             'pizza_emoji': '🍕', 'beer_emoji': '🍺', 'coffee_emoji': '☕', 'wine_emoji': '🍷',
             'rocket_emoji': '🚀', 'car_emoji': '🚗', 'airplane_emoji': '✈️',
-            'money_bag': '💰', 'cash': '💵', 'btc': '₿'
+            'cash': '💵', 'btc': '₿',
+            'blush': '😊', 'slight_smile': '🙂', 'stuck_out_tongue': '😛', 'neutral_face': '😐', 'roll_eyes': '🙄', 'tired_face': '😫',
+            'dizzy_face': '😵', 'open_mouth': '😮', 'hushed': '😯', 'raised_hand': '✋', 'v': '✌️', 'point_up': '☝️',
+            'point_down': '👇', 'point_left': '👈', 'point_right': '👉', 'broken_heart': '💔', 'sparkling_heart': '💖', 'wave2': '🌊'
         };
         this.discoveredChannelsIndex = 0;
         this.swipeStartX = null;
@@ -5025,7 +5028,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1195;
+const NYMCHAT_BUILD = 1196;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);
@@ -5883,7 +5886,10 @@ async function nostrLoginWithNsec() {
         secretKey = nym.decodeNsec(nsecInput);
         pubkey = window.NostrTools.getPublicKey(secretKey);
     } catch (err) {
-        if (typeof nym.duressTry === 'function' && nym.duressCovered() && await nym.duressTry(nsecInput)) return;
+        if (typeof nym.duressTry === 'function' && nym.duressCovered() && !nym.unlockWait('setup')) {
+            nym.unlockTake('setup');
+            if (await nym.duressTry(nsecInput)) return;
+        }
         errorEl.textContent = 'Invalid private key. Paste an nsec1… or a 64-character hex key.';
         errorEl.style.display = 'block';
         return;
@@ -5926,8 +5932,8 @@ async function nostrLoginApplyKey(nsecInput, secretKey, pubkey, opts) {
     } catch (_) { }
 
     if (typeof nym.remotePanicNoteLogin === 'function') nym.remotePanicNoteLogin();
-    const resume = opts && (opts.fresh || opts.pq || opts.pqBad)
-        ? { fresh: !!opts.fresh, pq: typeof opts.pq === 'string' ? opts.pq : null, pqBad: !!opts.pqBad }
+    const resume = opts && (opts.fresh || opts.pq || opts.pqBad || opts.strong)
+        ? { fresh: !!opts.fresh, pq: typeof opts.pq === 'string' ? opts.pq : null, pqBad: !!opts.pqBad, strong: !!opts.strong }
         : null;
     if (await nostrLoginRestart(pubkey, resume)) return 'restart';
     applyNostrLogin(pubkey, secretKey, 'nsec');
@@ -5975,10 +5981,7 @@ function takeLoginResume(pubkey) {
 }
 
 function finishLoginResume(r) {
-    if (r.fresh) {
-        adoptGeneratedNym();
-        return;
-    }
+    if (r.fresh) adoptGeneratedNym();
     const KB = window.NymKeyBackup;
     if (KB && typeof KB.afterSignIn === 'function') KB.afterSignIn(r);
 }
