@@ -2911,7 +2911,9 @@ class NostrService {
         kind: rumor.kind,
         tags: withAttest(rumor.tags, author: sig.pubkey),
         content: rumor.content));
-    await pool.publish(signed);
+    QueuedSends.instance.register(signed.id, signed.id);
+    unawaited(pool.publish(signed).then((_) {}, onError: (Object _) {}).whenComplete(
+        () => QueuedSends.instance.release(signed.id)));
     return signed;
   }
 

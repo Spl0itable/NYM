@@ -12,6 +12,19 @@ class PollLogic {
   PollLogic._();
 
   static final Random _rng = Random.secure();
+  static final RegExp _pollIdShape = RegExp(r'^[0-9a-fA-F]{64}$');
+  static final RegExp _optionIndexShape = RegExp(r'^\d{1,2}$');
+
+  static const int maxOptions = 20;
+  static const int maxPendingPolls = 500;
+  static const int maxPendingVotes = 500;
+  static const int maxPolls = 1000;
+
+  static int? _optionIndex(String raw) {
+    if (!_optionIndexShape.hasMatch(raw)) return null;
+    final idx = int.parse(raw);
+    return idx < maxOptions ? idx : null;
+  }
 
   /// 8-char base-36 poll id fragment used in the `nym-poll-<id8>` d-tag.
   static String generatePollId8() {
@@ -106,17 +119,24 @@ class PollLogic {
   /// Parses a poll-create event, or null without a question or with fewer than 2 options.
   static Poll? parsePoll(NostrEvent e) {
     final question = e.tagValue('poll_question');
-    final optionTags =
-        e.tagsNamed('poll_option').where((t) => t.length > 2).toList();
-    if (question == null || optionTags.length < 2) return null;
-    final options = optionTags
-        .map((t) => PollOption(index: int.tryParse(t[1]) ?? 0, text: t[2]))
-        .toList();
+    final optionTags = e.tagsNamed('poll_option').toList();
+    if (question == null ||
+        optionTags.length < 2 ||
+        optionTags.length > maxOptions) {
+      return null;
+    }
+    final options = <PollOption>[];
+    final seen = <int>{};
+    for (final t in optionTags) {
+      final idx = t.length > 2 ? _optionIndex(t[1]) : null;
+      if (idx == null || !seen.add(idx)) return null;
+      options.add(PollOption(index: idx, text: t[2]));
+    }
     final nymTag = e.tagValue('n');
     final nym = nymTag != null ? receivedNymBase(nymTag, e.pubkey) : 'nym';
     final gTag = e.tagValue('g');
-    if (gTag != null && !isValidChannelTag(gTag)) return null;
-    final geohash = gTag ?? '';
+    if (gTag == null || !isValidChannelTag(gTag)) return null;
+    final geohash = gTag;
     return Poll(
       id: e.id,
       question: question,
@@ -133,7 +153,8 @@ class PollLogic {
     final pollId = e.tagValue('e');
     final response = e.tagValue('response');
     if (pollId == null || response == null) return null;
-    final idx = int.tryParse(response);
+    if (!_pollIdShape.hasMatch(pollId)) return null;
+    final idx = _optionIndex(response);
     if (idx == null) return null;
     return PollVote(pollId: pollId, voter: e.pubkey, optionIndex: idx);
   }

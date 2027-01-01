@@ -4193,7 +4193,7 @@ async function handleBotPMActionPriced(context, body, botPrivkey, botPubkey) {
       { bucket: "voucher-ip", who: voucherIp, units: 1, limit: 90, windowMs: 60000 }
     ]);
     if (!voucherGate.ok) {
-      return json({ error: "Slow down \u2014 too many voucher requests. Try again in a minute." }, 429);
+      return json({ error: "Slow down \u2014 too many voucher requests. Try again in a minute." }, body.action === "voucher-issue" ? 503 : 429);
     }
     var vTier = body.tier === "pro" ? "pro" : "standard";
     var vRes;

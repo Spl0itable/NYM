@@ -28,6 +28,7 @@ import '../core/theme/nym_colors.dart';
 import '../core/utils/channel_name.dart';
 import '../core/utils/nick_parse.dart';
 import '../core/utils/nym_utils.dart';
+import '../features/composer/composer_model.dart';
 import '../features/search/viewed_chats_provider.dart';
 import '../features/ai_consent/ai_consent.dart';
 import '../features/away/away_status.dart';
@@ -13982,14 +13983,19 @@ class NostrController {
   // Polls (kind 30078), channel-only.
 
   /// Creates a poll in the current geohash channel; null when not in a channel or unable to sign.
-  Future<Poll?> publishPoll(String question, List<String> options) async {
+  Future<Poll?> publishPoll(String question, List<String> options,
+      {ChatView? view}) async {
     final service = _service;
     final identity = _identity;
     if (service == null || identity == null) return null;
-    final state = _ref.read(appStateProvider);
-    if (state.view.kind != ViewKind.channel) return null;
-    if (isBluetoothMeshChannel(state.view.id)) return null;
-    final geohash = state.view.id;
+    final target = view ?? _ref.read(appStateProvider).view;
+    if (target.kind != ViewKind.channel) return null;
+    if (isBluetoothMeshChannel(target.id)) {
+      _emitSystemMessage(tr(ComposerStrings.pollMesh));
+      return null;
+    }
+    final geohash = target.id;
+    if (!await _pollBadgeReady(service, identity)) return null;
 
     final id8 = PollLogic.generatePollId8();
     final rumor = PollLogic.buildPollEvent(
@@ -14000,7 +14006,7 @@ class NostrController {
       options: options,
       pollId8: id8,
     );
-    final signed = await service.publishPollEvent(rumor);
+    final signed = await _signPoll(service, rumor);
     if (signed == null) return null;
 
     final poll = Poll(
@@ -14019,8 +14025,39 @@ class NostrController {
     return poll;
   }
 
+  Future<bool> _pollBadgeReady(NostrService service, Identity identity) async {
+    try {
+      await _awaitAttestBadge().timeout(const Duration(seconds: 6));
+    } catch (_) {}
+    final live = _identity;
+    return identical(_service, service) &&
+        live != null &&
+        _sendKeyHolds(identity, live, service);
+  }
+
+  Future<NostrEvent?> _signPoll(
+      NostrService service, UnsignedEvent rumor) async {
+    try {
+      final signed = await service.publishPollEvent(rumor);
+      return identical(_service, service) ? signed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final Set<String> _votesInFlight = <String>{};
+
   /// Casts our vote once; true if sent.
   Future<bool> votePoll(String pollId, int optionIndex) async {
+    if (!_votesInFlight.add(pollId)) return false;
+    try {
+      return await _votePoll(pollId, optionIndex);
+    } finally {
+      _votesInFlight.remove(pollId);
+    }
+  }
+
+  Future<bool> _votePoll(String pollId, int optionIndex) async {
     final service = _service;
     final identity = _identity;
     if (service == null || identity == null) return false;
@@ -14029,6 +14066,11 @@ class NostrController {
     if (poll == null) return false;
     if (isBluetoothMeshChannel(poll.geohash)) return false;
     if (poll.votes.containsKey(identity.pubkey)) return false;
+    if (!poll.options.any((o) => o.index == optionIndex)) return false;
+    if (PollLogic.openForVotes(poll.createdAt) &&
+        !await _pollBadgeReady(service, identity)) {
+      return false;
+    }
 
     final rumor = PollLogic.buildVoteEvent(
       pubkey: identity.pubkey,
@@ -14043,8 +14085,11 @@ class NostrController {
       _emitSystemMessage(tr('This poll is closed.'));
       return false;
     }
-    final signed = await service.publishPollEvent(rumor);
-    if (signed == null) return false;
+    final signed = await _signPoll(service, rumor);
+    if (signed == null) {
+      _emitSystemMessage(tr('Not sent'));
+      return false;
+    }
     appState.applyLocalVote(pollId, optionIndex);
     return true;
   }
@@ -19520,13 +19565,19 @@ class NostrController {
       _emitSystemMessage(reason);
       return false;
     }
-    await _sendMessageContent(content, viewOverride: ChatView.group(groupId));
-    return true;
+    return _sendContentTo(ChatView.group(groupId), content);
   }
 
-  Future<bool> gtSendPmContent(String pubkey, String content) async {
-    await _sendMessageContent(content, viewOverride: ChatView.pm(pubkey));
-    return true;
+  Future<bool> gtSendPmContent(String pubkey, String content) =>
+      _sendContentTo(ChatView.pm(pubkey), content);
+
+  Future<bool> _sendContentTo(ChatView view, String content) async {
+    final since = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (await _sendMessageContent(content, viewOverride: view)) return true;
+    final text = content.trim();
+    return (_ref.read(appStateProvider).messages[view.storageKey] ??
+            const <Message>[])
+        .any((m) => m.isOwn && m.createdAt >= since && m.content == text);
   }
 
   String ecashNym(String pubkey) => getNymFromPubkey(_nymFor(pubkey), pubkey);

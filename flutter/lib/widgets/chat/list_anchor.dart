@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../models/message.dart';
+import '../../models/poll.dart';
 import 'hover_bar_controller.dart';
 
 class AnchoredUnits {
@@ -296,6 +297,29 @@ class OwnSend {
       if (m.isOwn && !m.isPM && !m.isGroup && !m.isHistorical) mine = true;
     }
     return false;
+  }
+}
+
+class OwnPollSend {
+  static const int freshSeconds = 60;
+
+  final Set<String> _seen = <String>{};
+
+  void prime(List<Poll> polls) {
+    for (final p in polls) {
+      _seen.add(p.id);
+    }
+  }
+
+  bool arrived(List<Poll> polls, String self) {
+    final since = DateTime.now().millisecondsSinceEpoch ~/ 1000 - freshSeconds;
+    var mine = false;
+    for (final p in polls) {
+      if (_seen.add(p.id) && p.pubkey == self && p.createdAt >= since) {
+        mine = true;
+      }
+    }
+    return mine;
   }
 }
 

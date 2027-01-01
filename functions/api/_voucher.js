@@ -289,7 +289,7 @@ async function voucherIssue(env, ledgerCall, args) {
 
   if (needCas) {
     if (!row || (now - (row.at || 0)) < VOUCHER_CLAIM_RESUME_MS) {
-      return { error: "That voucher request is already being issued — try again in a moment." };
+      return { error: "That voucher request is already being issued — try again in a moment.", unavailable: true };
     }
     var cas = await db.prepare(
       "UPDATE voucher_claim SET at = ? WHERE id = ? AND state = 'pending' AND at = ?"
@@ -302,7 +302,7 @@ async function voucherIssue(env, ledgerCall, args) {
           balance: await voucherBalance(db, pubkey, tier), signatures: signatures
         };
       }
-      return { error: "That voucher request is already being issued — try again in a moment." };
+      return { error: "That voucher request is already being issued — try again in a moment.", unavailable: true };
     }
   }
 

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../services/storage/mesh_file_store.dart';
+import '../../services/tor/tor_media.dart' show torMediaInUse;
 import '../messages/format/message_content.dart' show proxiedMedia;
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import 'media_notes.dart';
@@ -59,7 +60,11 @@ class MediaNoteFiles {
         if (!base.startsWith('nymnote_') && !base.startsWith('nymtor_')) {
           continue;
         }
-        if (!includeLive && _liveTempPaths.contains(entity.path)) continue;
+        if (!includeLive &&
+            (_liveTempPaths.contains(entity.path) ||
+                torMediaInUse(entity.path))) {
+          continue;
+        }
         try {
           await entity.delete();
         } catch (_) {}

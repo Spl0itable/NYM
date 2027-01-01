@@ -1,6 +1,6 @@
 // Multiplexed relay pool: one client socket fans out to many relays, deduping frames by string extraction.
 
-import { getEventHash, schnorr, ipv6Blocked, ipv6NetKey, cacheRateTake, cacheRateKnownOver, earlyHoldTake, earlyHoldGive, sha256, hostNeedsDnsCheck, hostResolvesPrivate, shouldCheckRelayDns } from './_shared.js';
+import { getEventHash, schnorr, ipv6Blocked, ipv6NetKey, cacheRateTake, cacheRateKnownOver, earlyHoldTake, earlyHoldGive, sha256, hostNeedsDnsCheck, hostAddressScope, shouldCheckRelayDns } from './_shared.js';
 import { archiveChannelKey } from './_channel-key.js';
 import { isEncryptedBlobChannelEvent } from './_encrypted-blob.js';
 import { isBridgeBlockedEvent, isBridgeBlockedFrame } from './_bridge-block.js';
@@ -2403,25 +2403,23 @@ export async function onRequest(context) {
     if (relayUrl !== APP_RELAY && shouldCheckRelayDns(env) && hostNeedsDnsCheck(relayUrl)) {
       let host = '';
       try { host = new URL(relayUrl).hostname; } catch { host = ''; }
-      const dnsWork = hostResolvesPrivate(host).then((priv) => {
+      const dnsWork = hostAddressScope(host).catch(() => 'unknown').then((scope) => {
         if (!serverOpen || !current()) {
           releaseSlot();
           return;
         }
-        if (priv) {
-          info.handled = true;
-          info.status = 'failed';
-          releaseSlot();
-          markPermanentlySkipped(relayUrl, 'blocked: private host');
+        if (scope === 'public') {
+          openUpstream();
           return;
         }
-        openUpstream();
-      }, () => {
         info.handled = true;
         info.status = 'failed';
+        trackRelayFailure(relayUrl);
         upstreams.delete(relayUrl);
         pendingGeoEvents.delete(relayUrl);
         releaseSlot();
+        if (scope === 'private') markPermanentlySkipped(relayUrl, 'blocked: private host');
+        retryAfterFailure(relayUrl, type);
         schedulePoolStatus();
       });
       if (context && typeof context.waitUntil === 'function') {

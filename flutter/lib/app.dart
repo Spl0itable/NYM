@@ -323,7 +323,8 @@ class _NymchatAppState extends ConsumerState<NymchatApp>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _leftForeground = true;
-      unawaited(MediaNoteFiles.sweepTempFiles(includeLive: true));
+      unawaited(MediaNoteFiles.sweepTempFiles(
+          includeLive: state == AppLifecycleState.detached));
       TorService.instance.onBackground();
       try {
         ref.read(nostrControllerProvider).onAppLeftForeground();

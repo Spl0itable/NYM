@@ -954,8 +954,7 @@ class AnonBotManager {
         anon: signer != null,
       );
     } on NymbotException catch (e) {
-      final code = e.statusCode ?? 0;
-      if (code >= 400 && code < 500) {
+      if (e.statusCode == 400) {
         _state?.pending = null;
         _save();
       }

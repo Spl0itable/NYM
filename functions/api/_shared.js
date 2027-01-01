@@ -3115,6 +3115,8 @@ function isSafeExternalHttpsUrl(urlStr) {
 
 var DOH_URL = "https://cloudflare-dns.com/dns-query";
 var DNS_CACHE_TTL = 300000;
+var DNS_TIMEOUT_MS = 3000;
+var DNS_ATTEMPTS = 2;
 var dnsPrivateCache = new Map();
 var RUNTIME_WEBSOCKET = typeof WebSocket === "function" ? WebSocket : null;
 
@@ -3201,44 +3203,48 @@ function hostNeedsDnsCheck(urlStr) {
   }
 }
 
-async function hostResolvesPrivate(rawHost) {
+async function dohAnswers(host, type) {
+  var init = { headers: { Accept: "application/dns-json" } };
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") init.signal = AbortSignal.timeout(DNS_TIMEOUT_MS);
+  var resp = await fetch(DOH_URL + "?name=" + encodeURIComponent(host) + "&type=" + type, init);
+  if (!resp.ok) throw new Error("DoH " + resp.status);
+  var data = await resp.json();
+  return data && Array.isArray(data.Answer) ? data.Answer : [];
+}
+
+async function hostAddressScope(rawHost) {
   var host = String(rawHost || "").toLowerCase().replace(/\.$/, "");
-  if (!host) return true;
+  if (!host) return "private";
   var now = Date.now();
   var cached = dnsPrivateCache.get(host);
-  if (cached && cached.exp > now) return cached.isPrivate;
-  var isPrivate = false;
-  var failed = false;
-  var minTtlMs = Infinity;
-  try {
-    var answers = await Promise.all(["A", "AAAA"].map(async function (type) {
-      var resp = await fetch(DOH_URL + "?name=" + encodeURIComponent(host) + "&type=" + type, {
-        headers: { Accept: "application/dns-json" }
-      });
-      if (!resp.ok) throw new Error("DoH " + resp.status);
-      var data = await resp.json();
-      return Array.isArray(data.Answer) ? data.Answer : [];
-    }));
-    var all = answers[0].concat(answers[1]);
-    for (var i = 0; i < all.length; i++) {
-      var ans = all[i];
-      if (!ans || typeof ans.data !== "string") continue;
-      if (typeof ans.TTL === "number" && Number.isFinite(ans.TTL)) {
-        var recMs = Math.max(0, Math.floor(ans.TTL * 1000));
-        if (recMs < minTtlMs) minTtlMs = recMs;
-      }
-      var record = ans.data.trim();
-      if (ans.type === 1) {
-        var v = ipv4ToInt(record);
-        if (v !== null && ipv4IntIsPrivate(v)) isPrivate = true;
-      } else if (ans.type === 28) {
-        if (ipv6IsPrivate(record)) isPrivate = true;
-      }
+  if (cached && cached.exp > now) return cached.isPrivate ? "private" : "public";
+  var answers = null;
+  for (var attempt = 0; attempt < DNS_ATTEMPTS && !answers; attempt++) {
+    try {
+      answers = await Promise.all([dohAnswers(host, "A"), dohAnswers(host, "AAAA")]);
+    } catch (e) {
+      answers = null;
     }
-  } catch (e) {
-    failed = true;
   }
-  if (failed) return true;
+  if (!answers) return "unknown";
+  var isPrivate = false;
+  var minTtlMs = Infinity;
+  var all = answers[0].concat(answers[1]);
+  for (var i = 0; i < all.length; i++) {
+    var ans = all[i];
+    if (!ans || typeof ans.data !== "string") continue;
+    if (typeof ans.TTL === "number" && Number.isFinite(ans.TTL)) {
+      var recMs = Math.max(0, Math.floor(ans.TTL * 1000));
+      if (recMs < minTtlMs) minTtlMs = recMs;
+    }
+    var record = ans.data.trim();
+    if (ans.type === 1) {
+      var v = ipv4ToInt(record);
+      if (v !== null && ipv4IntIsPrivate(v)) isPrivate = true;
+    } else if (ans.type === 28) {
+      if (ipv6IsPrivate(record)) isPrivate = true;
+    }
+  }
   var cacheMs = isPrivate
     ? DNS_CACHE_TTL
     : (minTtlMs < Infinity ? Math.min(DNS_CACHE_TTL, minTtlMs) : DNS_CACHE_TTL);
@@ -3251,8 +3257,13 @@ async function hostResolvesPrivate(rawHost) {
     for (var entry of dnsPrivateCache) {
       if (entry[1].exp <= now) dnsPrivateCache.delete(entry[0]);
     }
+    while (dnsPrivateCache.size > 5000) dnsPrivateCache.delete(dnsPrivateCache.keys().next().value);
   }
-  return isPrivate;
+  return isPrivate ? "private" : "public";
+}
+
+async function hostResolvesPrivate(rawHost) {
+  return (await hostAddressScope(rawHost)) !== "public";
 }
 
 async function fetchNoRedirect(url, init) {
@@ -3742,6 +3753,7 @@ export {
   ipv4IntIsPrivate,
   ipv6IsPrivate,
   hostNeedsDnsCheck,
+  hostAddressScope,
   hostResolvesPrivate,
   resetDnsPrivateCache,
   shouldCheckRelayDns,

@@ -723,6 +723,10 @@ Object.assign(NYM.prototype, {
 
     _cvRowSelector: '.message[data-message-id], .me-message[data-message-id], .group-notice[data-message-id]',
 
+    _cvRowsOf(listEl) {
+        return Array.from(listEl.querySelectorAll(this._cvRowSelector)).filter((row) => !(row.classList && row.classList.contains('poll-message')));
+    },
+
     // Columns are painted once then only appended to, so store fills that bypass displayMessage need reconciling.
     _cvColumnBehind(col) {
         if (!col || !col.listEl) return false;
@@ -732,7 +736,7 @@ Object.assign(NYM.prototype, {
             : this.getFilteredMessages(col.key);
         const pageSize = isPM ? this.pmPageSize : this.channelPageSize;
         const expected = Math.min(store.length, pageSize);
-        const rows = col.listEl.querySelectorAll(this._cvRowSelector);
+        const rows = this._cvRowsOf(col.listEl);
         if (rows.length < expected) return true;
         if (!rows.length || !store.length) return false;
         // Only repaint when pinned to the bottom so reconciling never yanks a column the user is reading.
@@ -777,7 +781,7 @@ Object.assign(NYM.prototype, {
         const sc = col.scrollerEl;
         if (!sc || typeof sc.getBoundingClientRect !== 'function') return null;
         const top = sc.getBoundingClientRect().top;
-        for (const row of col.listEl.querySelectorAll(this._cvRowSelector)) {
+        for (const row of this._cvRowsOf(col.listEl)) {
             const r = row.getBoundingClientRect();
             if (r.bottom > top) return { id: row.dataset.messageId, y: r.top - top };
         }
@@ -787,7 +791,7 @@ Object.assign(NYM.prototype, {
     _cvRestoreReadingPlace(col, place) {
         const sc = col.scrollerEl;
         let row = null;
-        for (const r of col.listEl.querySelectorAll(this._cvRowSelector)) {
+        for (const r of this._cvRowsOf(col.listEl)) {
             if (r.dataset.messageId === place.id) { row = r; break; }
         }
         if (!row) return false;

@@ -3079,7 +3079,7 @@ function addPollOption() {
     row.className = 'poll-option-input-row';
     row.innerHTML = `
         <input type="text" class="form-input" placeholder="Option ${existing.length + 1}" maxlength="100" data-poll-option>
-        <button class="poll-remove-option-btn" data-action="removeParent" title="Remove">✕</button>
+        <button class="poll-remove-option-btn" data-action="removePollOption" title="Remove">✕</button>
     `;
     container.appendChild(row);
     if (existing.length + 1 >= 6) {
@@ -3087,7 +3087,18 @@ function addPollOption() {
     }
 }
 
-function submitPoll() {
+function removePollOption(btn) {
+    const row = btn && btn.closest('.poll-option-input-row');
+    if (row) row.remove();
+    const inputs = document.querySelectorAll('#pollOptionsContainer [data-poll-option]');
+    inputs.forEach((input, i) => { input.placeholder = `Option ${i + 1}`; });
+    if (inputs.length < 6) document.getElementById('pollAddOptionBtn').style.display = '';
+}
+
+let pollSubmitting = false;
+
+async function submitPoll() {
+    if (pollSubmitting) return;
     const question = document.getElementById('pollQuestion').value.trim();
     if (!question) {
         window.showAppAlert('Please enter a question.');
@@ -3103,8 +3114,27 @@ function submitPoll() {
         window.showAppAlert('Please add at least 2 options.');
         return;
     }
-    nym.publishPoll(question, options);
-    closeModal('pollModal');
+    const direct = nym.inPMMode;
+    const btn = document.querySelector('#pollModal [data-action="submitPoll"]');
+    if (direct) {
+        closeModal('pollModal');
+    } else {
+        pollSubmitting = true;
+        if (btn) btn.disabled = true;
+    }
+    let sent = false;
+    try {
+        sent = await nym.publishPoll(question, options);
+    } catch (_) {
+        nym.displaySystemMessage(nym.uiText("Couldn't send the poll. Try again."));
+    } finally {
+        if (!direct) {
+            pollSubmitting = false;
+            if (btn) btn.disabled = false;
+        }
+    }
+    if (sent && !direct) closeModal('pollModal');
+    else if (!sent && direct) document.getElementById('pollModal').classList.add('active');
 }
 
 const NICK_EDIT_PARTS = ['nickEditPubkeyGroup', 'nickEditNickGroup', 'nickEditAvatarGroup', 'nickEditBannerGroup',
@@ -4995,7 +5025,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1192;
+const NYMCHAT_BUILD = 1195;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);

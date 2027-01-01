@@ -453,6 +453,7 @@ window.nymHaptic = function (kind) {
         'submitReport':               function () { nym().submitReport(); },
 
         'addPollOption':              function () { window.addPollOption(); },
+        'removePollOption':           function (_e, t) { window.removePollOption(t); },
         'submitPoll':                 function () { window.submitPoll(); },
 
         'cancelDevNsec':              function () { window.cancelDevNsec(); },
@@ -760,7 +761,6 @@ window.nymHaptic = function (kind) {
 
         'errorHideElement':           function (_e, t) { t.style.display = 'none'; },
 
-        'removeParent':               function (_e, t) { if (t.parentElement) t.parentElement.remove(); },
         'removeElementById':          function (_e, t) {
             var el = byId(t.dataset.removeId);
             if (el) el.remove();

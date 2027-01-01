@@ -4163,11 +4163,12 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (state.polls.containsKey(e.id)) return;
     final poll = PollLogic.parsePoll(e);
     if (poll == null) return;
-    state.polls[e.id] = poll;
+    _storePoll(poll);
 
     final buffered = _pendingPollVotes.remove(e.id);
     if (buffered != null) {
       for (final v in buffered) {
+        if (!poll.options.any((o) => o.index == v.optionIndex)) continue;
         poll.votes.putIfAbsent(v.voter, () => v.optionIndex);
       }
     }
@@ -4190,9 +4191,15 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
     final poll = state.polls[vote.pollId];
     if (poll == null) {
-      _pendingPollVotes.putIfAbsent(vote.pollId, () => []).add(vote);
+      if (!_pendingPollVotes.containsKey(vote.pollId) &&
+          _pendingPollVotes.length >= PollLogic.maxPendingPolls) {
+        _pendingPollVotes.remove(_pendingPollVotes.keys.first);
+      }
+      final pending = _pendingPollVotes.putIfAbsent(vote.pollId, () => []);
+      if (pending.length < PollLogic.maxPendingVotes) pending.add(vote);
       return;
     }
+    if (!poll.options.any((o) => o.index == vote.optionIndex)) return;
     if (poll.votes.containsKey(vote.voter)) return;
     poll.votes[vote.voter] = vote.optionIndex;
     _scheduleEmit();
@@ -4200,8 +4207,19 @@ class AppStateNotifier extends StateNotifier<AppState> {
 
   /// Registers a local poll so the UI updates immediately.
   void upsertPoll(Poll poll) {
-    state.polls[poll.id] = poll;
+    _storePoll(poll);
     _scheduleEmit();
+  }
+
+  void _storePoll(Poll poll) {
+    state.polls[poll.id] = poll;
+    if (state.polls.length <= PollLogic.maxPolls) return;
+    for (final old in state.polls.values.toList()) {
+      if (state.polls.length <= PollLogic.maxPolls) return;
+      if (old.id == poll.id || old.pubkey == state.selfPubkey) continue;
+      state.polls.remove(old.id);
+      _closedPolls.remove(old.id);
+    }
   }
 
   final Set<String> _closedPolls = <String>{};
@@ -8673,13 +8691,17 @@ final pollsForCurrentViewProvider = Provider<List<Poll>>((ref) {
       (s) => (s.view.storageKey, s.viewRevOf(s.view.storageKey))));
   final s = ref.read(appStateProvider);
   if (s.view.kind != ViewKind.channel) return const [];
-  final geohash = s.view.id;
-  final out = [
-    for (final p in s.polls.values)
-      if (p.geohash == geohash && !s.isPollHidden(p)) s.visiblePoll(p)
-  ]..sort((a, b) => a.createdAt - b.createdAt);
-  return out;
+  return channelPolls(s, s.view.id);
 });
+
+List<Poll> channelPolls(AppState s, String channel) {
+  if (s.polls.isEmpty) return const [];
+  final key = channel.toLowerCase();
+  return [
+    for (final p in s.polls.values)
+      if (p.geohash.toLowerCase() == key && !s.isPollHidden(p)) s.visiblePoll(p)
+  ]..sort((a, b) => a.createdAt - b.createdAt);
+}
 
 final zapsProvider = Provider<Map<String, MessageZaps>>((ref) {
   return ref.watch(appStateProvider).zaps;

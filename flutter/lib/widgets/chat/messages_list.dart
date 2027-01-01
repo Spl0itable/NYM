@@ -241,6 +241,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
   final ReaderAway _reader = ReaderAway();
   late final HoldCatchUp _catchUp;
   final OwnSend _own = OwnSend();
+  final OwnPollSend _ownPolls = OwnPollSend();
   Map<int, String> _unitByIndex = const {};
   _UnitsBuild? _units;
   int _seenScrolls = 0;
@@ -432,7 +433,11 @@ class _MessagesListState extends ConsumerState<MessagesList> {
     if (app.view.storageKey != _viewKey) return;
     final scroller = ref.read(messageListScrollerProvider(_viewKey));
     _reader.sync(scroller.readerJumps);
-    if (_own.arrived(ref.read(messagesForCurrentViewProvider)) && !_ownPin) {
+    final ownMessage =
+        _own.arrived(ref.read(messagesForCurrentViewProvider));
+    final ownPoll = _ownPolls.arrived(
+        ref.read(pollsForCurrentViewProvider), app.selfPubkey);
+    if ((ownMessage || ownPoll) && !_ownPin) {
       _reader.reset();
       _ownPin = true;
       SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -851,6 +856,7 @@ class _MessagesListState extends ConsumerState<MessagesList> {
     _own.prime(messages);
     final reactions = ref.watch(reactionsProvider);
     final polls = ref.watch(pollsForCurrentViewProvider);
+    _ownPolls.prime(polls);
     ref.listen(messagesForCurrentViewProvider, (_, _) => _keepAnchor());
     ref.listen(
       messagesForCurrentViewProvider,

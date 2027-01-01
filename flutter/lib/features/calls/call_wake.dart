@@ -337,18 +337,17 @@ class RingRegistration {
     final stored = _kv.getString(tokenKey);
     if (stored != null && stored.contains(':')) {
       final idx = stored.indexOf(':');
-      final p = stored.substring(0, idx);
-      final raw = stored.substring(idx + 1);
-      final norm = p == 'apns' ? raw.trim().toLowerCase() : raw.trim();
-      if (norm.isNotEmpty) {
-        return sha256.convert(utf8.encode('$p:$norm')).toString();
-      }
+      final hash = _tokenHash(stored.substring(0, idx), stored.substring(idx + 1));
+      if (hash != null) return hash;
     }
     final t = _target;
-    if (t == null) return null;
-    final norm = t.$1 == 'apns' ? t.$2.trim().toLowerCase() : t.$2.trim();
+    return t == null ? null : _tokenHash(t.$1, t.$2);
+  }
+
+  static String? _tokenHash(String platform, String token) {
+    final norm = platform == 'apns' ? token.trim().toLowerCase() : token.trim();
     if (norm.isEmpty) return null;
-    return sha256.convert(utf8.encode('${t.$1}:$norm')).toString();
+    return sha256.convert(utf8.encode('$platform:$norm')).toString();
   }
 
   Future<bool> _retire(ContactWakes c) async {
@@ -392,9 +391,13 @@ class RingRegistration {
     final w = wake;
     if (w == null || token.isEmpty) return false;
     final before = _target;
+    final old = _legacyTokenHash;
     await _kv.setString(targetKey, jsonEncode({'p': platform, 't': token, 'e': env}));
     var ok = true;
     if (legacyActive) {
+      if (old != null && old != _tokenHash(platform, token)) {
+        await _client.post('unregister', {'wake': w, 'tokenHash': old});
+      }
       ok = await _client.post('register', <String, String>{
         'wake': w,
         'platform': platform,

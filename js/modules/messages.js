@@ -5335,6 +5335,7 @@ Object.assign(NYM.prototype, {
         if (messages.length === 0) {
             // Columns render through here while still empty; shimmer, then settle into a note.
             this._showMessageSkeleton(container, () => this._appendEmptyNote(container, 'No recent messages'), storageKey);
+            if (!isPM && typeof this._renderPollsIn === 'function') this._renderPollsIn(container, storageKey);
             return;
         }
 
@@ -5392,6 +5393,7 @@ Object.assign(NYM.prototype, {
             if (startIdx === 0) this._chEdgeNotice(container);
             this._cnPreplaceDivider(container, storageKey, landId);
         }
+        if (!isPM && typeof this._renderPollsIn === 'function') this._renderPollsIn(container, storageKey, false);
 
         // Regroup after bulk render, since per-insert grouping is fragile to order and late bubble settings.
         this._recomputeAllBubbleGrouping(container);
@@ -5520,6 +5522,7 @@ Object.assign(NYM.prototype, {
         }
         const note = container.querySelector(':scope > .msg-history-note');
         container.insertBefore(frag, note ? note.nextSibling : container.firstChild);
+        if (!isPM && typeof this._renderPollsIn === 'function') this._renderPollsIn(container, key, false);
         this._recomputeAllBubbleGrouping(container);
         this._chWinRestore(scroller, anchor);
         requestAnimationFrame(() => this._chWinRestore(scroller, anchor));
@@ -5603,6 +5606,7 @@ Object.assign(NYM.prototype, {
         }
 
         if (windowed) this._chWinTrim(storageKey, container, true);
+        if (typeof this._renderPollsIn === 'function') this._renderPollsIn(container, storageKey, false);
 
         if (!this._olderRegroupLater) this._recomputeAllBubbleGrouping(container);
 
@@ -5631,6 +5635,8 @@ Object.assign(NYM.prototype, {
         }
         return true;
     },
+
+    _chRowSelector: '.message[data-message-id]:not(.poll-message)',
 
     _chWinIndex(messages, id) {
         if (!id) return -1;
@@ -5695,7 +5701,7 @@ Object.assign(NYM.prototype, {
         const scroller = this._getMessagesScroller();
         if (!scroller || this.activeThread || container.dataset.virtualScrollKey !== key) return false;
         if (typeof this._threadViewOccupies === 'function' && this._threadViewOccupies(container)) return false;
-        let rows = container.querySelectorAll('.message[data-message-id]');
+        let rows = container.querySelectorAll(this._chRowSelector);
         if (!rows.length) return false;
         const list = this.getFilteredMessages(key);
         const first = this._chWinIndex(list, rows[0].dataset.messageId);
@@ -5716,7 +5722,7 @@ Object.assign(NYM.prototype, {
             this._chWinTrim(key, container, !!this.userScrolledUp);
             this._recomputeAllBubbleGrouping(container);
             this._chWinDivider(key);
-            rows = container.querySelectorAll('.message[data-message-id]');
+            rows = container.querySelectorAll(this._chRowSelector);
             last = this._chWinIndex(list, rows[rows.length - 1].dataset.messageId);
         }
         const tail = !this._chWinDetached(key) && last >= 0 && last < list.length - 1;
@@ -5779,9 +5785,10 @@ Object.assign(NYM.prototype, {
     },
 
     _chWinPrune(container, fromEnd, count) {
-        const rows = container.querySelectorAll('.message[data-message-id]');
+        const rows = container.querySelectorAll(this._chRowSelector);
         const n = Math.min(count, rows.length);
         for (let i = 0; i < n; i++) this._chWinPruneRow(container, rows[fromEnd ? rows.length - 1 - i : i]);
+        this._chDropEdgePolls(container, fromEnd);
         let edge = fromEnd ? container.lastElementChild : container.firstElementChild;
         while (edge && !edge.matches('.message[data-message-id]') && !edge.querySelector('.message[data-message-id]')) {
             const next = fromEnd ? edge.previousElementSibling : edge.nextElementSibling;
@@ -5790,11 +5797,20 @@ Object.assign(NYM.prototype, {
         }
     },
 
+    _chDropEdgePolls(container, fromEnd) {
+        const all = Array.from(container.querySelectorAll('.message[data-message-id]'));
+        if (fromEnd) all.reverse();
+        for (const el of all) {
+            if (!el.classList.contains('poll-message')) return;
+            this._chWinPruneRow(container, el);
+        }
+    },
+
     _chWinTrim(key, container, fromEnd) {
-        const over = container.querySelectorAll('.message[data-message-id]').length - (this.channelWindowSize || 150);
+        const over = container.querySelectorAll(this._chRowSelector).length - (this.channelWindowSize || 150);
         if (over <= 0) return false;
         this._chWinPrune(container, fromEnd, over);
-        const rows = container.querySelectorAll('.message[data-message-id]');
+        const rows = container.querySelectorAll(this._chRowSelector);
         if (!rows.length) return true;
         if (fromEnd) {
             this.channelWindowEnd.set(key, rows[rows.length - 1].dataset.messageId);
@@ -5866,6 +5882,7 @@ Object.assign(NYM.prototype, {
         this._chWinFill(container, messages.slice(from, to));
         if (from === 0) this._chEdgeNotice(container);
         this._applyDirectHistoryNote(container);
+        if (typeof this._renderPollsIn === 'function') this._renderPollsIn(container, key, false);
         this._recomputeAllBubbleGrouping(container);
         if (to < messages.length) this.userScrolledUp = true;
     },
@@ -5896,6 +5913,7 @@ Object.assign(NYM.prototype, {
         if (end + next.length >= messages.length - 1) this.channelWindowEnd.delete(storageKey);
         else this.channelWindowEnd.set(storageKey, messages[end + next.length].id);
         this._chWinTrim(storageKey, container, false);
+        if (typeof this._renderPollsIn === 'function') this._renderPollsIn(container, storageKey, false);
         this._recomputeAllBubbleGrouping(container);
         this._chWinRestore(scroller, anchor);
         requestAnimationFrame(() => this._chWinRestore(scroller, anchor));
@@ -5914,13 +5932,14 @@ Object.assign(NYM.prototype, {
             return true;
         }
         if (container.dataset.virtualScrollKey !== storageKey) return false;
-        const msgEls = container.querySelectorAll('.message');
+        const msgEls = container.querySelectorAll('.message:not(.poll-message)');
         const excess = msgEls.length - this.channelPageSize;
         if (excess <= 0) return false;
         for (let i = 0; i < excess; i++) {
             this._revokeNodeBlobs(msgEls[i]);
             msgEls[i].remove();
         }
+        this._chDropEdgePolls(container, false);
 
         const messages = this.getFilteredMessages(storageKey);
         const newStart = Math.max(0, messages.length - this.channelPageSize);

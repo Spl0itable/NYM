@@ -813,12 +813,27 @@ Object.assign(NYM.prototype, {
         this.sendToRelay(['EVENT', signedEvent]);
     },
 
+    _p2pAtCapacity() {
+        const busy = (t) => !!t && t.status !== 'complete' && t.status !== 'error';
+        let n = 0;
+        this.p2pActiveTransfers.forEach((t) => { if (busy(t)) n++; });
+        if (n >= 32) return true;
+        if (this.p2pConnections.size < 32) return false;
+        for (const id of [...this.p2pConnections.keys()]) {
+            const transferId = String(id).slice(65);
+            const dc = this.p2pDataChannels && this.p2pDataChannels.get(id);
+            if (busy(this.p2pActiveTransfers.get(transferId)) || (dc && dc.bufferedAmount > 0)) continue;
+            this.cleanupP2PConnection(id, transferId);
+        }
+        return this.p2pConnections.size >= 32;
+    },
+
     async handleP2POffer(senderPubkey, data, sealed) {
         const { sdp, transferId, offerId } = data;
 
         if (!this.isValidOfferId(offerId)) return;
         if (typeof transferId !== 'string' || !transferId || transferId.length > 128 || !transferId.startsWith(offerId + '-') || this.p2pActiveTransfers.has(transferId)) return;
-        if (this.p2pConnections.size >= 32 || this.p2pActiveTransfers.size >= 32) return;
+        if (this._p2pAtCapacity()) return;
 
         if (!this.p2pPendingFiles.has(offerId)) {
             return;

@@ -20,6 +20,7 @@ import '../../core/theme/nym_theme_swap.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../features/duo/duo_rail.dart';
 import '../../features/layout/layout_model.dart';
+import '../../features/layout/pointer_input.dart';
 import '../../features/toasts/event_toast_center.dart';
 import '../../features/groups/group_logic.dart';
 import '../../features/chat_nav/chat_nav.dart';
@@ -34,12 +35,14 @@ import '../../features/nymbot/nymbot_providers.dart'
     show BotChatController, botChatControllerProvider, mergeBotThreadWithInfo;
 import '../../features/nymbot/bot_runs_view.dart' show botRunTrailing;
 import '../../features/pms/pm_logic.dart';
+import '../../features/polls/poll_card.dart';
 import '../../features/reactions/reaction_picker.dart';
 import '../../features/shop/cosmetics.dart';
 import '../../models/channel.dart';
 import '../../models/group.dart';
 import '../../models/pm_conversation.dart';
 import '../../models/message.dart';
+import '../../models/poll.dart';
 import '../../models/settings.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
@@ -1887,6 +1890,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
   final ReaderAway _reader = ReaderAway();
   late final HoldCatchUp _catchUp;
   final OwnSend _own = OwnSend();
+  final OwnPollSend _ownPolls = OwnPollSend();
   final VisibleMessagesMemo _visible = VisibleMessagesMemo();
   bool _ownPin = false;
   Map<int, String> _unitByIndex = const {};
@@ -1901,7 +1905,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
   final ValueNotifier<bool> _showScrollButton = ValueNotifier(false);
 
   /// Detects appended messages for autoscroll.
-  int _lastMessageCount = 0;
+  int _lastRowCount = 0;
 
   late final ChatNavListBinding _nav =
       ChatNavListBinding(ref, _positions, inset: _bottomInset)
@@ -1939,7 +1943,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     if (old.desc.storageKey != widget.desc.storageKey) {
       _navService.release(old.desc.storageKey);
       // A repurposed column re-renders pinned to the newest message.
-      _lastMessageCount = 0;
+      _lastRowCount = 0;
       _atBottom = true;
       _showScrollButton.value = false;
       _restore = null;
@@ -2028,30 +2032,61 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     return messages;
   }
 
-  _ColumnGroups _groupsFor(
-      AppState app, Settings settings, List<Message> messages) {
+  List<Poll> _pollsNow(AppState app) => widget.desc.kind == _ColumnKind.channel
+      ? channelPolls(app, widget.desc.storageKey.substring(1))
+      : const [];
+
+  List<_ColumnUnit> _unitsOf(AppState app, Settings settings,
+      List<Message> messages, List<Poll> polls, String mentionToken) {
+    final out = <_ColumnUnit>[];
+    void addRun(List<Message> run) {
+      if (run.isEmpty) return;
+      final groups = splitGroupsByDay(
+        buildMessageGroups(
+          run,
+          reactions: app.reactions,
+          useBubbles: settings.useBubbles,
+          mentionToken: mentionToken,
+          breakBefore: _navBreak,
+        ),
+        (MessageGroupEntry e) => e.message.createdAt,
+      );
+      for (final g in groups) {
+        out.add(_ColumnUnit.group(g));
+      }
+    }
+
+    var from = 0;
+    for (final poll in polls) {
+      var to = from;
+      while (to < messages.length &&
+          messages[to].createdAt <= poll.createdAt) {
+        to++;
+      }
+      addRun(messages.sublist(from, to));
+      out.add(_ColumnUnit.poll(poll));
+      from = to;
+    }
+    addRun(from == 0 ? messages : messages.sublist(from));
+    return out;
+  }
+
+  _ColumnGroups _groupsFor(AppState app, Settings settings,
+      List<Message> messages, List<Poll> polls) {
     final mentionToken = '@${_baseNym(app.selfNym)}';
     final cached = _groups;
     if (cached != null &&
         cached.rev == app.displayRev &&
         cached.count == messages.length &&
+        cached.pollCount == polls.length &&
         cached.mentionToken == mentionToken &&
         cached.useBubbles == settings.useBubbles &&
         cached.breakBefore == _navBreak) {
       return cached;
     }
-    final groups = splitGroupsByDay(
-      buildMessageGroups(
-        messages,
-        reactions: app.reactions,
-        useBubbles: settings.useBubbles,
-        mentionToken: mentionToken,
-        breakBefore: _navBreak,
-      ),
-      (MessageGroupEntry e) => e.message.createdAt,
-    );
-    final starts =
-        dayStartIndexes(groups, (MessageGroupEntry e) => e.message.createdAt);
+    final groups = _unitsOf(app, settings, messages, polls, mentionToken);
+    final clock = DayClock.instance;
+    String? lastDay;
     final indexById = <String, int>{};
     final indexByUnit = <String, int>{};
     final unitByIndex = <int, String>{};
@@ -2060,18 +2095,20 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     final offset = _slotOffset(cached, groups);
     for (var f = 0; f < groups.length; f++) {
       final revIndex = offset + groups.length - 1 - f;
-      atByIndex[revIndex] = groups[f].first.message.createdAt;
-      if (starts.contains(f)) dayStarts.add(revIndex);
-      for (final e in groups[f]) {
+      atByIndex[revIndex] = groups[f].firstAt;
+      if (clock.keyOf(groups[f].firstAt) != lastDay) dayStarts.add(revIndex);
+      lastDay = clock.keyOf(groups[f].lastAt);
+      for (final e in groups[f].entries) {
         indexById[e.message.id] = revIndex;
       }
-      final unit = _unitOf(groups[f]);
+      final unit = groups[f].id;
       indexByUnit[unit] = revIndex;
       unitByIndex[revIndex] = unit;
     }
     return _groups = _ColumnGroups(
       rev: app.displayRev,
       count: messages.length,
+      pollCount: polls.length,
       mentionToken: mentionToken,
       useBubbles: settings.useBubbles,
       breakBefore: _navBreak,
@@ -2087,18 +2124,15 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
 
   static const int _slotReserve = 64;
 
-  static String _unitOf(List<MessageGroupEntry> group) =>
-      'cvgroup_${group.first.message.id}';
-
-  int _slotOffset(_ColumnGroups? prev, List<List<MessageGroupEntry>> groups) {
+  int _slotOffset(_ColumnGroups? prev, List<_ColumnUnit> groups) {
     if (prev == null || prev.groups.isEmpty || groups.isEmpty) {
       return _slotReserve;
     }
-    final newest = _unitOf(prev.groups.last);
+    final newest = prev.groups.last.id;
     for (var f = groups.length - 1, k = 0;
         f >= 0 && k <= prev.offset;
         f--, k++) {
-      if (_unitOf(groups[f]) == newest) return prev.offset - k;
+      if (groups[f].id == newest) return prev.offset - k;
     }
     return _slotReserve;
   }
@@ -2123,7 +2157,12 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     final scroller =
         ref.read(messageListScrollerProvider(widget.desc.storageKey));
     _reader.sync(scroller.readerJumps);
-    if (_own.arrived(_messagesNow(ref.read(appStateProvider))) && !_ownPin) {
+    final app = ref.read(appStateProvider);
+    final messages = _messagesNow(app);
+    final polls = _pollsNow(app);
+    final ownMessage = _own.arrived(messages);
+    final ownPoll = _ownPolls.arrived(polls, app.selfPubkey);
+    if ((ownMessage || ownPoll) && !_ownPin) {
       _reader.reset();
       _ownPin = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2137,10 +2176,9 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
       _keeper.reset();
     }
     if (scroller.animating) return;
-    final app = ref.read(appStateProvider);
     final before = _groups;
     final built =
-        _groupsFor(app, ref.read(settingsProvider), _messagesNow(app));
+        _groupsFor(app, ref.read(settingsProvider), messages, polls);
     final positions = _positions.itemPositions.value;
     ItemPosition? newest;
     final newestIndex = before?.offset ?? 0;
@@ -2155,7 +2193,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
         _bottomInset - newest.itemLeadingEdge * _viewportHeight < 120;
     final moved = before == null ||
         before.groups.isEmpty ||
-        built.indexByUnit[_unitOf(before.groups.last)] != before.offset;
+        built.indexByUnit[before.groups.last.id] != before.offset;
     if (follow && !moved) {
       if (ref.read(settingsProvider).autoscroll) {
         _follow.armed = true;
@@ -2177,7 +2215,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
       newestIndex: newestIndex,
       newestTo: built.offset,
       newestUnitTo:
-          built.groups.isEmpty ? null : _unitOf(built.groups.last),
+          built.groups.isEmpty ? null : built.groups.last.id,
     );
   }
 
@@ -2263,10 +2301,13 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     }
 
     // Autoscroll new messages while at bottom, unless `settings.autoscroll` is off.
+    final polls = _pollsNow(app);
+    final rows = messages.length + polls.length;
     _own.prime(messages);
-    if (messages.length != _lastMessageCount) {
-      final added = messages.length > _lastMessageCount;
-      _lastMessageCount = messages.length;
+    _ownPolls.prime(polls);
+    if (rows != _lastRowCount) {
+      final added = rows > _lastRowCount;
+      _lastRowCount = rows;
       if (added &&
           settings.autoscroll &&
           _atBottom &&
@@ -2295,7 +2336,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     final threadOpen = activeThread != null && appThreadsEnabled;
 
     final showFocus = widget.focused && !mobile;
-    if (threadOpen || messages.isEmpty) _listBuilt = false;
+    if (threadOpen || rows == 0) _listBuilt = false;
 
     final body = AnimatedContainer(
       duration: NymThemeSwap.motion(context, NymMotion.transition),
@@ -2343,7 +2384,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                 key: _floatHost,
                 children: [
                   Positioned.fill(
-                    child: messages.isEmpty
+                    child: rows == 0
                         // Shimmer then empty note, keyed on the storage key so re-pointing replays it.
                         ? _DeckEmptyOrLoading(
                             key: ValueKey('cvempty_${widget.desc.storageKey}'),
@@ -2355,7 +2396,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                             _navBreak = _nav.prepare(
                                 widget.desc.storageKey, messages);
                             final built =
-                                _groupsFor(app, settings, messages);
+                                _groupsFor(app, settings, messages, polls);
                             final groups = built.groups;
                             final scroller = ref.read(
                                 messageListScrollerProvider(
@@ -2415,11 +2456,16 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                                   if (revIndex < built.offset) {
                                     return const SizedBox.shrink();
                                   }
-                                  final entries = groups[
+                                  final unit = groups[
                                       built.offset + groups.length - 1 - revIndex];
+                                  final entries = unit.entries;
+                                  final poll = unit.poll;
                                   final unitId = built.unitByIndex[revIndex]!;
                                   // Per-row RepaintBoundary, keyed by the group's lead id so appends don't restart snap-in animations.
-                                  final group = MessageGroup(
+                                  final Widget group = poll != null
+                                      ? PollCard(
+                                          poll: poll, settings: settings)
+                                      : MessageGroup(
                                       entries: entries,
                                       settings: settings,
                                       columnsMode: true,
@@ -2432,11 +2478,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                                           ? (m) => botRunTrailing(m, context.nym)
                                           : null,
                                     );
-                                  return RepaintBoundary(
-                                    key: ValueKey(unitId),
-                                    child: MessageSelection.item(
-                                      context,
-                                      AnchoredUnit(
+                                  final Widget row = AnchoredUnit(
                                       id: unitId,
                                       units: _anchors,
                                       child: Column(
@@ -2452,6 +2494,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                                                   settings.useBubbles,
                                             ),
                                           if (_navBreak != null &&
+                                              entries.isNotEmpty &&
                                               entries.first.message.id ==
                                                   _navBreak)
                                             ChatNavDivider(
@@ -2461,7 +2504,13 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                                               child: group),
                                         ],
                                       ),
-                                    )),
+                                    );
+                                  return RepaintBoundary(
+                                    key: ValueKey(unitId),
+                                    child: poll != null
+                                        ? MessageSelection.plain(
+                                            PointerInput.mouseOf(context), row)
+                                        : MessageSelection.item(context, row),
                                   );
                                 },
                               )),
@@ -2469,7 +2518,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                             });
                           }),
                   ),
-                  if (messages.isNotEmpty)
+                  if (rows > 0)
                     Positioned(
                       top: DayLabels.floatTopPx.toDouble(),
                       left: 0,
@@ -2478,7 +2527,7 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                         child: DayFloatLabel(controller: _dayFloat),
                       ),
                     ),
-                  if (messages.isNotEmpty)
+                  if (rows > 0)
                     Positioned(
                       left: ChatFabs.rightColumn,
                       right: fabRight(0, true),
@@ -3707,10 +3756,25 @@ class _DashedBorderPainter extends CustomPainter {
       old.strokeWidth != strokeWidth;
 }
 
+class _ColumnUnit {
+  const _ColumnUnit.group(this.entries) : poll = null;
+  const _ColumnUnit.poll(Poll this.poll) : entries = const [];
+
+  final List<MessageGroupEntry> entries;
+  final Poll? poll;
+
+  String get id => poll != null
+      ? 'poll_${poll!.id}'
+      : 'cvgroup_${entries.first.message.id}';
+  int get firstAt => poll?.createdAt ?? entries.first.message.createdAt;
+  int get lastAt => poll?.createdAt ?? entries.last.message.createdAt;
+}
+
 class _ColumnGroups {
   _ColumnGroups({
     required this.rev,
     required this.count,
+    required this.pollCount,
     required this.mentionToken,
     required this.useBubbles,
     this.breakBefore,
@@ -3725,10 +3789,11 @@ class _ColumnGroups {
 
   final int rev;
   final int count;
+  final int pollCount;
   final String mentionToken;
   final bool useBubbles;
   final String? breakBefore;
-  final List<List<MessageGroupEntry>> groups;
+  final List<_ColumnUnit> groups;
   final Map<String, int> indexById;
   final Map<String, int> indexByUnit;
   final Map<int, String> unitByIndex;

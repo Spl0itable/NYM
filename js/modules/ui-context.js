@@ -1131,7 +1131,7 @@ Object.assign(NYM.prototype, {
         const pending = this._unfurlInflight.get(url);
         if (pending) return pending;
         const p = this._unfurlFetch(url)
-            .then(data => this._cacheUnfurl(url, data))
+            .then(data => data === undefined ? null : this._cacheUnfurl(url, data))
             .catch(() => this._cacheUnfurl(url, null))
             .finally(() => this._unfurlInflight.delete(url));
         this._unfurlInflight.set(url, p);
@@ -1151,6 +1151,7 @@ Object.assign(NYM.prototype, {
                 }
             }
             if (proxied && !this._proxyUnreachable(proxied)) {
+                if (proxied.status === 429) return undefined;
                 if (!proxied.ok) return null;
                 data = await proxied.json();
             } else {

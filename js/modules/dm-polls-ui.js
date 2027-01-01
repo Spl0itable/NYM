@@ -58,11 +58,21 @@
                 this.displaySystemMessage(refusal);
                 return false;
             }
+            const groupId = this.currentGroup;
+            const peer = this.currentPM;
+            const rows = () => {
+                const key = groupId ? this.getGroupConversationKey(groupId) : this.getPMConversationKey(peer);
+                return ((this.pmMessages && this.pmMessages.get(key)) || []).filter((m) => m && m.isOwn && m.content === content);
+            };
+            const before = new Set(rows());
             let ok = false;
-            if (this.currentGroup) ok = await this.sendGroupMessage(content, this.currentGroup);
-            else if (this.currentPM) ok = await this.sendPM(content, this.currentPM);
-            if (!ok) this.displaySystemMessage(this._dpx(P().STRINGS.sendFailed));
-            return !!ok;
+            try {
+                if (groupId) ok = await this.sendGroupMessage(content, groupId);
+                else if (peer) ok = await this.sendPM(content, peer);
+            } catch (_) { }
+            if (ok || rows().some((m) => !before.has(m))) return true;
+            this.displaySystemMessage(this._dpx(P().STRINGS.sendFailed));
+            return false;
         },
 
         _dpLocate(pollId) {
@@ -121,6 +131,12 @@
             await this._sendGiftWrapsAsync([me.pubkey, msg.conversationPubkey], rumor, null, null, { claim });
         },
 
+        _dpCanSend() {
+            if (typeof this._canSendGiftWraps !== 'function' || this._canSendGiftWraps()) return true;
+            this.displaySystemMessage(this.uiText('Not sent'));
+            return false;
+        },
+
         async dmPollVote(pollId, optionIndex) {
             const loc = this._dpLocate(pollId);
             if (!loc) return;
@@ -134,6 +150,7 @@
                 return;
             }
             if (t.choices[this.pubkey] === idx) return;
+            if (!this._dpCanSend()) return;
             const store = this._dpStore();
             const ts = P().nextVoteTs(store[pollId], this.pubkey, nowSec());
             const rumor = this._dpControlRumor(msg, P().voteTags(pollId, idx), P().voteContent(poll.options[idx]), ts);
@@ -151,6 +168,7 @@
             if (loc.msg.pubkey !== this.pubkey) return;
             const { msg, poll } = loc;
             if (this._dpTally(msg, poll).closed) return;
+            if (!this._dpCanSend()) return;
             const store = this._dpStore();
             const ts = P().nextVoteTs(store[pollId], this.pubkey, nowSec());
             const rumor = this._dpControlRumor(msg, P().closeTags(pollId), P().closeContent(poll.question), ts);

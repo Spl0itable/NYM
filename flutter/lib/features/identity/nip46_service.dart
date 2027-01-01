@@ -758,8 +758,7 @@ class Nip46Service implements Nip46Signer {
     final resultStr = await sendRequest('sign_event', [jsonEncode(payload)]);
     final map = resultStr is String ? jsonDecode(resultStr) : resultStr;
     final signed = NostrEvent.fromJson(Map<String, dynamic>.from(map as Map));
-    if ((author.isNotEmpty && signed.pubkey != author) ||
-        signed.kind != unsigned.kind ||
+    if (signed.kind != unsigned.kind ||
         signed.createdAt != unsigned.createdAt ||
         signed.content != unsigned.content ||
         jsonEncode(signed.tags) != jsonEncode(unsigned.tags) ||

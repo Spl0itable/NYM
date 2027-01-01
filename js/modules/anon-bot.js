@@ -1054,7 +1054,7 @@
                 ? await this._botAnonPost('bot', 'voucher-issue', request, { identity: signer })
                 : await this._botMoneyRequest('voucher-issue', request, { anon: false });
             if (status >= 400 || !data || data.error) {
-                if (status >= 400 && status < 500 && !(data && data.insufficient)) {
+                if (status === 400 && !(data && data.insufficient)) {
                     this._botAnon.pending = null;
                     this._saveBotAnonState();
                 }

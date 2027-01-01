@@ -635,6 +635,24 @@ class P2PService extends ChangeNotifier {
     _system(message);
   }
 
+  bool _busy(String transferId) {
+    final t = _transfers[transferId];
+    return t != null &&
+        t.status != P2PStatus.complete &&
+        t.status != P2PStatus.error;
+  }
+
+  bool _atCapacity() {
+    if (_transfers.keys.where(_busy).length >= 32) return true;
+    if (_connections.length < 32) return false;
+    for (final e in _connections.entries.toList()) {
+      if (e.key.length > 65 && _busy(e.key.substring(65))) continue;
+      if ((e.value.channel?.bufferedAmount ?? 0) > 0) continue;
+      _cleanupConnection(e.key);
+    }
+    return _connections.length >= 32;
+  }
+
   Future<void> _handleOffer(
       String senderPubkey, Map<String, dynamic> data, bool sealed) async {
     final offerId = data['offerId']?.toString() ?? '';
@@ -646,7 +664,7 @@ class P2PService extends ChangeNotifier {
         _transfers.containsKey(transferId)) {
       return;
     }
-    if (_connections.length >= 32 || _transfers.length >= 32) return;
+    if (_atCapacity()) return;
     if (!_pendingFiles.containsKey(offerId)) return; // we don't have this file
     if (TorRoute.enabled) return;
     final fileOffer = _offers[offerId];

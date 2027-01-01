@@ -9,6 +9,7 @@ import { TokenBucket, clientIpKey, connectLimiter } from './api/relay-pool.js';
 
 export const API_WS_FRAME_MAX = 256 * 1024;
 export const API_WS_MAX_INFLIGHT = 8;
+export const API_WS_MAX_QUEUED = 32;
 const API_WS_BUCKET_CAP = 120;
 const API_WS_BUCKET_PER_MIN = 240;
 const apiConnects = connectLimiter('api-ws');
@@ -95,6 +96,22 @@ export async function onRequest(context) {
   let inFlight = 0;
   let droppedOversize = 0;
   const reqBucket = new TokenBucket(API_WS_BUCKET_CAP, API_WS_BUCKET_PER_MIN);
+  const waiting = [];
+  let socketClosed = false;
+  const takeSlot = () => {
+    if (inFlight < API_WS_MAX_INFLIGHT) { inFlight++; return true; }
+    if (waiting.length >= API_WS_MAX_QUEUED) return false;
+    return new Promise((resolve) => { waiting.push(resolve); });
+  };
+  const freeSlot = () => {
+    const next = waiting.shift();
+    if (next) next(true);
+    else inFlight--;
+  };
+  const dropWaiting = () => {
+    socketClosed = true;
+    for (const resolve of waiting.splice(0)) resolve(false);
+  };
 
   const send = (arr) => {
     try { if (server.readyState === 1) server.send(JSON.stringify(arr)); } catch {}
@@ -108,9 +125,10 @@ export async function onRequest(context) {
     if (typeof ev.data !== 'string') return;
     if (ev.data.length > API_WS_FRAME_MAX) {
       const head = /^\["REQ",(\d+|"[^"\\]{1,64}"),/.exec(ev.data.slice(0, 96));
-      if (head && ++droppedOversize <= 16) {
+      droppedOversize++;
+      if (head && droppedOversize <= 16) {
         try { send(['RES', JSON.parse(head[1]), 413, { error: 'Frame too large' }]); } catch {}
-      } else if (++droppedOversize > 16) {
+      } else if (droppedOversize > 16) {
         try { server.close(1009, 'frame too large'); } catch {}
       }
       return;
@@ -152,11 +170,11 @@ export async function onRequest(context) {
         send(['RES', id, 429, { error: 'Too many requests', retryAfter: 5 }]);
         return;
       }
-      if (inFlight >= API_WS_MAX_INFLIGHT) {
-        send(['RES', id, 503, { error: 'Too many concurrent requests' }]);
+      const slot = takeSlot();
+      if (!(slot === true || (slot && await slot))) {
+        if (!socketClosed) send(['RES', id, 503, { error: 'Too many concurrent requests' }]);
         return;
       }
-      inFlight++;
       try {
         const payload = (msg[3] && typeof msg[3] === 'object' && !Array.isArray(msg[3])) ? msg[3] : {};
         const body = Object.assign({}, payload, { action });
@@ -192,7 +210,7 @@ export async function onRequest(context) {
           send(['RES', id, 500, { error: 'Stream failed' }]);
         }
       } finally {
-        inFlight--;
+        freeSlot();
       }
       return;
     }
@@ -201,10 +219,10 @@ export async function onRequest(context) {
   // Keep the invocation open for the socket's lifetime; an idle WS worker is otherwise reaped as "hung".
   let endLifetime;
   const lifetime = new Promise((resolve) => { endLifetime = resolve; });
-  const closeLifetime = () => { try { endLifetime(); } catch {} };
+  const closeLifetime = () => { dropWaiting(); try { endLifetime(); } catch {} };
   server.addEventListener('close', closeLifetime);
   server.addEventListener('error', closeLifetime);
-  setTimeout(closeLifetime, 280000);
+  setTimeout(() => { try { endLifetime(); } catch {} }, 280000);
   waitUntil(lifetime);
 
   return new Response(null, { status: 101, webSocket: client });

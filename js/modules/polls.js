@@ -4,52 +4,63 @@ Object.assign(NYM.prototype, {
 
     async publishPoll(question, options) {
         if (this.inPMMode && typeof this.publishDmPoll === 'function') return this.publishDmPoll(question, options);
-        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(this.currentGeohash || this.currentChannel)) {
+        const channel = this.currentGeohash || this.currentChannel;
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(channel)) {
             this.displaySystemMessage(this.uiText("Polls need the internet. They can't be created over the Bluetooth mesh."));
-            return;
+            return false;
         }
-        if (!this.connected || !this.currentGeohash) {
+        if (!this.connected || !channel) {
             this.displaySystemMessage('Not connected or no channel selected.');
-            return;
+            return false;
         }
 
-        const now = Math.floor(Date.now() / 1000);
-        const pollUniqueId = Math.random().toString(36).substring(2, 10);
-        const tags = [
-            ['d', `nym-poll-${pollUniqueId}`],
-            ['t', 'nym-poll'],
-            ...this._nTags(this.pubkey, this.nym),
-            ['g', this.currentGeohash],
-            ['poll_question', question],
-        ];
-        options.forEach((opt, i) => {
-            tags.push(['poll_option', String(i), opt]);
-        });
-        tags.push(this._channelExpiryTag(now));
+        const pubkey = this.pubkey;
+        const nym = this.nym;
+        await this._pollBadgeReady();
 
-        let event = {
-            kind: 30078,
-            created_at: now,
-            tags: tags,
-            content: question,
-            pubkey: this.pubkey
-        };
+        let signedEvent = null;
+        if (this.pubkey === pubkey) {
+            const now = Math.floor(Date.now() / 1000);
+            const tags = [
+                ['d', `nym-poll-${this._pollUniqueId()}`],
+                ['t', 'nym-poll'],
+                ...this._nTags(pubkey, nym),
+                ['g', channel],
+                ['poll_question', question],
+            ];
+            options.forEach((opt, i) => {
+                tags.push(['poll_option', String(i), opt]);
+            });
+            tags.push(this._channelExpiryTag(now));
+            signedEvent = await this._signPollEvent({
+                kind: 30078,
+                created_at: now,
+                tags: tags,
+                content: question,
+                pubkey
+            });
+        }
+        if (!signedEvent || this.pubkey !== pubkey) {
+            this.displaySystemMessage(this.uiText("Couldn't send the poll. Try again."));
+            return false;
+        }
 
-        const signedEvent = await this.signEvent(event);
-        this.sendToRelay(["EVENT", signedEvent]);
-        this.ensureGeoRelayDelivery(signedEvent, this.currentGeohash);
-
-        this.polls.set(signedEvent.id, {
+        const poll = {
             question,
             options: options.map((text, i) => ({ index: i, text })),
-            votes: new Map(), // pubkey -> optionIndex
-            pubkey: this.pubkey,
-            nym: this.nym,
-            geohash: this.currentGeohash,
-            created_at: now
-        });
+            votes: new Map(),
+            pubkey,
+            nym,
+            geohash: channel,
+            created_at: signedEvent.created_at
+        };
+        this._storePoll(signedEvent.id, poll);
+        this._pollRevealChannel(channel);
+        this.displayPollMessage(signedEvent.id, nym, pubkey, question, poll.options, new Map(), signedEvent.created_at, true, channel);
 
-        this.displayPollMessage(signedEvent.id, this.nym, this.pubkey, question, options.map((text, i) => ({ index: i, text })), new Map(), now, true);
+        this.sendToRelay(["EVENT", signedEvent]);
+        this.ensureGeoRelayDelivery(signedEvent, channel);
+        return true;
     },
 
     async votePoll(pollId, optionIndex) {
@@ -61,42 +72,131 @@ Object.assign(NYM.prototype, {
         const poll = this.polls.get(pollId);
         if (!poll) return;
         if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(poll.geohash)) return;
+        if (!poll.options.some(o => o.index === optionIndex)) return;
 
         if (poll.votes.has(this.pubkey)) {
             this.displaySystemMessage('You have already voted on this poll.');
             return;
         }
-
-        const now = Math.floor(Date.now() / 1000);
-        const pollExpiry = this._channelExpiryTag(poll.created_at || 0);
-        if (Number(pollExpiry[1]) < now) {
+        if (Number(this._channelExpiryTag(poll.created_at || 0)[1]) < Math.floor(Date.now() / 1000)) {
             this._showChannelPollClosed(pollId);
             return;
         }
-        const tags = [
-            ['d', `nym-poll-vote-${pollId}`],
-            ['t', 'nym-poll-vote'],
-            ['e', pollId],
-            ...this._nTags(this.pubkey, this.nym),
-            ['g', poll.geohash],
-            ['response', String(optionIndex)],
-            pollExpiry
-        ];
 
-        let event = {
+        if (!this._pollVotesInFlight) this._pollVotesInFlight = new Set();
+        if (this._pollVotesInFlight.has(pollId)) return;
+        this._pollVotesInFlight.add(pollId);
+        try {
+            await this._sendPollVote(pollId, poll, optionIndex);
+        } finally {
+            this._pollVotesInFlight.delete(pollId);
+        }
+    },
+
+    async _sendPollVote(pollId, poll, optionIndex) {
+        const pubkey = this.pubkey;
+        const nym = this.nym;
+        await this._pollBadgeReady();
+        if (this.pubkey !== pubkey || poll.votes.has(pubkey)) return;
+
+        const now = Math.floor(Date.now() / 1000);
+        const signedEvent = await this._signPollEvent({
             kind: 30078,
             created_at: now,
-            tags: tags,
+            tags: [
+                ['d', `nym-poll-vote-${pollId}`],
+                ['t', 'nym-poll-vote'],
+                ['e', pollId],
+                ...this._nTags(pubkey, nym),
+                ['g', poll.geohash],
+                ['response', String(optionIndex)],
+                this._channelExpiryTag(poll.created_at || 0)
+            ],
             content: '',
-            pubkey: this.pubkey
-        };
+            pubkey
+        });
+        if (!signedEvent || this.pubkey !== pubkey) {
+            this.displaySystemMessage(this.uiText('Not sent'));
+            return;
+        }
+        if (!poll.votes.has(pubkey)) poll.votes.set(pubkey, optionIndex);
+        this.updatePollDisplay(pollId);
 
-        const signedEvent = await this.signEvent(event);
         this.sendToRelay(["EVENT", signedEvent]);
         this.ensureGeoRelayDelivery(signedEvent, poll.geohash);
+    },
 
-        poll.votes.set(this.pubkey, optionIndex);
-        this.updatePollDisplay(pollId);
+    async _pollBadgeReady() {
+        if (typeof this.awaitAttestBadge !== 'function') return;
+        try { await this.awaitAttestBadge(6000); } catch (_) { }
+    },
+
+    async _signPollEvent(event) {
+        try {
+            const signed = await this.signEvent(event);
+            return signed && typeof signed.id === 'string' ? signed : null;
+        } catch (_) {
+            return null;
+        }
+    },
+
+    _pollUniqueId() {
+        const bytes = new Uint8Array(4);
+        crypto.getRandomValues(bytes);
+        return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    },
+
+    _storePoll(pollId, poll) {
+        this.polls.set(pollId, poll);
+        if (this.polls.size <= 1000) return;
+        for (const [id, old] of this.polls) {
+            if (this.polls.size <= 1000) return;
+            if (id !== pollId && old.pubkey !== this.pubkey) this.polls.delete(id);
+        }
+    },
+
+    _pollChannelKey(channel) {
+        return String(channel || '').toLowerCase();
+    },
+
+    _pollStorageKey(channel) {
+        if (this._cvActive) {
+            if (typeof this._cvListForKey !== 'function') return null;
+            for (const col of this._cvColumns || []) {
+                if (col.type === 'channel' && this._pollChannelKey(col.geohash || col.channel) === this._pollChannelKey(channel)) return col.key;
+            }
+            return null;
+        }
+        if (this.inPMMode) return null;
+        if (this._pollChannelKey(this.currentGeohash || this.currentChannel) !== this._pollChannelKey(channel)) return null;
+        return this.currentGeohash ? `#${this.currentGeohash}` : this.currentChannel;
+    },
+
+    _pollListFor(channel) {
+        const key = channel ? this._pollStorageKey(channel) : null;
+        if (!key) return null;
+        const container = this._cvActive ? this._cvListForKey(key) : document.getElementById('messagesContainer');
+        if (!container) return null;
+        if (typeof this._threadViewOccupies === 'function' && this._threadViewOccupies(container)) return null;
+        return { container, key };
+    },
+
+    _pollRevealChannel(channel) {
+        const key = this._pollStorageKey(channel);
+        if (!key) return;
+        const at = this.activeThread;
+        if (at && at.ctx && at.ctx.storageKey === key && typeof this.closeThreadView === 'function') this.closeThreadView();
+        if (!this._cvActive && typeof this._chWinDetached === 'function' && this._chWinDetached(key)) this.collapseChannelToLatest(key);
+    },
+
+    _pollInWindow(container, key, createdAt) {
+        const start = this.channelRenderedStart ? this.channelRenderedStart.get(key) : 0;
+        const detached = typeof this._chWinDetached === 'function' && this._chWinDetached(key);
+        if (!(start > 0) && !detached) return true;
+        const rows = Array.from(container.querySelectorAll('.message[data-created-at]')).filter((el) => !el.classList.contains('poll-message'));
+        if (!rows.length) return true;
+        if (start > 0 && createdAt < (parseInt(rows[0].dataset.createdAt, 10) || 0)) return false;
+        return !(detached && createdAt > (parseInt(rows[rows.length - 1].dataset.createdAt, 10) || 0));
     },
 
     _cssEscapePollId(pollId) {
@@ -108,15 +208,16 @@ Object.assign(NYM.prototype, {
 
     _showChannelPollClosed(pollId) {
         this.displaySystemMessage(this.uiText('This poll is closed.'));
-        const container = document.querySelector(`.poll-container[data-poll-id="${this._cssEscapePollId(pollId)}"]`);
-        if (!container || container.classList.contains('poll-closed')) return;
-        container.classList.add('poll-closed');
-        const header = container.querySelector('.poll-header');
-        if (!header) return;
-        const tag = document.createElement('span');
-        tag.className = 'poll-closed-tag';
-        tag.textContent = this.uiText('Closed');
-        header.appendChild(tag);
+        document.querySelectorAll(`.poll-container[data-poll-id="${this._cssEscapePollId(pollId)}"]`).forEach((container) => {
+            if (container.classList.contains('poll-closed')) return;
+            container.classList.add('poll-closed');
+            const header = container.querySelector('.poll-header');
+            if (!header) return;
+            const tag = document.createElement('span');
+            tag.className = 'poll-closed-tag';
+            tag.textContent = this.uiText('Closed');
+            header.appendChild(tag);
+        });
     },
 
     _pollHidden(poll) {
@@ -142,6 +243,7 @@ Object.assign(NYM.prototype, {
     _refreshChannelPollsForFilters() {
         if (typeof document === 'undefined' || !this.polls) return;
         document.querySelectorAll('.poll-container[data-poll-id]').forEach((el) => {
+            if (el.dataset.dmPoll) return;
             const poll = this.polls.get(el.dataset.pollId);
             if (!poll || this._pollHidden(poll)) {
                 const row = el.closest('.message') || el;
@@ -153,11 +255,13 @@ Object.assign(NYM.prototype, {
 
     handlePollEvent(event) {
         if (!event || typeof event.id !== 'string' || !/^[0-9a-f]{64}$/i.test(event.id)) return;
+        if (!Array.isArray(event.tags) || this.polls.has(event.id)) return;
         if (this._eventExpired(event)) return;
 
         const questionTag = event.tags.find(t => t[0] === 'poll_question');
         const optionTags = event.tags.filter(t => t[0] === 'poll_option');
         const nymTag = event.tags.find(t => t[0] === 'n');
+        const nym = nymTag ? this.receivedNym(nymTag[1], event.pubkey) || 'nym' : 'nym';
         const geohashTag = event.tags.find(t => t[0] === 'g');
 
         if (!questionTag || typeof questionTag[1] !== 'string' || optionTags.length < 2 || optionTags.length > 20) return;
@@ -171,33 +275,33 @@ Object.assign(NYM.prototype, {
             seenIdx.add(idx);
             options.push({ index: idx, text: t[2] });
         }
-        const nym = nymTag ? this.receivedNym(nymTag[1], event.pubkey) || 'nym' : 'nym';
-        const geohash = geohashTag ? geohashTag[1] : '';
+        const geohash = geohashTag && typeof geohashTag[1] === 'string' ? geohashTag[1] : '';
+        if (!geohash) return;
 
-        if (!this.polls.has(event.id)) {
-            const poll = {
-                question,
-                options,
-                votes: new Map(),
-                pubkey: event.pubkey,
-                nym,
-                geohash,
-                created_at: event.created_at
-            };
-            this.polls.set(event.id, poll);
+        const poll = {
+            question,
+            options,
+            votes: new Map(),
+            pubkey: event.pubkey,
+            nym,
+            geohash,
+            created_at: event.created_at
+        };
+        this._storePoll(event.id, poll);
 
-            if (this.pendingPollVotes.has(event.id)) {
-                for (const vote of this.pendingPollVotes.get(event.id)) {
-                    if (!poll.votes.has(vote.pubkey)) {
-                        poll.votes.set(vote.pubkey, vote.optionIndex);
-                    }
+        if (this.pendingPollVotes.has(event.id)) {
+            for (const vote of this.pendingPollVotes.get(event.id)) {
+                if (!poll.votes.has(vote.pubkey) && seenIdx.has(vote.optionIndex)) {
+                    poll.votes.set(vote.pubkey, vote.optionIndex);
                 }
-                this.pendingPollVotes.delete(event.id);
             }
+            this.pendingPollVotes.delete(event.id);
+        }
 
-            if (geohash === this.currentGeohash && !this._pollHidden(poll)) {
-                this.displayPollMessage(event.id, nym, event.pubkey, question, options, this._pollVotes(poll), event.created_at, event.pubkey === this.pubkey);
-            }
+        if (this._pollHidden(poll)) return;
+        const at = this._pollListFor(geohash);
+        if (at && this._pollInWindow(at.container, at.key, event.created_at)) {
+            this.displayPollMessage(event.id, nym, event.pubkey, question, options, this._pollVotes(poll), event.created_at, event.pubkey === this.pubkey, geohash);
         }
     },
 
@@ -244,8 +348,11 @@ Object.assign(NYM.prototype, {
         this.updatePollDisplay(pollId);
     },
 
-    displayPollMessage(pollId, nym, pubkey, question, options, votes, created_at, isOwn) {
-        const container = document.getElementById('messagesContainer');
+    displayPollMessage(pollId, nym, pubkey, question, options, votes, created_at, isOwn, channel, list = null) {
+        const at = list ? null : this._pollListFor(channel || this.currentGeohash || this.currentChannel);
+        const container = list || (at && at.container);
+        if (!container || container.querySelector(`.poll-message[data-poll-id="${this._cssEscapePollId(pollId)}"]`)) return;
+        if ((container._skelTimer || container._emptyNote) && typeof this._clearMessageSkeleton === 'function') this._clearMessageSkeleton(container);
         const messageEl = document.createElement('div');
         const pollUserShopItems = this.getUserShopItems(pubkey);
         const pollClasses = ['message', 'poll-message'];
@@ -420,16 +527,17 @@ Object.assign(NYM.prototype, {
             this._rewrapBubbleGroups(container);
         }
 
-        this._scheduleScrollToBottom();
+        if (!this._cvActive && !list) this._scheduleScrollToBottom(isOwn && Date.now() - pollCreatedAt * 1000 < 15000);
     },
 
     updatePollDisplay(pollId) {
         const poll = this.polls.get(pollId);
         if (!poll) return;
+        document.querySelectorAll(`.poll-container[data-poll-id="${this._cssEscapePollId(pollId)}"]`)
+            .forEach((container) => this._updatePollCard(container, poll));
+    },
 
-        const container = document.querySelector(`.poll-container[data-poll-id="${this._cssEscapePollId(pollId)}"]`);
-        if (!container) return;
-
+    _updatePollCard(container, poll) {
         const votes = this._pollVotes(poll);
         const totalVotes = votes.size;
         const hasVoted = votes.has(this.pubkey);
@@ -601,40 +709,49 @@ Object.assign(NYM.prototype, {
     },
 
     renderChannelPolls() {
-        const geohash = this.currentGeohash;
-        if (!geohash) return;
-
-        const container = document.getElementById('messagesContainer');
-        if (!container) return;
-
-        const channelPolls = [];
-        for (const [pollId, poll] of this.polls) {
-            if (poll.geohash !== geohash) continue;
-            if (this._pollHidden(poll)) continue;
-            if (container.querySelector(`[data-poll-id="${this._cssEscapePollId(pollId)}"]`)) {
-                this.updatePollDisplay(pollId);
-            } else {
-                channelPolls.push([pollId, poll]);
+        if (!this.polls || !this.polls.size) return;
+        if (this._cvActive) {
+            for (const col of this._cvColumns || []) {
+                if (col.type === 'channel' && col.listEl) this._renderPollsIn(col.listEl, col.key);
             }
+            return;
         }
+        if (this.inPMMode) return;
+        const key = this.currentGeohash ? `#${this.currentGeohash}` : this.currentChannel;
+        const container = document.getElementById('messagesContainer');
+        if (key && container) this._renderPollsIn(container, key);
+    },
 
-        if (channelPolls.length === 0) return;
+    _renderPollsIn(container, key, regroup = true) {
+        if (!container || !key || !this.polls || !this.polls.size) return;
+        if (typeof this._threadViewOccupies === 'function' && this._threadViewOccupies(container)) return;
+        const channel = this._pollChannelKey(String(key).replace(/^#/, ''));
 
-        channelPolls.sort((a, b) => a[1].created_at - b[1].created_at);
+        const missing = [];
+        for (const [pollId, poll] of this.polls) {
+            if (this._pollChannelKey(poll.geohash) !== channel) continue;
+            if (this._pollHidden(poll)) continue;
+            const card = container.querySelector(`.poll-container[data-poll-id="${this._cssEscapePollId(pollId)}"]`);
+            if (card) this._updatePollCard(card, poll);
+            else if (this._pollInWindow(container, key, poll.created_at)) missing.push([pollId, poll]);
+        }
+        if (missing.length === 0) return;
+
+        missing.sort((a, b) => a[1].created_at - b[1].created_at);
 
         const prevSuppress = this._suppressBubbleRewrap;
         this._suppressBubbleRewrap = true;
         try {
-            for (const [pollId, poll] of channelPolls) {
+            for (const [pollId, poll] of missing) {
                 const nym = this.resolveDisplayNym(poll.pubkey, poll.nym);
                 const isOwn = poll.pubkey === this.pubkey;
-                this.displayPollMessage(pollId, nym, poll.pubkey, poll.question, poll.options, this._pollVotes(poll), poll.created_at, isOwn);
+                this.displayPollMessage(pollId, nym, poll.pubkey, poll.question, poll.options, this._pollVotes(poll), poll.created_at, isOwn, poll.geohash, container);
             }
         } finally {
             this._suppressBubbleRewrap = prevSuppress;
         }
 
-        if (typeof this._rewrapBubbleGroups === 'function'
+        if (regroup && typeof this._rewrapBubbleGroups === 'function'
             && document.body.classList.contains('chat-bubbles')) {
             this._rewrapBubbleGroups(container);
         }

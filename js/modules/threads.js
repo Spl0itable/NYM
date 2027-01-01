@@ -1101,6 +1101,8 @@ Object.assign(NYM.prototype, {
             const place = held ? held.place : null;
             if (!this._threadRestoreHeld(container, at.ctx, was)) {
                 this.renderMessagesWithVirtualScroll(container, at.ctx.storageKey, true, !!at.ctx.isPM, null, place);
+            } else if (!at.ctx.isPM && typeof this._renderPollsIn === 'function') {
+                this._renderPollsIn(container, at.ctx.storageKey);
             }
         } else {
             this._threadDropHeld();

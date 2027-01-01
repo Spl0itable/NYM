@@ -1,7 +1,7 @@
 // WebSocket relay proxy so relays see Cloudflare IPs, not users': /api/relay?relay=wss://...
 
 import { isNymchatClient } from './_client.js';
-import { ipv6Blocked, earlyHoldTake, earlyHoldGive, hostNeedsDnsCheck, hostResolvesPrivate, shouldCheckRelayDns } from './_shared.js';
+import { ipv6Blocked, earlyHoldTake, earlyHoldGive, hostNeedsDnsCheck, hostAddressScope, shouldCheckRelayDns } from './_shared.js';
 import { filterSet, frameHit, eventHit, noteReport, reportEventIds, reportIdsCheckable, reportTargetsArchived } from './_filters.js';
 import { reviewSpamReport, spamEngine, frameBadgeRefused, frameNymOnlyRefused } from './_spam.js';
 import { verifySignedEvent, clientIpKey, connectLimiter, CONNECT_LIMIT_CODE, CONNECT_LIMIT_REASON, eventBudget } from './relay-pool.js';
@@ -317,9 +317,13 @@ export async function onRequest(context) {
   context.waitUntil(relayConnects.allowed(ipKey).then(async (ok) => {
     if (clientGone) return;
     if (!ok) { refuseEarly(CONNECT_LIMIT_CODE, CONNECT_LIMIT_REASON); return; }
-    if (shouldCheckRelayDns(env) && hostNeedsDnsCheck(targetRelay) && await hostResolvesPrivate(relayHost)) {
-      refuseEarly(1008, 'relay host not allowed');
-      return;
+    if (shouldCheckRelayDns(env) && hostNeedsDnsCheck(targetRelay)) {
+      const scope = await hostAddressScope(relayHost);
+      if (scope !== 'public') {
+        if (scope === 'private') refuseEarly(1008, 'relay host not allowed');
+        else refuseEarly(1013, 'relay lookup failed, try again');
+        return;
+      }
     }
     if (clientGone) return;
     dial();

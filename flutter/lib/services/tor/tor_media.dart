@@ -14,10 +14,32 @@ import '../../features/messages/inline_network_image.dart'
 import 'tor_route.dart';
 
 const int _kTorMediaMaxBytes = 100 * 1024 * 1024;
-const int _kTorMediaKeepFiles = 4;
+const int _kTorMediaKeepFiles = 8;
 
 final Random _torRng = Random.secure();
 final LinkedHashSet<String> _torTempFiles = LinkedHashSet<String>();
+final Set<String> _torOpenVideos = <String>{};
+
+bool torMediaInUse(String path) =>
+    _torTempFiles.contains(path) || _torOpenVideos.contains(path);
+
+class _TorVideoController extends VideoPlayerController {
+  _TorVideoController(this._file) : super.file(_file) {
+    _torTempFiles.remove(_file.path);
+    _torOpenVideos.add(_file.path);
+  }
+
+  final File _file;
+
+  @override
+  Future<void> dispose() async {
+    await super.dispose();
+    _torOpenVideos.remove(_file.path);
+    try {
+      if (_file.existsSync()) await _file.delete();
+    } catch (_) {}
+  }
+}
 
 String _torRandomHex() {
   final sb = StringBuffer();
@@ -55,8 +77,9 @@ String _torExtFor(String url, String? contentType) {
 }
 
 Future<void> sweepTorMediaTemp() async {
-  final tracked = _torTempFiles.toList();
+  final tracked = [..._torTempFiles, ..._torOpenVideos];
   _torTempFiles.clear();
+  _torOpenVideos.clear();
   for (final path in tracked) {
     try {
       final f = File(path);
@@ -117,7 +140,7 @@ Future<File> torFetch(String url, {http.Client? client}) async {
 
 Future<VideoPlayerController> openNetworkVideo(Uri uri) async =>
     TorRoute.enabled
-        ? VideoPlayerController.file(await torFetch('$uri'))
+        ? _TorVideoController(await torFetch('$uri'))
         : VideoPlayerController.networkUrl(uri);
 
 Future<Source> openNetworkAudio(String url, {String? mimeType}) async =>

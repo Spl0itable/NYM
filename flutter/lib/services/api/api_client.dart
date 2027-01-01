@@ -889,7 +889,7 @@ class ApiClient {
       _putUnfurl(url, r);
       return r;
     }, onError: (Object e) {
-      _putUnfurl(url, null);
+      if (e is! ApiException || e.statusCode != 429) _putUnfurl(url, null);
       throw e;
       // Block body on purpose: an arrow would make whenComplete await its own future and deadlock.
     }).whenComplete(() {

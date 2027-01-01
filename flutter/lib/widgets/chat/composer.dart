@@ -3466,8 +3466,12 @@ class _ComposerState extends ConsumerState<Composer>
       _onSystemMessage(refused);
       return;
     }
+    if (_currentMediaRoute(view) == 'mesh') {
+      _onSystemMessage(tr(ComposerStrings.pollMesh));
+      return;
+    }
     if (pollAllowedOn(mediaSurface(view), bot: _isBotDm(view))) {
-      PollCreateModal.open(context);
+      PollCreateModal.open(context, view: view);
     }
   }
 

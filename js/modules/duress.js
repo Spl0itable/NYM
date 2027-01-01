@@ -6,7 +6,7 @@
     const PASS_ID = 'pass';
     const PASS_MS = 60000;
     const SHOWN_KEY = 'nym_second_pin';
-    const PIN_MIN = 4;
+    const PIN_MIN = 6;
 
     Object.assign(NYM.prototype, {
         duressCovered() {
@@ -36,8 +36,7 @@
             if (!v || v.nym_vault_enabled !== '1' || !v.nym_vault_salt || !v.nym_vault_check) return null;
             if (this._vaultIsWebAuthn(v.nym_vault_method)) return null;
             try {
-                const key = await this._deriveKeyFromPassword(String(pin), this._vb64d(v.nym_vault_salt));
-                return (await this._vaultDecWith(key, v.nym_vault_check)) === 'nymchat-vault-ok' ? key : null;
+                return await this._matchPasswordKey(String(pin), this._vb64d(v.nym_vault_salt), v.nym_vault_check);
             } catch (_) { return null; }
         },
 
@@ -108,7 +107,7 @@
                 return true;
             }
             if (!this.duressReady()) throw this._vaultErr('Turn on identity encryption with a password or PIN first.');
-            if (pin.length < PIN_MIN) throw this._vaultErr('Use at least 4 characters.');
+            if (pin.length < PIN_MIN) throw this._vaultErr('Use at least 6 characters.');
             const idx = N.read();
             const taken = await Promise.all([this._verifyPassword(pin)].concat(N.realsOf(idx).filter((a) => a.id !== N.pageId).map((a) => this._duressOpens(a.id, pin))));
             if (taken.some(Boolean)) throw this._vaultErr('Choose a PIN that is different from your real one.');
@@ -375,7 +374,7 @@
                 let busy = false;
                 const go = async () => {
                     if (busy) return;
-                    if (pin.i.value.length < PIN_MIN) { ui.status('Use at least 4 characters.'); return; }
+                    if (pin.i.value.length < PIN_MIN) { ui.status('Use at least 6 characters.'); return; }
                     if (pin.i.value !== pin2.i.value) { ui.status('The two entries do not match.'); return; }
                     busy = true;
                     ui.status('');

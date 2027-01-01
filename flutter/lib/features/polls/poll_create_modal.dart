@@ -5,8 +5,10 @@ import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
+import '../dm_polls/dm_polls.dart';
 import '../dm_polls/dm_polls_providers.dart';
 import '../i18n/i18n.dart';
+import '../toasts/toast_center.dart';
 import '../../widgets/common/nym_sheet.dart';
 import '../../widgets/common/nym_field.dart';
 import '../../widgets/common/dialog_button.dart';
@@ -20,13 +22,15 @@ bool pollFormValid(String question, List<String> options) {
 }
 
 class PollCreateModal extends ConsumerStatefulWidget {
-  const PollCreateModal({super.key});
+  const PollCreateModal({super.key, this.view});
 
-  static Future<void> open(BuildContext context) {
+  final ChatView? view;
+
+  static Future<void> open(BuildContext context, {ChatView? view}) {
     final isLight = context.nym.isLight;
     return showNymSheet<void>(
       context,
-      (_) => const PollCreateModal(),
+      (_) => PollCreateModal(view: view),
       barrierColor: isLight
           ? const Color(0x73000000)
           : const Color(0xBF000000),
@@ -46,6 +50,13 @@ class _PollCreateModalState extends ConsumerState<PollCreateModal> {
     TextEditingController(),
   ];
   bool _submitting = false;
+  late final ChatView _view;
+
+  @override
+  void initState() {
+    super.initState();
+    _view = widget.view ?? ref.read(currentViewProvider);
+  }
 
   bool get _dirty =>
       !_submitting &&
@@ -88,13 +99,35 @@ class _PollCreateModalState extends ConsumerState<PollCreateModal> {
         .where((o) => o.isNotEmpty)
         .toList();
     setState(() => _submitting = true);
-    final view = ref.read(currentViewProvider);
-    if (view.kind == ViewKind.channel) {
-      await ref.read(nostrControllerProvider).publishPoll(question, options);
-    } else {
-      await ref.read(dmPollsProvider).publish(view, question, options);
+    final inChannel = _view.kind == ViewKind.channel;
+    var sent = false;
+    try {
+      sent = inChannel
+          ? await ref
+                  .read(nostrControllerProvider)
+                  .publishPoll(question, options, view: _view) !=
+              null
+          : await ref.read(dmPollsProvider).publish(_view, question, options);
+      if (!sent && inChannel) showToast(tr(DmPollStrings.sendFailed));
+    } catch (_) {
+      showToast(tr(DmPollStrings.sendFailed));
     }
-    if (mounted) Navigator.of(context).pop();
+    if (!mounted) return;
+    if (!sent) {
+      setState(() => _submitting = false);
+      return;
+    }
+    if (inChannel) _leaveThread();
+    Navigator.of(context).pop();
+  }
+
+  void _leaveThread() {
+    if (ref.read(activeThreadProvider)?.view != _view) return;
+    ref.read(activeThreadProvider.notifier).state = null;
+    final parked = ref.read(columnThreadsProvider);
+    if (!parked.containsKey(_view.storageKey)) return;
+    ref.read(columnThreadsProvider.notifier).state = {...parked}
+      ..remove(_view.storageKey);
   }
 
   @override

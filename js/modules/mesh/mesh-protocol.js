@@ -378,9 +378,9 @@
         }
     }
 
-    async function inflateRaw(bytes, maxBytes = MAX_PAYLOAD_LENGTH) {
+    async function inflateRaw(bytes, maxBytes = MAX_PAYLOAD) {
         if (typeof DecompressionStream === 'undefined') return null;
-        if (!(maxBytes > 0) || maxBytes > MAX_PAYLOAD_LENGTH) maxBytes = MAX_PAYLOAD_LENGTH;
+        if (!(maxBytes > 0) || maxBytes > MAX_PAYLOAD) maxBytes = MAX_PAYLOAD;
         let r = null;
         try {
             const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
