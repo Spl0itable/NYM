@@ -4156,6 +4156,7 @@ class StorageSync {
   void resetChannelCovered() {
     _channelCovered.clear();
     _channelCoveredSaved = {};
+    _archiveMarks.clear();
     _channelCoveredLoaded = true;
   }
 
@@ -4182,7 +4183,7 @@ class StorageSync {
     _channelCoveredSaved = out;
   }
 
-  Future<int> _channelCoveredSince(String name) async {
+  Future<int> _channelCoveredAt(String name) async {
     await _channelCoveredLoad();
     var covered = _channelCovered[name] ?? 0;
     if (covered <= 0) {
@@ -4191,6 +4192,11 @@ class StorageSync {
         covered = saved;
       }
     }
+    return covered;
+  }
+
+  Future<int> _channelCoveredSince(String name) async {
+    final covered = await _channelCoveredAt(name);
     return covered > 0 ? max(1, covered - channelCoverOverlapSec) : 0;
   }
 
@@ -4313,7 +4319,7 @@ class StorageSync {
   /// Last `channel-activity` fetch in ms, for the 30s throttle.
   int _activityFetchedAt = 0;
 
-  /// Batched activity counts for up to 200 names, throttled to 30s unless [force]; public; empty on failure.
+  /// Batched activity counts, 200 names a request, throttled to 30s unless [force]; public; empty on failure.
   Future<ChannelActivityResult> channelActivity(
     List<String> channelNames, {
     bool force = false,
@@ -4329,24 +4335,88 @@ class StorageSync {
       final name = raw.toLowerCase();
       if (!seen.add(name)) continue;
       names.add(name);
-      if (names.length >= 200) break; // Server caps at 200.
     }
     if (names.isEmpty) {
       return ChannelActivityResult(activity: _emptyActivity, last: const {});
     }
     _activityFetchedAt = now;
-    Map<String, dynamic> data;
-    try {
-      data = await _api.storageAction({
-        'action': 'channel-activity',
-        'channels': names,
-      });
-    } catch (_) {
+    final answers = [
+      for (final data in await _askInChunks('channel-activity', names))
+        if (data != null) _parseActivity(data),
+    ];
+    if (answers.isEmpty) {
       _activityFetchedAt = 0; // Allow a retry on transport failure.
       return ChannelActivityResult(activity: _emptyActivity, last: const {});
     }
-    return _parseActivity(data);
+    return ChannelActivityResult(activity: {
+      for (final a in answers) ...a.activity,
+    }, last: {
+      for (final a in answers) ...a.last,
+    });
   }
+
+  static const int channelNamesPerRequest = 200;
+
+  static List<List<String>> _channelChunks(List<String> names) => [
+        for (var i = 0; i < names.length; i += channelNamesPerRequest)
+          names.sublist(i, min(i + channelNamesPerRequest, names.length)),
+      ];
+
+  Future<List<Map<String, dynamic>?>> _askInChunks(
+          String action, List<String> names) =>
+      Future.wait([
+        for (final chunk in _channelChunks(names))
+          _api
+              .storageAction({'action': action, 'channels': chunk})
+              .then<Map<String, dynamic>?>((d) => d)
+              .catchError((_) => null),
+      ]);
+
+  final Map<String, ChannelArchiveMark> _archiveMarks = {};
+
+  Future<Map<String, ChannelArchiveMark>> channelLatest(
+      Iterable<String> channelNames) async {
+    final names = <String>{
+      for (final n in channelNames)
+        if (n.isNotEmpty) n.toLowerCase(),
+    }.toList();
+    if (names.isEmpty) return const {};
+    final chunks = _channelChunks(names);
+    final answers = await _askInChunks('channel-latest', names);
+    final out = <String, ChannelArchiveMark>{};
+    for (var i = 0; i < chunks.length; i++) {
+      final latest = answers[i]?['latest'];
+      final stored = answers[i]?['stored'];
+      if (latest is! Map || stored is! Map) continue;
+      int read(Map<dynamic, dynamic> from, String name) {
+        final v = from[name];
+        return v is num && v > 0 ? v.toInt() : 0;
+      }
+
+      for (final name in chunks[i]) {
+        out[name] =
+            ChannelArchiveMark(read(latest, name), read(stored, name));
+      }
+    }
+    return out;
+  }
+
+  Future<Set<String>> channelsUnchanged(
+      Map<String, ChannelArchiveMark> marks) async {
+    final same = <String>{};
+    for (final e in marks.entries) {
+      final seen = _archiveMarks[e.key];
+      final held = max(seen?.atSec ?? 0, await _channelCoveredAt(e.key));
+      if (e.value.atSec > held) continue;
+      if (seen != null && e.value.storedMs > seen.storedMs) continue;
+      same.add(e.key);
+      _archiveMarks[e.key] = e.value;
+    }
+    return same;
+  }
+
+  void noteArchiveMark(String name, ChannelArchiveMark mark) =>
+      _archiveMarks[name.toLowerCase()] = mark;
 
   /// Parses a channel-activity response, lowercasing names and tolerating malformed fields.
   static ChannelActivityResult _parseActivity(Map<String, dynamic> data) {
@@ -4987,6 +5057,13 @@ class SettingsTransferOffer {
 
   /// The category's `updatedAt` in ms (publishing device's clock).
   final int updatedAt;
+}
+
+class ChannelArchiveMark {
+  const ChannelArchiveMark(this.atSec, this.storedMs);
+
+  final int atSec;
+  final int storedMs;
 }
 
 /// Channel-activity result: lowercased name to 24 hourly buckets (0 = current hour) and last-activity seconds.

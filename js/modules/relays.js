@@ -37,6 +37,8 @@ const CHANNEL_CATCH_UP_FIRST = 4;
 const CHANNEL_CATCH_UP_BATCH = 4;
 const CHANNEL_CATCH_UP_PAUSE_MS = 120;
 const CHANNEL_CATCH_UP_CONCURRENCY = 4;
+const CHANNEL_SWEEP_BURST = 40;
+const CHANNEL_SWEEP_PER_SEC = 2;
 const POOL_UNACKED_MAX = 200;
 const POOL_UNACKED_TTL_MS = 60000;
 const POOL_PROBE_BACKOFF_MAX_MS = 10 * 60 * 1000;
@@ -4526,8 +4528,8 @@ Object.assign(NYM.prototype, {
         this._liveGapSettleTimer = setTimeout(() => {
             const from = this._liveGapSettleSince;
             this._liveGapSettleTimer = null;
-            this._liveGapSettleSince = 0;
-            this._liveGapD1Pass(from, this._d1Backed());
+            if (!this._liveGapInFlight) this._liveGapSettleSince = 0;
+            this._liveGapD1Pass(from, this._d1Backed() && !this._liveGapInFlight);
         }, this._liveGapSettleMs || 35000);
     },
 
@@ -4657,7 +4659,7 @@ Object.assign(NYM.prototype, {
         if (!this._getApiHost || !this._getApiHost()) return;
         this._liveGapInFlight = true;
         if (d1Only) this._gapD1Floor = since;
-        this.backfillFromD1OnReconnect({ force: true, since, socketLost: !!this._liveGapSocketLost, gap: d1Only, channels: this._liveGapChannelKeys(), paced: true, lossAt: this._liveGapAt }).then((ok) => {
+        this.backfillFromD1OnReconnect({ force: true, since, socketLost: !!this._liveGapSocketLost, gap: d1Only, channels: this._liveGapChannelKeys(), paced: true, lossAt: this._liveGapAt, gapSeq: seqAt }).then((ok) => {
             if (!ok) return;
             if (this._liveGapSeq === seqAt) {
                 this._liveGapAt = 0;
@@ -5288,7 +5290,8 @@ Object.assign(NYM.prototype, {
         const keys = typeof this._liveGapChannelKeys === 'function' ? this._liveGapChannelKeys() : [];
         if (Array.isArray(opts.extra)) keys.push(...opts.extra);
         const blocked = this.blockedChannels instanceof Set ? this.blockedChannels : null;
-        const wanted = blocked ? keys.filter((k) => !blocked.has(String(k || '').toLowerCase()) && !blocked.has(k)) : keys;
+        const mesh = typeof this.isBluetoothMeshChannel === 'function' ? (k) => this.isBluetoothMeshChannel(String(k || '')) : () => false;
+        const wanted = keys.filter((k) => !mesh(k) && !(blocked && (blocked.has(String(k || '').toLowerCase()) || blocked.has(k))));
         const open = this.inPMMode ? '' : (this.currentGeohash || this.currentChannel || '');
         const plan = this._planChannelCatchUp(wanted, { open, lossAt: opts.lossAt });
         const visible = new Set();
@@ -5299,16 +5302,48 @@ Object.assign(NYM.prototype, {
                 if (key) visible.add(String(key).toLowerCase());
             }
         }
-        const restore = (batch) => this._channelRestoreEach(batch, Object.assign({}, opts, { visible }));
-        if (!opts.paced) return restore([...plan.first, ...plan.batches.flat()]);
+        const run = this._channelSweepRun = (this._channelSweepRun || 0) + 1;
         const pk = this.pubkey;
-        let ok = await restore(plan.first);
-        for (const batch of plan.batches) {
-            if (this.pubkey !== pk) return false;
-            await new Promise((r) => setTimeout(r, CHANNEL_CATCH_UP_PAUSE_MS));
+        const stale = () => this._channelSweepRun !== run || this.pubkey !== pk || (opts.gapSeq > 0 && this._liveGapSeq !== opts.gapSeq);
+        const askedAt = Date.now();
+        const ordered = [...plan.first, ...plan.batches.flat()];
+        const shown = ordered.filter((k) => visible.has(k));
+        const others = ordered.filter((k) => !visible.has(k));
+        let marks = new Map();
+        const restore = async (batch) => {
+            if (!batch.length) return true;
+            const done = await this._channelRestoreEach(batch, Object.assign({}, opts, { visible }));
+            if (typeof this._noteArchiveMarks === 'function') this._noteArchiveMarks(batch, marks, askedAt);
+            return done;
+        };
+        this._channelSweepWait(shown.length, 0);
+        const [shownOk, checked] = await Promise.all([
+            restore(shown),
+            others.length && typeof this._archiveChangedSince === 'function' ? this._archiveChangedSince(others, askedAt) : null
+        ]);
+        let ok = shownOk;
+        const same = checked ? checked.same : new Set();
+        if (checked) marks = checked.marks;
+        const todo = others.filter((k) => !same.has(k));
+        const head = todo.slice(0, Math.max(0, CHANNEL_CATCH_UP_FIRST - shown.length));
+        const batches = head.length ? [head] : [];
+        for (let i = head.length; i < todo.length; i += CHANNEL_CATCH_UP_BATCH) batches.push(todo.slice(i, i + CHANNEL_CATCH_UP_BATCH));
+        for (const batch of batches) {
+            if (stale()) return false;
+            const wait = this._channelSweepWait(batch.length, opts.paced && batch !== head ? CHANNEL_CATCH_UP_PAUSE_MS : 0);
+            if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+            if (stale()) return false;
             if (!await restore(batch)) ok = false;
         }
-        return ok;
+        return stale() ? false : ok;
+    },
+
+    _channelSweepWait(count, least) {
+        const now = Date.now();
+        const held = this._channelSweepBudget || { left: CHANNEL_SWEEP_BURST, at: now };
+        const left = Math.min(CHANNEL_SWEEP_BURST, held.left + Math.max(0, now - held.at) / 1000 * CHANNEL_SWEEP_PER_SEC);
+        this._channelSweepBudget = { left: left - count, at: now };
+        return left >= count ? least : Math.max(least, Math.ceil((count - left) / CHANNEL_SWEEP_PER_SEC * 1000));
     },
 
     backfillFromD1OnReconnect(opts = {}) {
@@ -5355,7 +5390,7 @@ Object.assign(NYM.prototype, {
         let channelsRestored = Promise.resolve(true);
         if (typeof this._restoreListedChannels === 'function') {
             channelsRestored = Promise.allSettled(seedPromises)
-                .then(() => this._restoreListedChannels({ force, since: opts.since, extra: opts.channels, paced: !!opts.paced, lossAt: opts.lossAt }))
+                .then(() => this._restoreListedChannels({ force, since: opts.since, extra: opts.channels, paced: !!opts.paced, lossAt: opts.lossAt, gapSeq: opts.gapSeq }))
                 .catch(() => false);
             restorePromises.push(channelsRestored);
         }

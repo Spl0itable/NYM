@@ -15,7 +15,19 @@ import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../../widgets/chat/bitchat_user_color.dart';
 import '../../widgets/chat/message_row.dart'
-    show formatTime, formatFullTimestamp;
+    show
+        BubbleGroupFrame,
+        BubblePlate,
+        BubbleTimeFoot,
+        bubbleCapFor,
+        bubbleFillFor,
+        bubbleGradientFor,
+        bubbleRadiusFor,
+        formatFullTimestamp,
+        formatRelativeTime,
+        formatTime,
+        messageStyleDecorationFor;
+import '../../widgets/chat/relative_time_ticker.dart';
 import '../../widgets/common/irc_tag_row.dart';
 import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/context_menu/context_menu_actions.dart';
@@ -35,10 +47,16 @@ import '../layout/pointer_input.dart';
 
 /// Inline poll rendered as a full message row; tapping an option votes, the footer opens the voters list.
 class PollCard extends ConsumerStatefulWidget {
-  const PollCard({super.key, required this.poll, required this.settings});
+  const PollCard({
+    super.key,
+    required this.poll,
+    required this.settings,
+    this.columnsMode = false,
+  });
 
   final Poll poll;
   final Settings settings;
+  final bool columnsMode;
 
   @override
   ConsumerState<PollCard> createState() => _PollCardState();
@@ -51,6 +69,19 @@ class _PollCardState extends ConsumerState<PollCard> {
 
   /// Desktop row hover, driving the tint and hover buttons.
   bool _hovered = false;
+
+  final GlobalKey _bubbleKey = GlobalKey();
+  bool _ticking = false;
+
+  void _onTick() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (_ticking) RelativeTimeTicker.instance.removeListener(_onTick);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -128,7 +159,7 @@ class _PollCardState extends ConsumerState<PollCard> {
     final authorColor = bitchat ?? c.secondary;
     final authorStyle = TextStyle(
       color: authorColor,
-      fontSize: fontSize,
+      fontSize: settings.useBubbles ? fontSize - 4 : fontSize,
       fontWeight:
           hasGenesisFlair(cosmetics) ? FontWeight.w700 : FontWeight.w600,
       letterSpacing: 0.2,
@@ -143,13 +174,15 @@ class _PollCardState extends ConsumerState<PollCard> {
         genesis: hasGenesisFlair(cosmetics));
     // Order: avatar, `<`, nym#suffix, flair, verified, supporter, `>`.
     final authorParts = <Widget>[
-      NymAvatar(
-          seed: poll.pubkey,
-          size: 18,
-          imageUrl: authorPic,
-          ring: c.avatarRing,
-          ringId: cosmetics.ringId),
-      const SizedBox(width: 4),
+      if (brackets) ...[
+        NymAvatar(
+            seed: poll.pubkey,
+            size: 18,
+            imageUrl: authorPic,
+            ring: c.avatarRing,
+            ringId: cosmetics.ringId),
+        const SizedBox(width: 4),
+      ],
       if (brackets)
         Text('<', style: TextStyle(color: authorColor, fontSize: fontSize)),
       if (brackets)
@@ -187,14 +220,9 @@ class _PollCardState extends ConsumerState<PollCard> {
     );
 
     final pollContainer = Container(
+      key: ValueKey('pollBox-${poll.id}'),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: c.isLight
-            ? const Color(0x08000000)
-            : Colors.white.withValues(alpha: 0.04),
-        border: Border.all(color: c.glassBorder),
-        borderRadius: NymRadius.rmd,
-      ),
+      decoration: pollBoxDecoration(c),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -267,6 +295,20 @@ class _PollCardState extends ConsumerState<PollCard> {
         ],
       ),
     );
+
+    if (settings.useBubbles) {
+      return _bubbleRow(
+        context,
+        isOwn: isOwn,
+        cosmetics: cosmetics,
+        deco: messageStyleDecorationFor(cosmetics, c),
+        picture: authorPic,
+        author: authorLine,
+        box: pollContainer,
+        time: dt,
+        fullTimestamp: fullTimestamp,
+      );
+    }
 
     // Style tint on the content box; the poll's 8px margin sits outside it.
     final styleBg = styleDeco?.contentBackgroundFor(bubble: false);
@@ -429,6 +471,154 @@ class _PollCardState extends ConsumerState<PollCard> {
     return row;
   }
 
+  Widget _bubbleRow(
+    BuildContext context, {
+    required bool isOwn,
+    required UserCosmetics cosmetics,
+    required MessageStyleDecoration? deco,
+    required String? picture,
+    required Widget author,
+    required Widget box,
+    required DateTime time,
+    required String fullTimestamp,
+  }) {
+    final c = context.nym;
+    final poll = widget.poll;
+    final ghostTheme = widget.settings.theme == NymThemeKey.ghost;
+    if (!_ticking) {
+      _ticking = true;
+      RelativeTimeTicker.instance.addListener(_onTick);
+    }
+    final gold = cosmetics.cosmetics.contains('cosmetic-aura-gold')
+        ? cosmeticAuraFor('cosmetic-aura-gold',
+            isLight: c.isLight, solidUi: c.solidUi)
+        : null;
+    final auras = [?gold];
+    final padding =
+        deco?.contentPadding ?? const EdgeInsets.fromLTRB(12, 8, 12, 6);
+    final inner = 180 - padding.horizontal;
+
+    Widget bubble = LayoutBuilder(
+      builder: (context, room) => ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: 180,
+          maxWidth: bubbleCapFor(context, room.maxWidth,
+              columnsMode: widget.columnsMode),
+        ),
+        child: BubblePlate(
+          key: ValueKey('pollBubble-${poll.id}'),
+          radius: bubbleRadiusFor(self: isOwn),
+          color: bubbleFillFor(c,
+              cosmetics: cosmetics,
+              auras: auras,
+              deco: deco,
+              self: isOwn,
+              ghostTheme: ghostTheme),
+          gradient: bubbleGradientFor(c,
+              cosmetics: cosmetics, auras: auras, ghostTheme: ghostTheme),
+          auras: auras,
+          styleActive: cosmetics.styleId?.startsWith('style-') ?? false,
+          styleWatermark: deco?.watermark,
+          child: Padding(
+            padding: padding,
+            child: BubbleTimeFoot(
+              body: PollBubbleBody(minWidth: inner, child: box),
+              time: _PollTimestampText(
+                label: formatRelativeTime(time),
+                fullTimestamp: fullTimestamp,
+                fontSize: 10,
+                height: 1,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (PointerInput.mouseOf(context)) {
+      bubble = MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: MediaQuery.of(context).size.width > NymDimens.mobileBreakpoint
+            ? Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  bubble,
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: IgnorePointer(
+                      ignoring: !_hovered,
+                      child: AnimatedOpacity(
+                        opacity: _hovered ? 1 : 0,
+                        duration: NymMotion.transition,
+                        curve: NymMotion.curve,
+                        child: _PollHoverButtons(
+                          onReact: () => _openReactionPicker(context),
+                          onTranslate: () =>
+                              setState(() => _showTranslation = true),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : bubble,
+      );
+    }
+
+    final side = isOwn ? Alignment.centerRight : Alignment.centerLeft;
+    final selfPubkey = ref.read(appStateProvider).selfPubkey;
+    Widget stack = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Align(
+          alignment: side,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 2, left: 2, right: 2),
+            child: author,
+          ),
+        ),
+        Align(
+          alignment: side,
+          child: KeyedSubtree(key: _bubbleKey, child: bubble),
+        ),
+        if (_showTranslation)
+          _PollTranslation(
+            key: ValueKey(_translateLangOverride ?? ''),
+            poll: poll,
+            targetLang: _translateLangOverride,
+          ),
+      ],
+    );
+    if (gold != null) {
+      stack = DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0x0DFFD700), Color(0x00FFD700)],
+          ),
+        ),
+        child: stack,
+      );
+    }
+    return BubbleGroupFrame(
+      pubkey: poll.pubkey,
+      self: isOwn,
+      columnsMode: widget.columnsMode,
+      picture: picture,
+      ringId: cosmetics.ringId,
+      bubbleKey: _bubbleKey,
+      onAvatarTap: () => _openAuthorMenu(context, selfPubkey),
+      child: SizedBox(
+        width: double.infinity,
+        child: Padding(padding: const EdgeInsets.only(top: 6), child: stack),
+      ),
+    );
+  }
+
   /// Opens the user context menu for the author with the poll body; its Translate renders inline.
   void _openAuthorMenu(BuildContext context, String selfPubkey) {
     final poll = widget.poll;
@@ -485,6 +675,32 @@ class _PollCardState extends ConsumerState<PollCard> {
       onOpenPM: (pk) => controller.startPM(pk),
     );
   }
+}
+
+BoxDecoration pollBoxDecoration(NymColors c) => BoxDecoration(
+      color: c.solidUi
+          ? c.glassBg
+          : c.isLight
+              ? const Color(0x08000000)
+              : Colors.white.withValues(alpha: 0.04),
+      border: Border.all(color: c.glassBorder),
+      borderRadius: NymRadius.rmd,
+    );
+
+class PollBubbleBody extends StatelessWidget {
+  const PollBubbleBody({super.key, required this.child, this.minWidth = 156});
+
+  final double minWidth;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: minWidth, maxWidth: 400),
+          child: IntrinsicWidth(child: child),
+        ),
+      );
 }
 
 /// Hover reaction and translate buttons at the row's top-right.
@@ -568,11 +784,13 @@ class _PollTimestampText extends StatefulWidget {
     required this.label,
     required this.fullTimestamp,
     required this.fontSize,
+    this.height,
   });
 
   final String label;
   final String fullTimestamp;
   final double fontSize;
+  final double? height;
 
   @override
   State<_PollTimestampText> createState() => _PollTimestampTextState();
@@ -706,6 +924,7 @@ class _PollTimestampTextState extends State<_PollTimestampText> {
             style: TextStyle(
               color: _hover ? c.primary : c.textDim,
               fontSize: widget.fontSize,
+              height: widget.height,
             ),
             child: Text(widget.label),
           ),

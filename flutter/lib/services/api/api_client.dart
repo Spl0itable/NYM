@@ -675,7 +675,7 @@ class ApiClient {
       }
       return result;
     } on ApiException catch (e) {
-      if (!stream && e.statusCode == 429) rethrow;
+      if (e.statusCode == 429) rethrow;
       return null;
     } catch (_) {
       return null; // Fall back to HTTP.
@@ -1246,6 +1246,22 @@ class ApiClient {
   }
 
   /// `POST /api/storage` for NDJSON-streamed reads (`profile-get`, `pm-get`); throws [ApiException] on non-2xx.
+  static const Duration streamRetryDefault = Duration(seconds: 5);
+  static const Duration streamRetryMax = Duration(seconds: 15);
+
+  Future<ApiSocketResult?> _streamSocket(
+      String action, Map<String, dynamic> body, String stats) async {
+    try {
+      return await _trySocket(action, body, stream: true, statsAction: stats);
+    } on ApiException catch (e) {
+      final after = e.retryAfter;
+      final wait =
+          after == null || after <= Duration.zero ? streamRetryDefault : after;
+      await Future<void>.delayed(wait > streamRetryMax ? streamRetryMax : wait);
+    }
+    return _trySocket(action, body, stream: true, statsAction: stats);
+  }
+
   Future<StorageStream> storageStream(
     Map<String, dynamic> body, {
     String? statsAction,
@@ -1254,9 +1270,7 @@ class ApiClient {
     final action = (body['action'] ?? 'other').toString();
     final stats = statsAction ?? action;
     // WS-first: streaming actions collect ITEM frames before the HTTP fallback.
-    final ws = socket
-        ? await _trySocket(action, body, stream: true, statsAction: stats)
-        : null;
+    final ws = socket ? await _streamSocket(action, body, stats) : null;
     if (ws != null) {
       return StorageStream(
           items: ws.items, hasMore: ws.hasMore, headers: ws.headers);

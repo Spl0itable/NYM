@@ -105,13 +105,14 @@ class MeshTopology {
     return null;
   }
 
-  List<String>? route(String from, String to) {
+  List<String>? route(String from, String to, {int relays = maxRouteHops}) {
+    final most = math.min(relays, maxRouteHops);
     final hops = path(from, to,
         maxAge: freshMs,
         mutual: true,
         routableOnly: true,
-        maxHops: maxRouteHops);
-    return hops != null && hops.isNotEmpty && hops.length <= maxRouteHops
+        maxHops: most);
+    return hops != null && hops.isNotEmpty && hops.length <= most
         ? hops
         : null;
   }

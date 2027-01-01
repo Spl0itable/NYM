@@ -1,5 +1,6 @@
 const CHANNEL_COVER_OVERLAP_S = 600;
 const CHANNEL_SWEEP_FAIL_BACKOFF_MS = 10 * 60 * 1000;
+const CHANNEL_NAMES_PER_REQUEST = 200;
 
 Object.assign(NYM.prototype, {
 
@@ -165,7 +166,7 @@ Object.assign(NYM.prototype, {
             if (!this._d1ChannelLast) this._d1ChannelLast = new Map();
             const [discovered, known] = await Promise.all([
                 this._storageApiRequest('channel-active', {}, false).catch(() => null),
-                list.length ? this._storageApiRequest('channel-activity', { channels: list }, false).catch(() => null) : null
+                list.length ? this._channelActivityFor(list) : null
             ]);
             const hasDiscovered = discovered && discovered.activity && Object.keys(discovered.activity).length > 0;
             const target = hasDiscovered ? new Map() : this._geohashD1Activity;
@@ -304,7 +305,7 @@ Object.assign(NYM.prototype, {
         const missing = names.filter(n => n && !this._d1UnreadBuckets.has(n));
         if (missing.length === 0) return;
         try {
-            const data = await this._storageApiRequest('channel-activity', { channels: missing }, false);
+            const data = await this._channelActivityFor(missing);
             if (!data) return;
             this._mergeUnreadBuckets(data);
             this._seedUnreadFromD1Activity();
@@ -333,6 +334,61 @@ Object.assign(NYM.prototype, {
             seedKey('#' + name);
         });
         if (changed) this._persistUnreadCounts();
+    },
+
+    async _channelActivityFor(names) {
+        const chunks = [];
+        for (let i = 0; i < names.length; i += CHANNEL_NAMES_PER_REQUEST) chunks.push(names.slice(i, i + CHANNEL_NAMES_PER_REQUEST));
+        const answers = await Promise.all(chunks.map((channels) => this._storageApiRequest('channel-activity', { channels }, false).catch(() => null)));
+        const held = answers.filter((a) => a && typeof a === 'object');
+        if (!held.length) return null;
+        return { activity: Object.assign({}, ...held.map((a) => a.activity)), last: Object.assign({}, ...held.map((a) => a.last)) };
+    },
+
+    async _archiveChangedSince(names, askedAt) {
+        const same = new Set();
+        const marks = new Map();
+        if (typeof this._storageApiRequest !== 'function') return { same, marks };
+        const pk = this.pubkey;
+        const chunks = [];
+        for (let i = 0; i < names.length; i += CHANNEL_NAMES_PER_REQUEST) chunks.push(names.slice(i, i + CHANNEL_NAMES_PER_REQUEST));
+        const limit = this._channelRestoreTimeoutMs || 10000;
+        const answers = await Promise.all(chunks.map((channels) => {
+            let timer = null;
+            const cap = new Promise((resolve) => { timer = setTimeout(() => resolve(null), limit); });
+            return Promise.race([this._storageApiRequest('channel-latest', { channels }, false).catch(() => null), cap]).finally(() => clearTimeout(timer));
+        }));
+        if (this.pubkey !== pk) return { same, marks };
+        if (!(this._archiveMarks instanceof Map)) this._archiveMarks = new Map();
+        answers.forEach((data, i) => {
+            if (!data || !data.latest || typeof data.latest !== 'object' || !data.stored || typeof data.stored !== 'object') return;
+            for (const name of chunks[i]) {
+                const mark = { at: Number(data.latest[name]) || 0, put: Number(data.stored[name]) || 0 };
+                const seen = this._archiveMarks.get(name);
+                const held = Math.max(seen ? seen.at : 0, this._channelCoveredAt(name));
+                marks.set(name, mark);
+                if (mark.at <= held && (!seen || mark.put <= seen.put)) same.add(name);
+            }
+        });
+        if (!same.size) return { same, marks };
+        if (!(this._archiveRestoredAt instanceof Map)) this._archiveRestoredAt = new Map();
+        for (const name of same) {
+            this._archiveMarks.set(name, marks.get(name));
+            this._archiveRestoredAt.set(name, askedAt);
+            if (this._channelD1FailedAt instanceof Map) this._channelD1FailedAt.delete(name);
+        }
+        this._noteChannelHistoryLoaded([...same]);
+        const back = this._archiveUnavailable ? [...same].filter((n) => this._archiveUnavailable.has(n)) : [];
+        if (back.length) this._noteArchiveResult(back, true);
+        return { same, marks };
+    },
+
+    _noteArchiveMarks(names, marks, askedAt) {
+        if (!(this._archiveMarks instanceof Map)) this._archiveMarks = new Map();
+        for (const name of names) {
+            const mark = marks.get(name);
+            if (mark && this._archiveRestoredAt instanceof Map && (this._archiveRestoredAt.get(name) || 0) >= askedAt) this._archiveMarks.set(name, mark);
+        }
     },
 
     _noteChannelHistoryLoaded(names) {
@@ -404,7 +460,7 @@ Object.assign(NYM.prototype, {
             if (!this._d1ChannelLast) this._d1ChannelLast = new Map();
             const [discovered, known] = await Promise.all([
                 this._storageApiRequest('channel-active-named', {}, false).catch(() => null),
-                list.length ? this._storageApiRequest('channel-activity', { channels: list }, false).catch(() => null) : null
+                list.length ? this._channelActivityFor(list) : null
             ]);
 
             const hasDiscovered = discovered && discovered.activity && Object.keys(discovered.activity).length > 0;
@@ -1833,7 +1889,7 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
         }
     },
 
-    _channelCoveredSince(name) {
+    _channelCoveredAt(name) {
         const D = typeof window !== 'undefined' ? window.NymD1Cursor : null;
         if (!D) return 0;
         let covered = this._channelCoveredTo ? this._channelCoveredTo.get(name) || 0 : 0;
@@ -1843,6 +1899,11 @@ ${distance ? `<div class="geohash-info-item"><strong>Distance:</strong> ${distan
             const cap = this.channelMessageLimit || 1000;
             if (saved > 0 && Array.isArray(msgs) && msgs.length > 0 && msgs.length < cap) covered = saved;
         }
+        return covered;
+    },
+
+    _channelCoveredSince(name) {
+        const covered = this._channelCoveredAt(name);
         return covered > 0 ? Math.max(1, covered - CHANNEL_COVER_OVERLAP_S) : 0;
     },
 

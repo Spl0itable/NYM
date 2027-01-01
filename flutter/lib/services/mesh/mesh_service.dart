@@ -656,21 +656,22 @@ class MeshService {
   }
 
   /// Sends [bytes] to [peerID] as a Noise-sealed, fragmented DM attachment.
-  Future<bool> sendFileToPeer(
+  Future<String?> sendFileToPeer(
     String peerID,
     String fileName,
     String mimeType,
     Uint8List bytes,
   ) async {
-    if (!fileFits(fileName, mimeType, bytes, peerID: peerID)) return false;
+    if (!fileFits(fileName, mimeType, bytes, peerID: peerID)) return null;
     final file = BitchatFilePacket(
         fileName: fileName, mimeType: mimeType, content: bytes);
     final encoded = file.encode();
-    if (encoded == null) return false;
+    if (encoded == null) return null;
     final plaintext =
         NoisePayload(NoisePayloadType.fileTransfer, encoded).encode();
     await _sendOrQueueEncrypted(peerID, plaintext);
-    return true;
+    return privateMediaId(identity.peerID, peerID, fileName) ??
+        'file-${DateTime.now().microsecondsSinceEpoch}';
   }
 
   /// Broadcasts [bytes] as a fragmented FILE_TRANSFER packet.
@@ -859,12 +860,7 @@ class MeshService {
         'rcpt=${packet.recipientID == null ? 'null' : (packet.isBroadcast ? 'bcast' : 'direct')} '
         '${packet.payload.length}B');
 
-    final key = SeenPackets.keyFor(
-      type: packet.type,
-      senderID: packet.senderID,
-      timestamp: packet.timestamp,
-      payload: packet.payload,
-    );
+    final key = SeenPackets.keyFor(packet);
     final nearAnnounce = packet.type == MeshMessageType.announce &&
         !packet.isRSR &&
         packet.ttl >= MeshConstants.messageTtl;
@@ -911,10 +907,12 @@ class MeshService {
         if (forUs) await _handleEventSync(packet, senderPeerID, linkId);
         break;
       case MeshMessageType.message:
+        if (!packet.isBroadcast) break;
         withheld = _handlePublicMessage(packet, senderPeerID);
         unverified = !withheld && !await _verifiedFrom(packet, senderPeerID);
         break;
       case MeshMessageType.nymChannelMessage:
+        if (!packet.isBroadcast) break;
         withheld = await _handleChannelMessage(packet, senderPeerID);
         unverified = !withheld && !await _verifiedFrom(packet, senderPeerID);
         break;
@@ -937,17 +935,19 @@ class MeshService {
         withheld = await _handleFragment(packet, linkId, rssi);
         break;
       case MeshMessageType.fileTransfer:
-        // bitchat sends PM images directed and #mesh images broadcast; route by recipient.
-        _handleFile(
-          packet,
-          senderPeerID,
-          direct: packet.recipientID != null &&
-              !packet.isBroadcast &&
-              _hex(packet.recipientID!) == identity.peerID,
-        );
-        if (packet.isBroadcast) {
+        if (directedToUs) {
+          if (!packet.isRSR &&
+              _signerOf(senderPeerID, proven: true) != null &&
+              await _verifiedFrom(packet, senderPeerID)) {
+            _handleFile(packet, senderPeerID, direct: true);
+          }
+        } else if (packet.isBroadcast) {
+          _handleFile(packet, senderPeerID, direct: false);
           unverified = !await _verifiedFrom(packet, senderPeerID);
         }
+        break;
+      case MeshMessageType.crewBeacon:
+        withheld = !_passesBeacon(packet, senderPeerID);
         break;
       case MeshMessageType.nymProfileRequest:
         if (forUs) unawaited(_handleProfileRequest(senderPeerID, packet.payload));
@@ -1049,11 +1049,33 @@ class MeshService {
     }
   }
 
+  Uint8List? _signerOf(String peerID, {bool proven = false}) {
+    final peer = _peers[peerID];
+    if (peer == null || !peer.isVerified) return null;
+    return peer.authSigningPublicKey ?? (proven ? null : peer.signingPublicKey);
+  }
+
+  final Map<String, int> _beaconAt = {};
+
+  bool _passesBeacon(BitchatPacket packet, String senderPeerID) {
+    if (!packet.isBroadcast ||
+        packet.ttl > 2 ||
+        packet.payload.length != 157 ||
+        packet.payload[0] != 1) {
+      return false;
+    }
+    final now = _nowMs();
+    _beaconAt.removeWhere((_, at) => now - at >= 60000);
+    final last = _beaconAt[senderPeerID];
+    if (last != null && now - last < 5000 || _beaconAt.length >= 120) {
+      return false;
+    }
+    _beaconAt[senderPeerID] = now;
+    return true;
+  }
+
   Future<bool> _verifiedFrom(BitchatPacket packet, String senderPeerID) async {
-    final peer = _peers[senderPeerID];
-    final key = peer != null && peer.isVerified
-        ? (peer.authSigningPublicKey ?? peer.signingPublicKey)
-        : null;
+    final key = _signerOf(senderPeerID);
     final sig = packet.signature;
     if (key == null || sig == null) return false;
     for (final pre in packet.signingPreimagesForVerification()) {
@@ -1150,7 +1172,8 @@ class MeshService {
     }
     // Meeting a peer is when mail can move; unawaited so the announce path never stalls.
     unawaited(_courierEncounter(peer));
-    if (_pendingPlaintext.containsKey(senderPeerID)) {
+    if (_pendingPlaintext.containsKey(senderPeerID) ||
+        _pendingEncrypted.containsKey(senderPeerID)) {
       unawaited(_startHandshake(senderPeerID));
     }
     _askOnLink(peer, wasLinked: wasLinked, hadEvents: hadEvents);
@@ -1382,15 +1405,23 @@ class MeshService {
   Future<void> _handleEncrypted(String senderPeerID, Uint8List payload) async {
     if (!_noise.isEstablished(senderPeerID)) {
       // Session still handshaking: queue the frame for establish.
-      final held = _pendingEncrypted.putIfAbsent(senderPeerID, () => [])
-        ..add(payload);
+      final held = (_pendingEncrypted.remove(senderPeerID) ?? [])..add(payload);
       if (held.length > 64) held.removeAt(0);
+      _pendingEncrypted[senderPeerID] = held;
+      while (_pendingEncrypted.length > 32) {
+        _pendingEncrypted.remove(_pendingEncrypted.keys.first);
+      }
+      if (_signerOf(senderPeerID) != null) await _startHandshake(senderPeerID);
       return;
     }
     Uint8List plaintext;
     try {
       plaintext = await _noise.decrypt(senderPeerID, payload);
     } catch (_) {
+      if (_signerOf(senderPeerID) != null &&
+          _noise.needsRenewal(senderPeerID)) {
+        await _renewHandshake(senderPeerID);
+      }
       return;
     }
     await _dispatchNoisePayload(senderPeerID, plaintext);
@@ -1411,7 +1442,7 @@ class MeshService {
     switch (noisePayload.type) {
       case NoisePayloadType.privateMessage:
         final pm = PrivateMessagePacket.decode(noisePayload.data);
-        if (pm == null) return;
+        if (pm == null || isPrivateMediaId(pm.messageID)) return;
         _touchPeer(senderPeerID);
         final msg = MeshPrivateMessage(
           senderPeerID: senderPeerID,
@@ -1420,19 +1451,7 @@ class MeshService {
           timestampMs: DateTime.now().millisecondsSinceEpoch,
         );
         _privateMessages.add(msg);
-        var ack = true;
-        final acks = acksPrivateMessage;
-        if (acks != null) {
-          try {
-            ack = acks(msg);
-          } catch (_) {
-            ack = true;
-          }
-        }
-        if (ack) {
-          await _sendOrQueueEncrypted(
-              senderPeerID, NoisePayload.delivered(pm.messageID).encode());
-        }
+        await _ackPrivate(msg);
         break;
       case NoisePayloadType.delivered:
         if (_callAcked(noisePayload.receiptMessageId())) return;
@@ -1453,6 +1472,23 @@ class MeshService {
         final file = BitchatFilePacket.decode(noisePayload.data);
         if (file != null) {
           _touchPeer(senderPeerID);
+          final mediaId = viaCourier
+              ? null
+              : privateMediaId(senderPeerID, identity.peerID, file.fileName);
+          if (mediaId != null) {
+            final again = _mediaSeen.contains(mediaId);
+            final acked = await _ackPrivate(MeshPrivateMessage(
+              senderPeerID: senderPeerID,
+              messageId: mediaId,
+              content: '',
+              timestampMs: DateTime.now().millisecondsSinceEpoch,
+            ));
+            if (again) return;
+            if (acked) _mediaSeen.add(mediaId);
+            while (_mediaSeen.length > 256) {
+              _mediaSeen.remove(_mediaSeen.first);
+            }
+          }
           _files.add(MeshFileReceived(
             fromPeerID: senderPeerID,
             fileName: file.fileName,
@@ -1539,6 +1575,17 @@ class MeshService {
       default:
         break;
     }
+  }
+
+  final Set<String> _mediaSeen = {};
+
+  Future<bool> _ackPrivate(MeshPrivateMessage msg) async {
+    try {
+      if (acksPrivateMessage?.call(msg) == false) return false;
+    } catch (_) {}
+    await _sendOrQueueEncrypted(
+        msg.senderPeerID, NoisePayload.delivered(msg.messageId).encode());
+    return true;
   }
 
   void _handleReactionBroadcast(BitchatPacket packet, String senderPeerID) {
@@ -1689,6 +1736,16 @@ class MeshService {
     // New session: the peer-state proof must be re-sent once it establishes.
     _peerStateSentTo.remove(peerID);
     final msg1 = await _noise.initiateHandshake(peerID);
+    await _sendDirected(
+      peerID: peerID,
+      type: MeshMessageType.noiseHandshake,
+      payload: msg1,
+    );
+  }
+
+  Future<void> _renewHandshake(String peerID) async {
+    final msg1 = await _noise.renewHandshake(peerID);
+    if (msg1 == null) return;
     await _sendDirected(
       peerID: peerID,
       type: MeshMessageType.noiseHandshake,
@@ -2472,7 +2529,8 @@ class MeshService {
     }
     if (now - (_routeRest[peerID] ?? 0) < 60000) return null;
     topology.update(identity.peerID, directPeers());
-    final hops = topology.route(identity.peerID, peerID);
+    final hops =
+        topology.route(identity.peerID, peerID, relays: packet.ttl - 1);
     final first = hops == null ? null : linkFor(hops.first);
     if (first == null || !_transportHas(first)) return null;
     _routeTried.putIfAbsent(peerID, () => now);

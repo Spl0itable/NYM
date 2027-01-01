@@ -39,6 +39,8 @@ class MeshMessageType {
   /// Live push-to-talk audio frame, never gossip-synced.
   static const int voiceFrame = 0x29;
 
+  static const int crewBeacon = 0x2E;
+
   // Nymchat extensions, ignored by bitchat.
 
   static const int nymProfileRequest = 0x50;
@@ -75,6 +77,7 @@ class MeshMessageType {
         pong,
         nostrCarrier,
         voiceFrame,
+        crewBeacon,
       }.contains(type);
 
   static String name(int type) {
@@ -115,6 +118,8 @@ class MeshMessageType {
         return 'FILE_TRANSFER';
       case voiceFrame:
         return 'VOICE_FRAME';
+      case crewBeacon:
+        return 'CREW_BEACON';
       default:
         return 'UNKNOWN(0x${type.toRadixString(16)})';
     }

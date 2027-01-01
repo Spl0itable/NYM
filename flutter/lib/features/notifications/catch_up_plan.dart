@@ -4,6 +4,28 @@ const int kCatchUpBatch = 4;
 
 const Duration kCatchUpYield = Duration(milliseconds: 120);
 
+const int kSweepBurst = 40;
+
+const double kSweepPerSec = 2;
+
+class ChannelSweepBudget {
+  double _left = kSweepBurst.toDouble();
+  int _atMs = 0;
+
+  Duration take(int count, Duration least, {int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final passed = _atMs > 0 && now > _atMs ? now - _atMs : 0;
+    final filled = _left + passed / 1000 * kSweepPerSec;
+    final left = filled > kSweepBurst ? kSweepBurst.toDouble() : filled;
+    _left = left - count;
+    _atMs = now;
+    if (left >= count) return least;
+    final wait =
+        Duration(milliseconds: ((count - left) / kSweepPerSec * 1000).ceil());
+    return wait > least ? wait : least;
+  }
+}
+
 class CatchUpPlan {
   const CatchUpPlan(this.first, this.batches, this.skipped);
 
@@ -61,11 +83,23 @@ Future<void> runChannelCatchUp(
   Future<void> Function(List<String> batch) restore, {
   bool Function()? stopped,
   Duration pause = kCatchUpYield,
+  ChannelSweepBudget? budget,
 }) async {
-  await restore(plan.first);
+  Future<void> wait(int count, Duration least) async {
+    final d = budget?.take(count, least) ?? least;
+    if (d > Duration.zero) await Future<void>.delayed(d);
+  }
+
+  if (plan.first.isNotEmpty) {
+    if (stopped?.call() ?? false) return;
+    await wait(plan.first.length, Duration.zero);
+    if (stopped?.call() ?? false) return;
+    await restore(plan.first);
+  }
   for (final batch in plan.batches) {
     if (stopped?.call() ?? false) return;
-    await Future<void>.delayed(pause);
+    await wait(batch.length, pause);
+    if (stopped?.call() ?? false) return;
     await restore(batch);
   }
 }

@@ -22,6 +22,8 @@ class LiveGap {
 
   int get startMs => _startMs;
 
+  int get seq => _seq;
+
   void note({int? nowMs, int? lastLiveAtMs}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final live = lastLiveAtMs ?? 0;

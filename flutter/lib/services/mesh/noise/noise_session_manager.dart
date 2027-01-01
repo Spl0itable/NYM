@@ -10,6 +10,7 @@ class NoiseSessionManager {
   static const Duration initiatorTimeout = Duration(seconds: 10);
   static const Duration responderTimeout = Duration(seconds: 20);
   static const int maxInitiationsPerMinute = 10;
+  static const int maxUnreadable = 3;
 
   final NoiseIdentity identity;
   final Map<String, NoiseSession> _sessions = {};
@@ -19,6 +20,7 @@ class NoiseSessionManager {
   final Map<String, List<DateTime>> _initiations = {};
   final Map<String, List<DateTime>> _incoming = {};
   DateTime Function() now = DateTime.now;
+  Future<void> _lane = Future.value();
 
   bool isEstablished(String peerID) =>
       _sessions[peerID]?.isEstablished ?? false;
@@ -83,55 +85,80 @@ class NoiseSessionManager {
   Future<Uint8List> initiateHandshake(String peerID) async {
     _pendingHandshakes.remove(peerID);
     _pendingStartedAt.remove(peerID);
-    final s = NoiseSession(
+    final s = _newInitiator(peerID);
+    _sessions[peerID] = s;
+    _startedAt[peerID] = now();
+    return s.startHandshake();
+  }
+
+  NoiseSession _newInitiator(String peerID) {
+    (_initiations[peerID] ??= <DateTime>[]).add(now());
+    return NoiseSession(
       peerID: peerID,
       isInitiator: true,
       staticPrivate: identity.staticPrivate,
       staticPublic: identity.staticPublic,
     );
-    _sessions[peerID] = s;
-    final t = now();
-    _startedAt[peerID] = t;
-    (_initiations[peerID] ??= <DateTime>[]).add(t);
+  }
+
+  NoiseSession _newResponder(String peerID) => NoiseSession(
+        peerID: peerID,
+        isInitiator: false,
+        staticPrivate: identity.staticPrivate,
+        staticPublic: identity.staticPublic,
+      );
+
+  NoiseSession? _waiting(String peerID) {
+    final cand = _pendingHandshakes[peerID];
+    if (cand == null) return null;
+    final started = _pendingStartedAt[peerID];
+    final limit = cand.isInitiator ? initiatorTimeout : responderTimeout;
+    if (started != null && now().difference(started) <= limit) return cand;
+    _pendingHandshakes.remove(peerID);
+    _pendingStartedAt.remove(peerID);
+    return null;
+  }
+
+  bool needsRenewal(String peerID) {
+    final s = _sessions[peerID];
+    return s != null && s.isEstablished && s.unreadable >= maxUnreadable;
+  }
+
+  Future<Uint8List?> renewHandshake(String peerID) async {
+    if (_waiting(peerID) != null || !canInitiate(peerID)) return null;
+    final s = _newInitiator(peerID);
+    _pendingHandshakes[peerID] = s;
+    _pendingStartedAt[peerID] = now();
     return s.startHandshake();
   }
 
   /// Handles a handshake payload; returns the response to broadcast, or null.
-  Future<Uint8List?> handleHandshake(String peerID, Uint8List data) async {
-    if (data.length == 32 && !_noteIncoming(peerID)) return null;
+  Future<Uint8List?> handleHandshake(String peerID, Uint8List data) {
+    final run = _lane.then((_) => _handleHandshake(peerID, data));
+    _lane = run.then<void>((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<Uint8List?> _handleHandshake(String peerID, Uint8List data) async {
+    final opens = data.length == 32;
+    if (opens && !_noteIncoming(peerID)) return null;
     final existing = _sessions[peerID];
 
     // Keep an established session intact until a replacement handshake proves peerID binding in message 3.
     if (existing != null && existing.isEstablished) {
-      var cand = _pendingHandshakes[peerID];
-      final candStarted = _pendingStartedAt[peerID];
-      if (data.length == 32 ||
-          cand == null ||
-          (candStarted != null &&
-              now().difference(candStarted) > responderTimeout)) {
-        if (data.length != 32) {
-          _pendingHandshakes.remove(peerID);
-          _pendingStartedAt.remove(peerID);
-          throw StateError(
-              'Unexpected handshake frame for established peer $peerID');
+      var cand = _waiting(peerID);
+      if (opens) {
+        if (cand != null &&
+            cand.isInitiator &&
+            identity.peerID.compareTo(peerID) > 0) {
+          return null;
         }
-        cand = NoiseSession(
-          peerID: peerID,
-          isInitiator: false,
-          staticPrivate: identity.staticPrivate,
-          staticPublic: identity.staticPublic,
-        );
-        _pendingHandshakes[peerID] = cand;
-        _pendingStartedAt[peerID] = now();
+        cand = _newResponder(peerID);
+      } else if (cand == null) {
+        throw StateError(
+            'Unexpected handshake frame for established peer $peerID');
       }
-      final Uint8List? response;
-      try {
-        response = await cand.processHandshakeMessage(data);
-      } catch (e) {
-        _pendingHandshakes.remove(peerID);
-        _pendingStartedAt.remove(peerID);
-        rethrow;
-      }
+      final response = await cand.processHandshakeMessage(data);
       if (cand.isEstablished) {
         final started = _pendingStartedAt.remove(peerID);
         _pendingHandshakes.remove(peerID);
@@ -142,6 +169,9 @@ class NoiseSessionManager {
         }
         _sessions[peerID] = cand;
         _startedAt[peerID] = started ?? now();
+      } else {
+        _pendingHandshakes[peerID] = cand;
+        if (opens) _pendingStartedAt[peerID] = now();
       }
       return response;
     }
@@ -150,30 +180,34 @@ class NoiseSessionManager {
     if (existing != null &&
         existing.isInitiator &&
         existing.state == NoiseSessionState.handshaking &&
-        data.length == 32) {
-      final weWin = identity.peerID.compareTo(peerID) > 0;
-      if (weWin) {
-        // Ignore their message 1; they will accept ours.
-        return null;
-      }
-      // Yield: drop our initiator attempt and answer as responder.
-      remove(peerID);
-    } else if (existing != null && data.length == 32) {
-      remove(peerID);
+        opens &&
+        identity.peerID.compareTo(peerID) > 0) {
+      return null;
     }
 
-    final held = _sessions[peerID];
-    final s = held ??
-        NoiseSession(
-          peerID: peerID,
-          isInitiator: false,
-          staticPrivate: identity.staticPrivate,
-          staticPublic: identity.staticPublic,
-        );
-    _sessions[peerID] = s;
-    if (held == null) _startedAt[peerID] = now();
+    final held = opens ? null : existing;
+    if (held == null && !opens) return null;
+    final s = held ?? _newResponder(peerID);
+    final before = _startedAt[peerID];
+    if (held == null) {
+      _sessions[peerID] = s;
+      _startedAt[peerID] = now();
+    }
 
-    final response = await s.processHandshakeMessage(data);
+    final Uint8List? response;
+    try {
+      response = await s.processHandshakeMessage(data);
+    } catch (_) {
+      if (held == null && identical(_sessions[peerID], s)) {
+        if (existing == null) {
+          remove(peerID);
+        } else {
+          _sessions[peerID] = existing;
+          if (before != null) _startedAt[peerID] = before;
+        }
+      }
+      rethrow;
+    }
 
     // The remote static key must hash to the claimed peerID, or the session is dropped.
     if (s.isEstablished) {

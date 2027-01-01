@@ -48,6 +48,7 @@
         // Gateway mode: a signed Nostr event ferried between a mesh-only peer and one with internet.
         nostrCarrier: 0x28,
         voiceFrame: 0x29,
+        crewBeacon: 0x2E,
         nymProfileRequest: 0x50,
         nymProfileResponse: 0x51,
         nymTyping: 0x52,
@@ -179,7 +180,7 @@
 
     const MAX_FRAMED_FILE_BYTES = 1024 * 1024 + 18 + 0xFFFF * 2 + HEADER_V2 + SENDER_ID_SIZE + RECIPIENT_ID_SIZE + SIGNATURE_SIZE;
     const MAX_FRAME_OVERHEAD = HEADER_V2 + SENDER_ID_SIZE + RECIPIENT_ID_SIZE + 1 + 255 * SENDER_ID_SIZE + 4 + SIGNATURE_SIZE + 255;
-    const BITCHAT_TYPES = new Set([0x01, 0x02, 0x03, 0x04, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2C]);
+    const BITCHAT_TYPES = new Set([0x01, 0x02, 0x03, 0x04, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2E]);
     const NYM_TYPES = new Set([0x50, 0x51, 0x52, 0x53, 0x54, 0x55]);
 
     function maxPayloadBytes(type) {
@@ -189,7 +190,7 @@
             case 0x04: case 0x28: case 0x55: return 64 * 1024;
             case 0x21: case 0x56: return 8 * 1024;
             case 0x20: return 1280;
-            case 0x01: case 0x03: case 0x10: case 0x23: case 0x24: case 0x26: case 0x27: case 0x29: case 0x2C: return 4 * 1024;
+            case 0x01: case 0x03: case 0x10: case 0x23: case 0x24: case 0x26: case 0x27: case 0x29: case 0x2C: case 0x2D: case 0x2E: return 4 * 1024;
             case 0x51: return 512 * 1024;
             default: return 128 * 1024;
         }
@@ -716,7 +717,8 @@
             this.seen = new Map();
         }
         // Identity-bearing fields only; TTL mutates on relay, so relayed copies dedup against the original.
-        static keyFor(type, senderID, timestamp, payload) {
+        static keyFor(packet) {
+            const { type, senderID, timestamp, payload, recipientID, route, signature } = packet;
             let h1 = 0x811c9dc5, h2 = 0x01000193;
             const mix = (b) => {
                 h1 = (h1 ^ b) >>> 0; h1 = Math.imul(h1, 0x01000193) >>> 0;
@@ -727,6 +729,18 @@
             mix((timestamp >>> 24) & 0xFF); mix((timestamp >>> 16) & 0xFF);
             mix((timestamp >>> 8) & 0xFF); mix(timestamp & 0xFF);
             for (const b of payload) mix(b);
+            const field = (bytes) => {
+                mix(bytes ? 1 : 0);
+                if (!bytes) return;
+                for (let i = 24; i >= 0; i -= 8) mix((bytes.length >>> i) & 0xFF);
+                for (const b of bytes) mix(b);
+            };
+            mix(packet.version || 1);
+            field(recipientID);
+            mix(route ? route.length + 1 : 0);
+            for (const hop of route || []) field(hop);
+            field(signature);
+            field(signature && packet.wireCompressed);
             return h1.toString(16) + ':' + h2.toString(16) + ':' + payload.length;
         }
         checkAndAdd(key) {

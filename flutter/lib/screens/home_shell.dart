@@ -20,6 +20,7 @@ import '../features/mesh/mesh_controller.dart'
     show MeshController, meshScreenOpenProvider;
 import '../core/constants/storage_keys.dart';
 import '../features/i18n/i18n.dart';
+import '../features/layout/edge_swipe.dart';
 import '../features/layout/chat_cover.dart';
 import '../features/layout/chat_covered.dart';
 import '../features/layout/info_dock.dart';
@@ -425,7 +426,6 @@ class HomeShellState extends ConsumerState<HomeShell>
 
   // Raw pointer listeners, not arena recognizers, so the swipe fires on any touch and never steals events underneath.
 
-  /// Only a touch landing within 50px of an edge arms the gesture.
   void _edgePointerDown(PointerDownEvent e) {
     if (e.kind != PointerDeviceKind.touch) return;
     if (_edgeSwipePointer != null) {
@@ -433,8 +433,8 @@ class HomeShellState extends ConsumerState<HomeShell>
       return;
     }
     final width = MediaQuery.of(context).size.width;
-    final fromRight = e.position.dx > width - 50;
-    if (e.position.dx >= 50 && !fromRight) return;
+    final fromRight = e.position.dx > width - rightEdgeSwipeZone(context);
+    if (e.position.dx >= kLeftEdgeSwipeZone && !fromRight) return;
     _edgeSwipePointer = e.pointer;
     _edgeSwipeStartX = e.position.dx;
     _edgeSwipeStartY = e.position.dy;

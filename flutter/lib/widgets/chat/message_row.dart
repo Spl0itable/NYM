@@ -16,6 +16,7 @@ import '../../core/constants/relays.dart';
 import 'row_tap.dart';
 import 'eased.dart';
 import '../../core/crypto/bech32_codec.dart' show encodeNevent;
+import '../../features/layout/edge_swipe.dart';
 import '../../features/layout/layout_model.dart';
 import '../../features/toasts/toast_center.dart';
 import '../../features/toasts/toast_model.dart' show ToastKind;
@@ -2060,10 +2061,6 @@ class _MessageRowState extends ConsumerState<MessageRow>
     );
   }
 
-  static Color _ghostSelfPlate(NymColors c) => c.solidUi
-      ? (c.isLight ? const Color(0xFFBBBBBB) : const Color(0xFF444444))
-      : (c.isLight ? const Color(0x24000000) : const Color(0x2EFFFFFF));
-
   Widget _buildBubble(BuildContext context) {
     final c = context.nym;
     final fontSize = settings.textSize.toDouble();
@@ -2072,49 +2069,15 @@ class _MessageRowState extends ConsumerState<MessageRow>
     final mentioned = _isMentionedRow();
 
     final auras = _resolveAuras(context);
-    final lastAura = auras.isNotEmpty ? auras.last : null;
-    // Only gold's aura fills the bubble, and only without a style; ghost + solid-ui flattens translucent washes.
-    final ghostSolid = c.solidUi && settings.theme == NymThemeKey.ghost;
-    final bubbleGradient = (!ghostSolid &&
-            lastAura != null &&
-            lastAura.bubblePaintsGradient &&
-            !_styleClassActive)
-        ? lastAura.bubbleFillGradient
-        : null;
-    // Style fill wins via its bubble-layout resolution; self fire/ice (and rainbow under solid-ui) keep the self fill.
-    final selfFireIce = self &&
-        (_cosmetics.styleId == 'style-fire' ||
-            _cosmetics.styleId == 'style-ice' ||
-            (c.solidUi && _cosmetics.styleId == 'style-rainbow'));
-    // Solid-ui gold-aura plate applies to styled messages too; unstyled ones take it via [bubbleGradient].
-    Color? auraStyledFill;
-    for (final a in auras) {
-      auraStyledFill = a.bubbleStyledFill ?? auraStyledFill;
-    }
-    final Color bubbleColor;
-    if (ghostSolid &&
-        !selfFireIce &&
-        !(deco?.transparentBubble ?? false) &&
-        _cosmetics.styleId != 'style-eclipse' &&
-        _cosmetics.styleId != 'style-crt') {
-      // Only an unstyled or fire/ice/rainbow self bubble keeps the self gray under ghost-solid.
-      final flattenedToOther = _cosmetics.styleId == 'style-satoshi' ||
-          _cosmetics.supporter ||
-          auras.any((a) => a.id == 'cosmetic-aura-gold');
-      bubbleColor =
-          (self && !flattenedToOther) ? c.bubbleSelfBg : c.bubbleOtherBg;
-    } else if (selfFireIce) {
-      bubbleColor = c.solidUi ? c.bubbleSelfBg : c.primaryA(0.25);
-    } else if (_styleClassActive && auraStyledFill != null) {
-      bubbleColor = auraStyledFill;
-    } else {
-      bubbleColor = deco?.contentBackgroundFor(bubble: true) ??
-          (self && _cosmetics.styleId == 'style-ghost'
-              ? _ghostSelfPlate(c)
-              : null) ??
-          (_styleClassActive || self ? null : lastAura?.background) ??
-          (self ? c.bubbleSelfBg : c.bubbleOtherBg);
-    }
+    final ghostTheme = settings.theme == NymThemeKey.ghost;
+    final bubbleGradient = bubbleGradientFor(c,
+        cosmetics: _cosmetics, auras: auras, ghostTheme: ghostTheme);
+    final bubbleColor = bubbleFillFor(c,
+        cosmetics: _cosmetics,
+        auras: auras,
+        deco: deco,
+        self: self,
+        ghostTheme: ghostTheme);
     final radius = _bubbleRadius(self);
 
     // Interior: body then the in-bubble time line; delivery ticks and translation are siblings below the bubble.
@@ -2154,7 +2117,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
         if (message.viaMesh) _MeshBadge(color: context.nym.primary),
       ],
     );
-    final innerContent = _TimeFoot(
+    final innerContent = BubbleTimeFoot(
       body: _bodyContent(context, _bodyColor(c), fontSize,
           deco: deco, bubble: true),
       time: timeLine,
@@ -2163,14 +2126,8 @@ class _MessageRowState extends ConsumerState<MessageRow>
     _ensureRelativeTimer();
 
     final bubble = LayoutBuilder(builder: (context, box) {
-      // Bubble min 180px, max 85% (90% at <=768px) of the row, not the screen; the min wins.
-      final screenW = MediaQuery.of(context).size.width;
-      final availW = box.maxWidth.isFinite ? box.maxWidth : screenW;
-      final pct = screenW <= NymDimens.mobileBreakpoint ? 0.90 : 0.85;
-      final capW = (widget.columnsMode && screenW > NymDimens.mobileBreakpoint
-              ? availW - kColumnsBubbleGutter
-              : availW * pct)
-          .clamp(180.0, double.infinity);
+      final capW =
+          bubbleCapFor(context, box.maxWidth, columnsMode: widget.columnsMode);
       return ConstrainedBox(
         constraints: BoxConstraints(minWidth: 180, maxWidth: capW),
         child: _decorateBubble(
@@ -2343,7 +2300,6 @@ class _MessageRowState extends ConsumerState<MessageRow>
     );
   }
 
-  /// Aura shadows, gradient, watermark and overlays around the bubble, clipped to [radius].
   Widget _decorateBubble({
     required BorderRadius radius,
     required Color bubbleColor,
@@ -2351,83 +2307,17 @@ class _MessageRowState extends ConsumerState<MessageRow>
     required List<CosmeticAura> auras,
     required Widget child,
     Color? mentionRing,
-  }) {
-    // No box-shadow from the style: its glow is a text-shadow, and a BoxShadow bleeds through the fill.
-    final shadows = <BoxShadow>[];
-    for (final a in auras) {
-      final blur = a.glowBlurFor(bubble: true);
-      final glowColor = a.glowColorFor(bubble: true);
-      if (glowColor != null && blur > 0) {
-        shadows.add(BoxShadow(color: glowColor, blurRadius: blur));
-      }
-    }
-    // Skip the border when the overlay painter already strokes the ring, or it doubles.
-    final lastAura = auras.isNotEmpty ? auras.last : null;
-    final inset = (lastAura != null &&
-            lastAura.insetColor != null &&
-            !lastAura.hasOverlay)
-        ? lastAura
-        : null;
-
-    // The cosmic starfield tiles only without a style; frost's edge snowflakes have no such gate.
-    final styleWatermark = _styleDecoration(context)?.watermark;
-    final CosmeticAura? auraWatermark = styleWatermark != null
-        ? null
-        : auras
-            .where((a) =>
-                a.watermark != null && (a.edgeWatermark || !_styleClassActive))
-            .fold<CosmeticAura?>(null, (prev, a) => prev ?? a);
-    final watermark = styleWatermark ?? auraWatermark?.watermark;
-    final edgeWatermark = auraWatermark?.edgeWatermark ?? false;
-
-    final overlays = auras.where((a) => a.hasOverlay).toList();
-    final overlayAura = overlays.isNotEmpty ? overlays.first : null;
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: gradient == null ? bubbleColor : null,
-        gradient: gradient != null
-            ? LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: gradient,
-              )
-            : null,
-        borderRadius: radius,
-        border: inset?.insetColor != null
-            ? Border.all(color: inset!.insetColor!, width: inset.insetWidth)
-            : (mentionRing != null
-                ? Border.all(color: mentionRing, width: 1)
-                : null),
-        boxShadow: shadows.isEmpty ? null : shadows,
-      ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: Stack(
-          children: [
-            if (watermark != null)
-              Positioned.fill(
-                  child: StyleWatermarkLayer(
-                      watermark: watermark, edgeOnly: edgeWatermark)),
-            child,
-            if (overlayAura != null)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: CosmeticOverlayPainter(
-                      aura: overlayAura,
-                      radius: radius,
-                      // Hologram fill and sheen drop when a style class is active; the ring and glow stay.
-                      styleActive: _styleClassActive,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+  }) =>
+      BubblePlate(
+        radius: radius,
+        color: bubbleColor,
+        gradient: gradient,
+        auras: auras,
+        styleActive: _styleClassActive,
+        styleWatermark: _styleDecoration(context)?.watermark,
+        mentionRing: mentionRing,
+        child: child,
+      );
 
   /// Own channel or group message with readers shows reader avatars instead of the PM tick.
   bool get _showReaderAvatars =>
@@ -2939,25 +2829,8 @@ class _MessageRowState extends ConsumerState<MessageRow>
     return pickDisplayNym(live, message.author);
   }
 
-  BorderRadius _bubbleRadius(bool self) {
-    const r = Radius.circular(16);
-    const tail = Radius.circular(4);
-    if (widget.grouped) return const BorderRadius.all(r);
-    if (self) {
-      return const BorderRadius.only(
-        topLeft: r,
-        topRight: tail,
-        bottomLeft: r,
-        bottomRight: r,
-      );
-    }
-    return const BorderRadius.only(
-      topLeft: tail,
-      topRight: r,
-      bottomLeft: r,
-      bottomRight: r,
-    );
-  }
+  BorderRadius _bubbleRadius(bool self) =>
+      bubbleRadiusFor(self: self, grouped: widget.grouped);
 
   bool _shouldBlurImages() =>
       !message.isOwn && blursPicturesFrom(ref, message.pubkey);
@@ -4951,6 +4824,187 @@ class MessageGroupEntry {
   final bool mentioned;
 }
 
+Color _ghostSelfPlate(NymColors c) => c.solidUi
+    ? (c.isLight ? const Color(0xFFBBBBBB) : const Color(0xFF444444))
+    : (c.isLight ? const Color(0x24000000) : const Color(0x2EFFFFFF));
+
+bool _hasStyleClass(UserCosmetics cosmetics) =>
+    cosmetics.styleId?.startsWith('style-') ?? false;
+
+List<Color>? bubbleGradientFor(
+  NymColors c, {
+  required UserCosmetics cosmetics,
+  required List<CosmeticAura> auras,
+  required bool ghostTheme,
+}) {
+  if (c.solidUi && ghostTheme) return null;
+  if (auras.isEmpty || _hasStyleClass(cosmetics)) return null;
+  final last = auras.last;
+  return last.bubblePaintsGradient ? last.bubbleFillGradient : null;
+}
+
+Color bubbleFillFor(
+  NymColors c, {
+  required UserCosmetics cosmetics,
+  required List<CosmeticAura> auras,
+  required MessageStyleDecoration? deco,
+  required bool self,
+  required bool ghostTheme,
+}) {
+  final style = cosmetics.styleId;
+  final styled = _hasStyleClass(cosmetics);
+  final selfFireIce = self &&
+      (style == 'style-fire' ||
+          style == 'style-ice' ||
+          (c.solidUi && style == 'style-rainbow'));
+  if (c.solidUi &&
+      ghostTheme &&
+      !selfFireIce &&
+      !(deco?.transparentBubble ?? false) &&
+      style != 'style-eclipse' &&
+      style != 'style-crt') {
+    final flattenedToOther = style == 'style-satoshi' ||
+        cosmetics.supporter ||
+        auras.any((a) => a.id == 'cosmetic-aura-gold');
+    return (self && !flattenedToOther) ? c.bubbleSelfBg : c.bubbleOtherBg;
+  }
+  if (selfFireIce) return c.solidUi ? c.bubbleSelfBg : c.primaryA(0.25);
+  if (styled) {
+    Color? plate;
+    for (final a in auras) {
+      plate = a.bubbleStyledFill ?? plate;
+    }
+    if (plate != null) return plate;
+  }
+  return deco?.contentBackgroundFor(bubble: true) ??
+      (self && style == 'style-ghost' ? _ghostSelfPlate(c) : null) ??
+      (styled || self || auras.isEmpty ? null : auras.last.background) ??
+      (self ? c.bubbleSelfBg : c.bubbleOtherBg);
+}
+
+BorderRadius bubbleRadiusFor({required bool self, bool grouped = false}) {
+  const r = Radius.circular(16);
+  const tail = Radius.circular(4);
+  return BorderRadius.only(
+    topLeft: grouped || self ? r : tail,
+    topRight: self && !grouped ? tail : r,
+    bottomLeft: r,
+    bottomRight: r,
+  );
+}
+
+double bubbleCapFor(BuildContext context, double maxWidth,
+    {bool columnsMode = false}) {
+  final screenW = MediaQuery.of(context).size.width;
+  final availW = maxWidth.isFinite ? maxWidth : screenW;
+  final narrow = screenW <= NymDimens.mobileBreakpoint;
+  return (columnsMode && !narrow
+          ? availW - kColumnsBubbleGutter
+          : availW * (narrow ? 0.90 : 0.85))
+      .clamp(180.0, double.infinity);
+}
+
+class BubblePlate extends StatelessWidget {
+  const BubblePlate({
+    super.key,
+    required this.radius,
+    required this.color,
+    required this.auras,
+    required this.styleActive,
+    required this.child,
+    this.gradient,
+    this.styleWatermark,
+    this.mentionRing,
+  });
+
+  final BorderRadius radius;
+  final Color color;
+  final List<Color>? gradient;
+  final List<CosmeticAura> auras;
+  final bool styleActive;
+  final StyleWatermark? styleWatermark;
+  final Color? mentionRing;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final fill = gradient;
+    final ring = mentionRing;
+    // No box-shadow from the style: its glow is a text-shadow, and a BoxShadow bleeds through the fill.
+    final shadows = <BoxShadow>[];
+    for (final a in auras) {
+      final blur = a.glowBlurFor(bubble: true);
+      final glowColor = a.glowColorFor(bubble: true);
+      if (glowColor != null && blur > 0) {
+        shadows.add(BoxShadow(color: glowColor, blurRadius: blur));
+      }
+    }
+    // Skip the border when the overlay painter already strokes the ring, or it doubles.
+    final lastAura = auras.isNotEmpty ? auras.last : null;
+    final inset = (lastAura != null &&
+            lastAura.insetColor != null &&
+            !lastAura.hasOverlay)
+        ? lastAura
+        : null;
+
+    // The cosmic starfield tiles only without a style; frost's edge snowflakes have no such gate.
+    final CosmeticAura? auraWatermark = styleWatermark != null
+        ? null
+        : auras
+            .where((a) =>
+                a.watermark != null && (a.edgeWatermark || !styleActive))
+            .fold<CosmeticAura?>(null, (prev, a) => prev ?? a);
+    final watermark = styleWatermark ?? auraWatermark?.watermark;
+    final edgeWatermark = auraWatermark?.edgeWatermark ?? false;
+
+    final overlays = auras.where((a) => a.hasOverlay).toList();
+    final overlayAura = overlays.isNotEmpty ? overlays.first : null;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: fill == null ? color : null,
+        gradient: fill != null
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: fill,
+              )
+            : null,
+        borderRadius: radius,
+        border: inset?.insetColor != null
+            ? Border.all(color: inset!.insetColor!, width: inset.insetWidth)
+            : (ring != null ? Border.all(color: ring, width: 1) : null),
+        boxShadow: shadows.isEmpty ? null : shadows,
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          children: [
+            if (watermark != null)
+              Positioned.fill(
+                  child: StyleWatermarkLayer(
+                      watermark: watermark, edgeOnly: edgeWatermark)),
+            child,
+            if (overlayAura != null)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: CosmeticOverlayPainter(
+                      aura: overlayAura,
+                      radius: radius,
+                      // Hologram fill and sheen drop when a style class is active; the ring and glow stay.
+                      styleActive: styleActive,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Same-author bubble run beside one gliding avatar; IRC and system/`/me` rows render bare.
 class MessageGroup extends ConsumerStatefulWidget {
   const MessageGroup({
@@ -5057,58 +5111,26 @@ class _MessageGroupState extends ConsumerState<MessageGroup> {
       ),
     );
 
-    // Desktop columns mode drops the right padding for self groups.
-    if (self) {
-      final flushRight = widget.columnsMode &&
-          MediaQuery.of(context).size.width > NymDimens.mobileBreakpoint;
-      return Padding(
-        padding: EdgeInsets.only(left: 14, right: flushRight ? 0 : 14),
-        child: stack,
-      );
-    }
-
-    // The avatar is a Positioned overlay in the left gutter so it can glide without affecting the bubble column.
     final last = entries.last.message;
-    final picture = first.localOnlyRow
-        ? localAccountAvatar(ref, first)
-        : ref.watch(
-            usersProvider.select((m) => m[first.pubkey]?.profile?.picture));
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 0, 14, 0),
-      child: Stack(
-        // Swipes are clipped only at the scroller, so the indicator chip may paint over group padding.
-        clipBehavior: Clip.none,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 38),
-            child: stack,
-          ),
-          Positioned(
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: 32,
-            child: ValueListenableBuilder<double>(
-              valueListenable: _avatarDx,
-              builder: (context, dx, child) => Transform.translate(
-                offset: Offset(dx, 0),
-                child: child,
-              ),
-              child: _StickyGroupAvatar(
-                pubkey: first.pubkey,
-                imageUrl: picture,
-                localOnly: first.localOnlyRow,
-                ringId: first.localOnlyRow
-                    ? null
-                    : ref.watch(userCosmeticsProvider(first.pubkey)
-                        .select((x) => x.ringId)),
-                bubbleKey: _bubbleKey,
-                onTap: () => _openAvatarMenu(context, ref, last),
-              ),
-            ),
-          ),
-        ],
-      ),
+    return BubbleGroupFrame(
+      pubkey: first.pubkey,
+      self: self,
+      columnsMode: widget.columnsMode,
+      picture: self
+          ? null
+          : first.localOnlyRow
+              ? localAccountAvatar(ref, first)
+              : ref.watch(usersProvider
+                  .select((m) => m[first.pubkey]?.profile?.picture)),
+      localOnly: first.localOnlyRow,
+      ringId: self || first.localOnlyRow
+          ? null
+          : ref.watch(
+              userCosmeticsProvider(first.pubkey).select((x) => x.ringId)),
+      bubbleKey: _bubbleKey,
+      avatarDx: _avatarDx,
+      onAvatarTap: () => _openAvatarMenu(context, ref, last),
+      child: stack,
     );
   }
 
@@ -5122,6 +5144,82 @@ class _MessageGroupState extends ConsumerState<MessageGroup> {
       target: target,
       message: last,
       onReact: () => widget.onReactionPicker?.call(last),
+    );
+  }
+}
+
+class BubbleGroupFrame extends StatelessWidget {
+  const BubbleGroupFrame({
+    super.key,
+    required this.pubkey,
+    required this.self,
+    required this.bubbleKey,
+    required this.onAvatarTap,
+    required this.child,
+    this.columnsMode = false,
+    this.picture,
+    this.localOnly = false,
+    this.ringId,
+    this.avatarDx,
+  });
+
+  final String pubkey;
+  final bool self;
+  final bool columnsMode;
+  final String? picture;
+  final bool localOnly;
+  final String? ringId;
+  final GlobalKey bubbleKey;
+  final ValueNotifier<double>? avatarDx;
+  final VoidCallback onAvatarTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (self) {
+      final flushRight = columnsMode &&
+          MediaQuery.of(context).size.width > NymDimens.mobileBreakpoint;
+      return Padding(
+        padding: EdgeInsets.only(left: 14, right: flushRight ? 0 : 14),
+        child: child,
+      );
+    }
+    final avatar = _StickyGroupAvatar(
+      pubkey: pubkey,
+      imageUrl: picture,
+      localOnly: localOnly,
+      ringId: ringId,
+      bubbleKey: bubbleKey,
+      onTap: onAvatarTap,
+    );
+    final dx = avatarDx;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 0, 14, 0),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 38),
+            child: child,
+          ),
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 32,
+            child: dx == null
+                ? avatar
+                : ValueListenableBuilder<double>(
+                    valueListenable: dx,
+                    builder: (context, x, child) => Transform.translate(
+                      offset: Offset(x, 0),
+                      child: child,
+                    ),
+                    child: avatar,
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -5483,7 +5581,6 @@ class _SwipeToAct extends StatefulWidget {
 class _SwipeToActState extends State<_SwipeToAct>
     with SingleTickerProviderStateMixin {
   static const double _swipeStart = 16;
-  static const double _edgeZone = 50;
   static const double _followCap = kSwipeFollowCap;
 
   // Created in initState: a lazy field would create a ticker during dispose for never-swiped rows.
@@ -5579,8 +5676,8 @@ class _SwipeToActState extends State<_SwipeToAct>
       // Locked here; dragging back across the origin can't flip the action.
       final dir = _travel < 0 ? -1 : 1;
       final width = MediaQuery.sizeOf(context).width;
-      if ((dir > 0 && _startX < _edgeZone) ||
-          (dir < 0 && _startX > width - _edgeZone)) {
+      if ((dir > 0 && _startX < kLeftEdgeSwipeZone) ||
+          (dir < 0 && _startX > width - rightEdgeSwipeZone(context))) {
         _abandoned = true;
         return;
       }
@@ -6090,8 +6187,8 @@ class FullscreenImageView extends StatelessWidget {
   }
 }
 
-class _TimeFoot extends MultiChildRenderObjectWidget {
-  _TimeFoot({required Widget body, required Widget time})
+class BubbleTimeFoot extends MultiChildRenderObjectWidget {
+  BubbleTimeFoot({super.key, required Widget body, required Widget time})
       : super(children: [body, time]);
 
   @override

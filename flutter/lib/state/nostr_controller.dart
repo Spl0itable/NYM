@@ -1652,6 +1652,7 @@ class NostrController {
 
   Future<void> _catchUpLiveGap() => _liveGap.run((sinceSec) async {
         final d1Only = _service?.d1Backed ?? false;
+        final gapSeq = _liveGap.seq;
         if (!(_service?.pmD1Backed ?? false)) _catchUpGiftWraps(sinceSec);
         if (_storageSync == null) return false;
         _lastD1BackfillAt = 0;
@@ -1660,7 +1661,7 @@ class NostrController {
         try {
           await _backfillFromD1OnReconnect();
           await _restoreAllChannelArchives(
-              force: true, sinceSec: sinceSec, paced: true);
+              force: true, sinceSec: sinceSec, paced: true, gapSeq: gapSeq);
         } finally {
           _liveGapSinceSec = 0;
           if (_gapD1FloorSec == sinceSec) _gapD1FloorSec = 0;
@@ -1687,8 +1688,9 @@ class NostrController {
     _gapSettleTimer = Timer(LiveGap.settleDelay, () {
       final from = _gapFollowFloorSec;
       _gapSettleTimer = null;
-      _gapFollowFloorSec = 0;
-      unawaited(_liveGapD1Pass(from, channels: true));
+      final busy = _liveGap.inFlight;
+      if (!busy) _gapFollowFloorSec = 0;
+      unawaited(_liveGapD1Pass(from, channels: !busy));
     });
   }
 
@@ -1900,9 +1902,11 @@ class NostrController {
       {bool force = false,
       int sinceSec = 0,
       bool paced = false,
-      bool skipCovered = true}) async {
+      bool skipCovered = true,
+      int? gapSeq}) async {
     await _discoverChannelActivity();
-    if (_retired) return;
+    final sync = _storageSync;
+    if (_retired || sync == null) return;
     final keys = <String>{
       for (final c in _ref.read(appStateProvider).channels) c.key,
     };
@@ -1910,12 +1914,13 @@ class NostrController {
     final open =
         view.kind == ViewKind.channel && view.id.isNotEmpty ? view.id : null;
     if (open != null) keys.add(open);
+    keys.removeWhere(isMeshOnlyChannel);
+    final visible = <String>{
+      if (open != null) open.toLowerCase(),
+      for (final g in _columnGeohashes) g.toLowerCase(),
+    };
     if (sinceSec > 0) {
       final now = DateTime.now().millisecondsSinceEpoch;
-      final visible = <String>{
-        if (open != null) open.toLowerCase(),
-        for (final g in _columnGeohashes) g.toLowerCase(),
-      };
       keys.removeWhere((k) {
         final name = k.toLowerCase();
         if (visible.contains(name)) return false;
@@ -1923,20 +1928,84 @@ class NostrController {
         return at > 0 && now - at < _kArchiveSweepFailBackoffMs;
       });
     }
-    if (!paced) {
-      await _backfillChannelArchivesFor(keys, force: force, sinceSec: sinceSec);
-      return;
-    }
-    final plan = planChannelCatchUp(keys,
-        open: open,
-        lastActivityMs: _ref.read(appStateProvider).channelLastActivity,
-        restoredAtMs: _archiveRestoredAt,
-        coveredSinceMs: skipCovered ? _lossAtMs : 0);
+    final run = ++_channelSweepRun;
+    bool stopped() =>
+        _retired ||
+        run != _channelSweepRun ||
+        !identical(_storageSync, sync) ||
+        (gapSeq != null && _liveGap.seq != gapSeq);
+    CatchUpPlan plan(Iterable<String> names, int first) =>
+        planChannelCatchUp(names,
+            open: open,
+            lastActivityMs: _ref.read(appStateProvider).channelLastActivity,
+            restoredAtMs: _archiveRestoredAt,
+            coveredSinceMs: paced && skipCovered ? _lossAtMs : 0,
+            first: first);
+    final wanted = plan(keys, kCatchUpFirst);
+    final ordered = [
+      ...wanted.first,
+      for (final batch in wanted.batches) ...batch,
+    ];
+    final shown = [
+      for (final k in ordered)
+        if (visible.contains(k.toLowerCase())) k,
+    ];
+    final others = [
+      for (final k in ordered)
+        if (!visible.contains(k.toLowerCase())) k,
+    ];
+    _channelSweepBudget.take(shown.length, Duration.zero);
+    final askedAt = DateTime.now().millisecondsSinceEpoch;
+    final check = _archiveChanges(sync, others, askedAt);
+    await _backfillChannelArchivesFor(shown, force: force, sinceSec: sinceSec);
+    final (:same, :marks) = await check;
+    if (stopped()) return;
+    final head = kCatchUpFirst - shown.length;
     await runChannelCatchUp(
-        plan,
-        (batch) =>
-            _backfillChannelArchivesFor(batch, force: force, sinceSec: sinceSec),
-        stopped: () => _retired);
+        plan(others.where((k) => !same.contains(k.toLowerCase())),
+            head < 0 ? 0 : head),
+        (batch) async {
+      await _backfillChannelArchivesFor(batch, force: force, sinceSec: sinceSec);
+      for (final k in batch) {
+        final name = k.toLowerCase();
+        final mark = marks[name];
+        if (mark != null && (_archiveRestoredAt[name] ?? 0) >= askedAt) {
+          sync.noteArchiveMark(name, mark);
+        }
+      }
+    },
+        stopped: stopped,
+        pause: paced ? kCatchUpYield : Duration.zero,
+        budget: _channelSweepBudget);
+  }
+
+  int _channelSweepRun = 0;
+
+  final ChannelSweepBudget _channelSweepBudget = ChannelSweepBudget();
+
+  Future<({Set<String> same, Map<String, ChannelArchiveMark> marks})>
+      _archiveChanges(
+          StorageSync sync, List<String> keys, int askedAt) async {
+    try {
+      final marks =
+          await sync.channelLatest(keys).timeout(const Duration(seconds: 10));
+      final same = await sync.channelsUnchanged(marks);
+      if (same.isNotEmpty && !_retired && identical(_storageSync, sync)) {
+        for (final name in same) {
+          _archiveRestoredAt[name] = askedAt;
+          _archiveFailedAt.remove(name);
+        }
+        _ref
+            .read(appStateProvider.notifier)
+            .setChannelArchiveAvailable(same, true);
+      }
+      return (same: same, marks: marks);
+    } catch (_) {
+      return (
+        same: const <String>{},
+        marks: const <String, ChannelArchiveMark>{}
+      );
+    }
   }
 
   final Map<String, int> _archiveRestoredAt = {};
@@ -16559,11 +16628,16 @@ class NostrController {
         .getInt(StorageKeys.backgroundCatchUpTs, defaultValue: 0);
     final started = DateTime.now().millisecondsSinceEpoch;
     final nowSec = started ~/ 1000;
+    final sinceSec =
+        lastSec > 600 ? max(lastSec - 600, nowSec - 2 * 3600) : 0;
+    final quiet = await _channelsQuietSince(joined, sinceSec);
+    joined.removeWhere((k) => quiet.contains(k.toLowerCase()));
+    if (joined.isEmpty) return;
     await _backfillChannelArchivesFor(
       joined,
       // Forced, or the 60s freshness window could skip the fetch entirely.
       force: true,
-      sinceSec: lastSec > 600 ? max(lastSec - 600, nowSec - 2 * 3600) : 0,
+      sinceSec: sinceSec,
       onRestored: (ev) {
         if (ev.kind != EventKind.geoChannel &&
             ev.kind != EventKind.namedChannel) {
@@ -16575,6 +16649,26 @@ class NostrController {
     if (joined.every(
         (k) => (_archiveRestoredAt[k.toLowerCase()] ?? 0) < started)) {
       throw StateError('channel catch-up incomplete');
+    }
+  }
+
+  Future<Set<String>> _channelsQuietSince(
+      Iterable<String> keys, int sinceSec) async {
+    final sync = _storageSync;
+    if (sync == null) return const {};
+    try {
+      final marks = await sync
+          .channelLatest(keys.where((k) => !isMeshOnlyChannel(k)))
+          .timeout(const Duration(seconds: 10));
+      return {
+        for (final e in marks.entries)
+          if (e.value.atSec == 0 ||
+              (e.value.atSec < sinceSec &&
+                  e.value.storedMs < sinceSec * 1000))
+            e.key,
+      };
+    } catch (_) {
+      return const {};
     }
   }
 
@@ -18220,6 +18314,10 @@ class NostrController {
 
   @visibleForTesting
   set apiForTest(ApiClient api) => _api = api;
+
+  @visibleForTesting
+  Future<void> restoreAllChannelsForTest() => _restoreAllChannelArchives(
+      force: true, sinceSec: 0, paced: true, skipCovered: false);
 
   @visibleForTesting
   set storageSyncForTest(StorageSync sync) => _adoptStorageSync(sync);

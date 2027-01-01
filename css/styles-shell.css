@@ -2265,6 +2265,7 @@ header.chat-header .uh-mid {
 .uh-avatar img {
     width: 100%;
     height: 100%;
+    margin: 0;
     border-radius: 50%;
     object-fit: cover;
 }

@@ -38,7 +38,7 @@ class DmPollCard extends ConsumerWidget {
     final header = Row(
       children: [
         Text(
-          '📊 ${tr(DmPollStrings.header)}',
+          tr('📊 POLL'),
           style: TextStyle(
             color: c.textDim,
             fontSize: 11,
@@ -63,19 +63,11 @@ class DmPollCard extends ConsumerWidget {
         ],
       ],
     );
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 400),
+    return PollBubbleBody(
       child: Container(
         key: ValueKey('dmPoll-${v.pollId}'),
-        margin: const EdgeInsets.symmetric(vertical: 4),
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: c.isLight
-              ? const Color(0x08000000)
-              : Colors.white.withValues(alpha: 0.04),
-          border: Border.all(color: c.glassBorder),
-          borderRadius: NymRadius.rmd,
-        ),
+        decoration: pollBoxDecoration(c),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -131,10 +123,13 @@ class DmPollCard extends ConsumerWidget {
                       onPressed: () => unawaited(svc.close(v.pollId)),
                       style: TextButton.styleFrom(
                         foregroundColor: c.textDim,
+                        side: BorderSide(color: c.border),
+                        shape: const RoundedRectangleBorder(
+                            borderRadius: NymRadius.rxs),
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 2),
-                        minimumSize: const Size(0, 28),
-                        textStyle: const TextStyle(fontSize: 12),
+                        minimumSize: const Size(0, 24),
+                        textStyle: const TextStyle(fontSize: 11),
                       ),
                       child: Text(tr(DmPollStrings.closePoll)),
                     ),

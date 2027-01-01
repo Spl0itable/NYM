@@ -78,9 +78,10 @@
             return null;
         }
 
-        route(from, to) {
-            const hops = this.path(from, to, { maxAge: FRESH_MS, mutual: true, routableOnly: true, maxHops: MAX_ROUTE_HOPS });
-            return hops && hops.length && hops.length <= MAX_ROUTE_HOPS ? hops : null;
+        route(from, to, relays) {
+            const most = relays === undefined ? MAX_ROUTE_HOPS : Math.min(relays, MAX_ROUTE_HOPS);
+            const hops = this.path(from, to, { maxAge: FRESH_MS, mutual: true, routableOnly: true, maxHops: most });
+            return hops && hops.length && hops.length <= most ? hops : null;
         }
 
         hops(from, to) {

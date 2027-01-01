@@ -218,6 +218,17 @@
         }
 
         async readMessage(message) {
+            const sym = this.sym;
+            const kept = [sym.ck, sym.h, sym.cipher.k, sym.cipher.n, this.re, this.rs];
+            try {
+                return await this._readMessage(message);
+            } catch (err) {
+                [sym.ck, sym.h, sym.cipher.k, sym.cipher.n, this.re, this.rs] = kept;
+                throw err;
+            }
+        }
+
+        async _readMessage(message) {
             const pattern = XX_PATTERNS[this.msgIndex];
             let offset = 0;
             for (const token of pattern) {
@@ -261,6 +272,7 @@
             this.messagesSent = 0;
             this.highestReceivedNonce = 0;
             this.replayWindow = new Uint8Array(REPLAY_WINDOW_BYTES);
+            this.unreadable = 0;
             this.createdAt = Date.now();
         }
         get isEstablished() { return this.state === 'established'; }
@@ -318,7 +330,14 @@
             const nonce = ((payload[0] << 24) >>> 0) + (payload[1] << 16) + (payload[2] << 8) + payload[3];
             if (!this._validNonce(nonce)) throw new Error('Replay detected');
             this.receiveCipher.setNonce(nonce);
-            const pt = this.receiveCipher.decryptWithAd(new Uint8Array(0), payload.slice(NONCE_SIZE));
+            let pt;
+            try {
+                pt = this.receiveCipher.decryptWithAd(new Uint8Array(0), payload.slice(NONCE_SIZE));
+            } catch (err) {
+                this.unreadable++;
+                throw err;
+            }
+            this.unreadable = 0;
             this._markSeen(nonce);
             return pt;
         }
@@ -360,9 +379,10 @@
     const HANDSHAKE_INITIATOR_TIMEOUT_MS = 10000;
     const HANDSHAKE_RESPONDER_TIMEOUT_MS = 20000;
     const HANDSHAKE_MAX_PER_MINUTE = 10;
+    const MAX_UNREADABLE = 3;
 
     class NoiseSessionManager {
-        constructor(identity) { this.identity = identity; this.sessions = new Map(); this.pendingHandshakes = new Map(); this.now = null; this.initiations = new Map(); this.incoming = new Map(); }
+        constructor(identity) { this.identity = identity; this.sessions = new Map(); this.pendingHandshakes = new Map(); this.now = null; this.initiations = new Map(); this.incoming = new Map(); this.lane = Promise.resolve(); }
         _now() { return this.now ? this.now() : Date.now(); }
         isEstablished(peerID) { const s = this.sessions.get(peerID); return !!s && s.isEstablished; }
         isHandshaking(peerID) {
@@ -396,39 +416,61 @@
         remove(peerID) { this.sessions.delete(peerID); this.pendingHandshakes.delete(peerID); }
         clear() { this.sessions.clear(); this.pendingHandshakes.clear(); this.initiations.clear(); this.incoming.clear(); }
 
-        async initiateHandshake(peerID) {
-            this.pendingHandshakes.delete(peerID);
+        _newInitiator(peerID) {
             const s = new NoiseSession(peerID, true, this.identity.staticPrivate, this.identity.staticPublic);
             s.startedAt = this._now();
-            this.sessions.set(peerID, s);
             const recent = this.initiations.get(peerID) || [];
             recent.push(s.startedAt);
             this.initiations.set(peerID, recent);
+            return s;
+        }
+
+        _expired(s) {
+            return this._now() - (s.startedAt || 0) > (s.isInitiator ? HANDSHAKE_INITIATOR_TIMEOUT_MS : HANDSHAKE_RESPONDER_TIMEOUT_MS);
+        }
+
+        async initiateHandshake(peerID) {
+            this.pendingHandshakes.delete(peerID);
+            const s = this._newInitiator(peerID);
+            this.sessions.set(peerID, s);
             return s.startHandshake();
         }
 
-        async handleHandshake(peerID, data) {
-            if (data.length === 32 && !this._noteIncoming(peerID)) return null;
+        needsRenewal(peerID) {
+            const s = this.sessions.get(peerID);
+            return !!s && s.isEstablished && s.unreadable >= MAX_UNREADABLE;
+        }
+
+        async renewHandshake(peerID) {
+            const waiting = this.pendingHandshakes.get(peerID);
+            if ((waiting && !this._expired(waiting)) || !this.canInitiate(peerID)) return null;
+            const s = this._newInitiator(peerID);
+            this.pendingHandshakes.set(peerID, s);
+            return s.startHandshake();
+        }
+
+        handleHandshake(peerID, data) {
+            const run = this.lane.then(() => this._handleHandshake(peerID, data));
+            this.lane = run.catch(() => { });
+            return run;
+        }
+
+        async _handleHandshake(peerID, data) {
+            const opens = data.length === 32;
+            if (opens && !this._noteIncoming(peerID)) return null;
             const existing = this.sessions.get(peerID);
             // Keep an established session alive until a replacement handshake proves peerID ownership in message 3.
             if (existing && existing.isEstablished) {
                 let cand = this.pendingHandshakes.get(peerID);
-                if (data.length === 32 || !cand || this._now() - (cand.startedAt || 0) > HANDSHAKE_RESPONDER_TIMEOUT_MS) {
-                    if (data.length !== 32) {
-                        this.pendingHandshakes.delete(peerID);
-                        throw new Error('Unexpected handshake frame for established peer ' + peerID);
-                    }
+                if (cand && this._expired(cand)) { this.pendingHandshakes.delete(peerID); cand = null; }
+                if (opens) {
+                    if (cand && cand.isInitiator && this.identity.peerID > peerID) return null;
                     cand = new NoiseSession(peerID, false, this.identity.staticPrivate, this.identity.staticPublic);
                     cand.startedAt = this._now();
-                    this.pendingHandshakes.set(peerID, cand);
+                } else if (!cand) {
+                    throw new Error('Unexpected handshake frame for established peer ' + peerID);
                 }
-                let response;
-                try {
-                    response = await cand.processHandshakeMessage(data);
-                } catch (err) {
-                    this.pendingHandshakes.delete(peerID);
-                    throw err;
-                }
+                const response = await cand.processHandshakeMessage(data);
                 if (cand.isEstablished) {
                     this.pendingHandshakes.delete(peerID);
                     const remote = cand.remoteStaticPublicKey;
@@ -436,23 +478,29 @@
                         throw new Error('Noise peerID binding failed for ' + peerID);
                     }
                     this.sessions.set(peerID, cand);
+                } else {
+                    this.pendingHandshakes.set(peerID, cand);
                 }
                 return response;
             }
             // Simultaneous open: settle by peerID so exactly one side stays the initiator.
-            if (existing && existing.isInitiator && existing.state === 'handshaking' && data.length === 32) {
-                if (this.identity.peerID > peerID) return null;
-                this.sessions.delete(peerID);
-            } else if (existing && data.length === 32) {
-                this.sessions.delete(peerID);
-            }
-            let s = this.sessions.get(peerID);
+            if (existing && existing.isInitiator && existing.state === 'handshaking' && opens && this.identity.peerID > peerID) return null;
+            let s = opens ? null : existing;
             if (!s) {
+                if (!opens) return null;
                 s = new NoiseSession(peerID, false, this.identity.staticPrivate, this.identity.staticPublic);
                 s.startedAt = this._now();
                 this.sessions.set(peerID, s);
             }
-            const response = await s.processHandshakeMessage(data);
+            let response;
+            try {
+                response = await s.processHandshakeMessage(data);
+            } catch (err) {
+                if (opens && this.sessions.get(peerID) === s) {
+                    if (existing) this.sessions.set(peerID, existing); else this.sessions.delete(peerID);
+                }
+                throw err;
+            }
             if (s.isEstablished) {
                 const remote = s.remoteStaticPublicKey;
                 if (!remote || !(await matchesClaimedPeerID(peerID, remote))) {
@@ -655,6 +703,23 @@
         },
     };
 
+    const MEDIA_NAME = /^(?:img_(?:[^/]*_)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}_*\.jpe?g|voice_(?:[0-9a-f]{16}|(?:[^/]*_)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}_*)\.m4a)$/i;
+    const MEDIA_ID = /^media-[0-9a-f]{32}$/;
+
+    async function privateMediaId(senderPeerID, recipientPeerID, fileName) {
+        const name = String(fileName || '');
+        if (!MEDIA_NAME.test(name) || !/^(img|voice)_/.test(name)) return null;
+        const enc = new TextEncoder();
+        const parts = [enc.encode('bitchat-private-media-message-v1')];
+        for (const field of [senderPeerID.toLowerCase(), recipientPeerID.toLowerCase(), name]) {
+            const bytes = enc.encode(field);
+            parts.push(new Uint8Array([bytes.length >>> 24, bytes.length >>> 16, bytes.length >>> 8, bytes.length]), bytes);
+        }
+        return 'media-' + P().toHex(await sha256(concat(...parts))).slice(0, 32);
+    }
+
+    const isPrivateMediaId = (id) => MEDIA_ID.test(String(id || ''));
+
     const CHANNEL_PBKDF2_ITERATIONS = 100000;
 
     function channelWireName(channel) {
@@ -690,5 +755,6 @@
         MeshIdentity, derivePeerID, matchesClaimedPeerID, NostrLink,
         NOISE_PROTOCOL_NAME, IDENTITY_STORAGE_KEY,
         channelKey, channelEncrypt, channelDecrypt, channelWireName,
+        privateMediaId, isPrivateMediaId,
     };
 })();

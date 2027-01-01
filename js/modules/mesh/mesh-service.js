@@ -23,6 +23,8 @@
     const EVENT_ANSWER_MS = 3 * 1000;
     const ROUTE_WAIT_MS = 10 * 1000;
     const ROUTE_REST_MS = 60 * 1000;
+    const BEACON_TTL = 2;
+    const BEACON_BYTES = 157;
 
     const randomHex = (n) => P().toHex(crypto.getRandomValues(new Uint8Array(n)));
 
@@ -226,6 +228,8 @@
             this.peerStateSentTo = new Set();
             this.pendingPlaintext = new Map();
             this.pendingEncrypted = new Map();
+            this.mediaSeen = new Set();
+            this.beaconAt = new Map();
             this.channelKeys = new Map();
             this.running = false;
             this.announceTimer = null;
@@ -1212,7 +1216,7 @@
             if (tried && now - tried > ROUTE_WAIT_MS) { this.routeTried.delete(to); this.routeRest.set(to, now); }
             if (now - (this.routeRest.get(to) || 0) < ROUTE_REST_MS) return null;
             this.topology.update(this.identity.peerID, this.directPeers());
-            const hops = this.topology.route(this.identity.peerID, to);
+            const hops = this.topology.route(this.identity.peerID, to, packet.ttl - 1);
             const first = hops ? this.linkFor(hops[0]) : null;
             if (!first) return null;
             if (!this.routeTried.has(to)) this.routeTried.set(to, now);
@@ -1455,6 +1459,16 @@
             }));
         }
 
+        async _renewHandshake(peerID) {
+            const msg = await this.noise.renewHandshake(peerID);
+            if (!msg) return;
+            await this._send(await this._buildPacket({
+                type: P().MsgType.noiseHandshake,
+                payload: msg,
+                recipientID: P().fromHex(peerID),
+            }));
+        }
+
         async _sendAuthenticatedPeerState(peerID) {
             if (this.peerStateSentTo.has(peerID) || !this.noise.isEstablished(peerID)) return;
             this.peerStateSentTo.add(peerID);
@@ -1521,9 +1535,23 @@
             if (row) this.onFace({ peerID: senderPeerID, avatar: row.avatar, banner: row.banner, same: row.same });
         }
 
+        _signerOf(peerID, proven) {
+            const peer = this.peers.get(peerID);
+            if (!peer || !peer.isVerified) return null;
+            return peer.authSigningPublicKey || (proven ? null : peer.signingPublicKey) || null;
+        }
+
+        _passesBeacon(packet, senderPeerID) {
+            if (!P().isBroadcast(packet) || packet.ttl > BEACON_TTL || packet.payload.length !== BEACON_BYTES || packet.payload[0] !== 1) return false;
+            const now = Date.now();
+            for (const [id, at] of this.beaconAt) if (now - at >= 60000) this.beaconAt.delete(id);
+            if (now - (this.beaconAt.get(senderPeerID) || 0) < 5000 || this.beaconAt.size >= 120) return false;
+            this.beaconAt.set(senderPeerID, now);
+            return true;
+        }
+
         async _verifiedFrom(packet, senderPeerID) {
-            const peer = this.peers.get(senderPeerID);
-            const key = peer && peer.isVerified ? (peer.authSigningPublicKey || peer.signingPublicKey) : null;
+            const key = this._signerOf(senderPeerID);
             if (!key || !packet.signature) return false;
             for (const pre of P().packetSigningPreimages(packet)) {
                 if (await C().ed25519Verify(key, packet.signature, pre)) return true;
@@ -1556,7 +1584,7 @@
             if (senderPeerID === this.identity.peerID) return;
             if (!this._freshEnough(packet)) return true;
 
-            const key = P().SeenPackets.keyFor(packet.type, packet.senderID, packet.timestamp, packet.payload);
+            const key = P().SeenPackets.keyFor(packet);
             const nearAnnounce = packet.type === P().MsgType.announce && !packet.isRSR && packet.ttl >= P().MeshConst.messageTtl;
             if (!this.seen.checkAndAdd(key)) {
                 const row = nearAnnounce && linkId && this.announceRows.get(key);
@@ -1588,10 +1616,12 @@
                 case T.nymEvent: unverified = !(await this._handleNymEvent(packet, senderPeerID, linkId)); break;
                 case T.nymEventSync: if (forUs) await this._handleEventSync(packet, senderPeerID, linkId); break;
                 case T.message:
+                    if (!P().isBroadcast(packet)) break;
                     withheld = this._handlePublicMessage(packet, senderPeerID);
                     unverified = !withheld && !(await this._verifiedFrom(packet, senderPeerID));
                     break;
                 case T.nymChannelMessage:
+                    if (!P().isBroadcast(packet)) break;
                     withheld = await this._handleChannelMessage(packet, senderPeerID);
                     unverified = !withheld && !(await this._verifiedFrom(packet, senderPeerID));
                     break;
@@ -1599,9 +1629,14 @@
                 case T.nymProfileRequest: if (directedToUs) this._handleFaceRequest(packet, senderPeerID).catch(() => { }); break;
                 case T.nymProfileResponse: if (directedToUs) await this._handleFace(packet, senderPeerID); break;
                 case T.fileTransfer:
-                    if (forUs) this._handleFile(packet, senderPeerID, directedToUs);
-                    if (P().isBroadcast(packet)) unverified = !(await this._verifiedFrom(packet, senderPeerID));
+                    if (directedToUs) {
+                        if (!packet.isRSR && this._signerOf(senderPeerID, true) && await this._verifiedFrom(packet, senderPeerID)) this._handleFile(packet, senderPeerID, true);
+                    } else if (P().isBroadcast(packet)) {
+                        this._handleFile(packet, senderPeerID, false);
+                        unverified = !(await this._verifiedFrom(packet, senderPeerID));
+                    }
                     break;
+                case T.crewBeacon: withheld = !this._passesBeacon(packet, senderPeerID); break;
                 case T.leave:
                     if (await this._verifiedFrom(packet, senderPeerID)) {
                         const near = this.linkPeers.get(linkId);
@@ -1754,7 +1789,7 @@
             else if (!packet.isRSR && packet.ttl >= P().MeshConst.messageTtl) this._answerAnnounce(peer, linkId);
             // Meeting a peer is when mail can move.
             this._courierEncounter(peer).catch(() => { });
-            if (this.pendingPlaintext.has(senderPeerID)) this._startHandshake(senderPeerID).catch(() => { });
+            if (this.pendingPlaintext.has(senderPeerID) || this.pendingEncrypted.has(senderPeerID)) this._startHandshake(senderPeerID).catch(() => { });
             this._askOnLink(peer, wasLinked, hadEvents);
             return true;
         }
@@ -1901,11 +1936,19 @@
                 const q = this.pendingEncrypted.get(senderPeerID) || [];
                 q.push(payload);
                 if (q.length > 64) q.shift();
+                this.pendingEncrypted.delete(senderPeerID);
                 this.pendingEncrypted.set(senderPeerID, q);
+                while (this.pendingEncrypted.size > 32) this.pendingEncrypted.delete(this.pendingEncrypted.keys().next().value);
+                if (this._signerOf(senderPeerID)) await this._startHandshake(senderPeerID);
                 return;
             }
             let plaintext;
-            try { plaintext = this.noise.decrypt(senderPeerID, payload); } catch (_) { return; }
+            try {
+                plaintext = this.noise.decrypt(senderPeerID, payload);
+            } catch (_) {
+                if (this._signerOf(senderPeerID) && this.noise.needsRenewal(senderPeerID)) await this._renewHandshake(senderPeerID);
+                return;
+            }
             await this._dispatchNoisePayload(senderPeerID, plaintext);
         }
 
@@ -1925,7 +1968,7 @@
 
             if (envelope.type === NP.privateMessage) {
                 const pm = P().decodePrivateMessage(envelope.data);
-                if (!pm) return;
+                if (!pm || C().isPrivateMediaId(pm.messageID)) return;
                 const peer = this._touchPeer(senderPeerID);
                 const msg = {
                     senderPeerID,
@@ -1936,18 +1979,25 @@
                     timestampMs: Date.now(),
                 };
                 this.onPrivateMessage(msg);
-                let ack = true;
-                if (typeof this.acksPrivateMessage === 'function') {
-                    try { ack = this.acksPrivateMessage(msg) !== false; } catch (_) { ack = true; }
-                }
-                if (ack) {
-                    await this._sendOrQueueEncrypted(senderPeerID,
-                        P().encodeNoisePayload(NP.delivered, P().utf8.encode(pm.messageID)));
-                }
+                await this._ackPrivate(msg);
             } else if (envelope.type === NP.fileTransfer) {
                 const file = P().decodeFilePacket(envelope.data);
                 if (!file) return;
                 const peer = this._touchPeer(senderPeerID);
+                const mediaId = viaCourier ? null : await C().privateMediaId(senderPeerID, this.identity.peerID, file.fileName);
+                if (mediaId) {
+                    const again = this.mediaSeen.has(mediaId);
+                    const acked = await this._ackPrivate({
+                        senderPeerID,
+                        senderNickname: (peer && peer.nickname) || senderPeerID,
+                        senderNostrPubkey: peer && peer.nostrPubkey,
+                        messageId: mediaId,
+                        content: '',
+                    });
+                    if (again) return;
+                    if (acked) this.mediaSeen.add(mediaId);
+                    while (this.mediaSeen.size > 256) this.mediaSeen.delete(this.mediaSeen.values().next().value);
+                }
                 this.onFile({
                     senderPeerID,
                     senderNickname: (peer && peer.nickname) || senderPeerID,
@@ -1977,6 +2027,15 @@
                     isRead: envelope.type === NP.readReceipt,
                 });
             }
+        }
+
+        async _ackPrivate(msg) {
+            if (typeof this.acksPrivateMessage === 'function') {
+                try { if (this.acksPrivateMessage(msg) === false) return false; } catch (_) { }
+            }
+            await this._sendOrQueueEncrypted(msg.senderPeerID,
+                P().encodeNoisePayload(P().NoisePayloadType.delivered, P().utf8.encode(msg.messageId)));
+            return true;
         }
 
         async _handleAuthenticatedPeerState(senderPeerID, data) {

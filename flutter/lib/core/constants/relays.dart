@@ -24,6 +24,9 @@ class RelayConfig {
     'wss://relay.satlantis.io',
     'wss://relay.fountain.fm',
     'wss://nostr.mom',
+    'wss://relay.ditto.pub',
+    'wss://nostr.bitcoiner.social',
+    'wss://nostr.data.haus',
   ];
 
   static const String appRelayOnlyChannel = 'nymchat';

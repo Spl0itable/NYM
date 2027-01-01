@@ -281,10 +281,16 @@ Object.assign(NYM.prototype, {
         if (!apiHost) throw new Error('Storage is unavailable on this host.');
         const noIdentity = !withAuth && !!(opts && opts.noIdentity);
         if (!noIdentity && (this.pubkey || !withAuth)) {
-            try {
-                await this._ensureApiSocket(!withAuth);
-                return await this._apiSocketSend(action, extra, { stream: true, open: !withAuth, statsAction: opts && opts.statsAction });
-            } catch (_) { /* fall back to HTTP */ }
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    await this._ensureApiSocket(!withAuth);
+                    return await this._apiSocketSend(action, extra, { stream: true, open: !withAuth, statsAction: opts && opts.statsAction });
+                } catch (e) {
+                    if (!e || e.status !== 429) break;
+                    if (attempt) throw e;
+                    await new Promise((r) => setTimeout(r, Math.min(e.retryAfterMs > 0 ? e.retryAfterMs : 5000, 15000)));
+                }
+            }
         }
         const body = Object.assign({ action }, extra || {});
         if (withAuth) {

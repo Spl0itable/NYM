@@ -32,6 +32,7 @@ class NoiseSession {
   NoiseSessionState _state = NoiseSessionState.uninitialized;
   int _messagesSent = 0;
   int _highestReceivedNonce = 0;
+  int unreadable = 0;
   Uint8List _replayWindow = Uint8List(_replayWindowBytes);
 
   final DateTime _createdAt = DateTime.now();
@@ -61,6 +62,7 @@ class NoiseSession {
 
   /// Processes a handshake message; returns the reply, or null when none is required.
   Future<Uint8List?> processHandshakeMessage(Uint8List message) async {
+    var waiting = _state == NoiseSessionState.handshaking;
     try {
       if (_state == NoiseSessionState.uninitialized && !isInitiator) {
         _handshake = NoiseHandshakeState.xx(
@@ -75,6 +77,7 @@ class NoiseSession {
       }
       final hs = _handshake!;
       await hs.readMessage(message);
+      waiting = false;
 
       if (hs.isComplete) {
         _completeHandshake();
@@ -87,7 +90,7 @@ class NoiseSession {
       }
       return response;
     } catch (e) {
-      _state = NoiseSessionState.failed;
+      if (!waiting) _state = NoiseSessionState.failed;
       rethrow;
     }
   }
@@ -137,8 +140,15 @@ class NoiseSession {
       throw StateError('Replay detected: nonce $nonce rejected');
     }
     _receiveCipher!.setNonce(nonce);
-    final plaintext = await _receiveCipher!
-        .decryptWithAd(Uint8List(0), Uint8List.fromList(ciphertext));
+    final Uint8List plaintext;
+    try {
+      plaintext = await _receiveCipher!
+          .decryptWithAd(Uint8List(0), Uint8List.fromList(ciphertext));
+    } catch (_) {
+      unreadable++;
+      rethrow;
+    }
+    unreadable = 0;
     if (!_isValidNonce(nonce)) {
       throw StateError('Replay detected: nonce $nonce rejected');
     }

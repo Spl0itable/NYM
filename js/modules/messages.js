@@ -4203,6 +4203,7 @@ Object.assign(NYM.prototype, {
         }, { passive: true });
 
         const EDGE_ZONE = 50;
+        const RIGHT_EDGE_ZONE = 20;
         const SWIPE_START_THRESHOLD = 16;
         const SCROLL_SLOP = 18;
 
@@ -4226,7 +4227,7 @@ Object.assign(NYM.prototype, {
             }
             if (!isSwiping && absDx > SWIPE_START_THRESHOLD && absDx > dy * 1.5) {
                 direction = dx < 0 ? -1 : 1;
-                if ((direction > 0 && startX < EDGE_ZONE) || (direction < 0 && startX > window.innerWidth - EDGE_ZONE)) {
+                if ((direction > 0 && startX < EDGE_ZONE) || (direction < 0 && startX > window.innerWidth - RIGHT_EDGE_ZONE)) {
                     currentEl = null;
                     return;
                 }

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' show sha256;
 
 import 'mesh_constants.dart';
+import 'protocol/bitchat_packet.dart';
 
 /// Bounded, expiring seen-set (bitchat: 1000 entries, 5 minutes) that stops the flood mesh from looping.
 class SeenPackets {
@@ -19,22 +20,28 @@ class SeenPackets {
   final LinkedHashMap<String, DateTime> _seen = LinkedHashMap();
 
   /// Content key over every field except the mutable TTL, so relayed copies dedupe against the original.
-  static String keyFor({
-    required int type,
-    required Uint8List senderID,
-    required int timestamp,
-    required Uint8List payload,
-  }) {
-    final digest = sha256.convert([
-      type,
-      ...senderID,
-      (timestamp >> 24) & 0xFF,
-      (timestamp >> 16) & 0xFF,
-      (timestamp >> 8) & 0xFF,
-      timestamp & 0xFF,
-      ...payload,
-    ]);
-    return digest.toString();
+  static String keyFor(BitchatPacket packet) {
+    final out = BytesBuilder(copy: false);
+    void number(int v) =>
+        out.add((ByteData(8)..setInt64(0, v)).buffer.asUint8List());
+    void field(Uint8List? bytes) {
+      number(bytes?.length ?? -1);
+      if (bytes != null) out.add(bytes);
+    }
+
+    number(packet.version);
+    number(packet.type);
+    number(packet.timestamp);
+    field(packet.senderID);
+    field(packet.recipientID);
+    number(packet.route?.length ?? -1);
+    for (final hop in packet.route ?? const <Uint8List>[]) {
+      field(hop);
+    }
+    field(packet.signature);
+    field(packet.signature == null ? null : packet.wireCompressed);
+    field(packet.payload);
+    return sha256.convert(out.takeBytes()).toString();
   }
 
   /// Records [key]; returns true when it is new, false for a duplicate within the window.

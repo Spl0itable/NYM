@@ -2466,7 +2466,9 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                                   // Per-row RepaintBoundary, keyed by the group's lead id so appends don't restart snap-in animations.
                                   final Widget group = poll != null
                                       ? PollCard(
-                                          poll: poll, settings: settings)
+                                          poll: poll,
+                                          settings: settings,
+                                          columnsMode: true)
                                       : MessageGroup(
                                       entries: entries,
                                       settings: settings,

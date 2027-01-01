@@ -485,6 +485,7 @@
             this._pmCursorInvalidate();
             this._channelCoveredTo = new Map();
             this._channelCoveredSaved = null;
+            this._archiveMarks = new Map();
             for (const s of STORES) {
                 await this._cacheClearStore(s);
             }

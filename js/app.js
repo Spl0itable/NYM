@@ -619,7 +619,10 @@ class NYM {
             'wss://nostr-02.yakihonne.com',
             'wss://relay.satlantis.io',
             'wss://relay.fountain.fm',
-            'wss://nostr.mom'
+            'wss://nostr.mom',
+            'wss://relay.ditto.pub',
+            'wss://nostr.bitcoiner.social',
+            'wss://nostr.data.haus'
         ];
         this.geoRelays = [];
         this.geoRelayConnections = new Map();
@@ -5028,7 +5031,7 @@ function initWallpaperUI() {
 }
 
 const NYMCHAT_VERSION = 'v3.76.545';
-const NYMCHAT_BUILD = 1196;
+const NYMCHAT_BUILD = 1197;
 
 function nymUiArgs(template, args) {
     if (typeof nym !== 'undefined' && nym && typeof nym.uiText === 'function') return nym.uiText(template, args);

@@ -910,11 +910,10 @@ async function lookupAttestations(db, pubkeys) {
   if (!Array.isArray(pubkeys) || pubkeys.length === 0) return [];
   const clean = pubkeys.filter(isHex64).slice(0, 200);
   if (clean.length === 0) return [];
-  const ph = clean.map(() => "?").join(",");
   const res = await db.prepare(
     "SELECT pubkey, platform, tier, expires_at FROM app_attestations " +
-    `WHERE pubkey IN (${ph}) AND revoked_at = 0 AND expires_at > ?`
-  ).bind(...clean, Date.now()).all();
+    "WHERE pubkey IN (SELECT value FROM json_each(?)) AND revoked_at = 0 AND expires_at > ?"
+  ).bind(JSON.stringify(clean), Date.now()).all();
   return (res && res.results) || [];
 }
 

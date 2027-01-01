@@ -1214,14 +1214,13 @@ export async function onRequest(context) {
         .slice(0, 100);
       if (!targets.length) return;
       const fresh = noteArchiveDeletion(targets, ev.pubkey);
-      const ph = targets.map(() => '?').join(',');
       await CHANNELS_DB.prepare(
-        'DELETE FROM events WHERE pubkey = ? AND id IN (' + ph + ')'
-      ).bind(ev.pubkey, ...targets).run();
+        'DELETE FROM events WHERE pubkey = ? AND id IN (SELECT value FROM json_each(?))'
+      ).bind(ev.pubkey, JSON.stringify(targets)).run();
       if (fresh.length) {
         await CHANNELS_DB.prepare(
-          'DELETE FROM events_pending WHERE pubkey = ? AND id IN (' + fresh.map(() => '?').join(',') + ')'
-        ).bind(ev.pubkey, ...fresh).run().catch(() => {});
+          'DELETE FROM events_pending WHERE pubkey = ? AND id IN (SELECT value FROM json_each(?))'
+        ).bind(ev.pubkey, JSON.stringify(fresh)).run().catch(() => {});
       }
     } catch {}
   }

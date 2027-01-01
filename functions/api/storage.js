@@ -1144,6 +1144,8 @@ var CHANNEL_EVENT_MAX = 64 * 1024;
 var CHANNEL_TTL_MS = 24 * 60 * 60 * 1000;
 var CHANNEL_FUTURE_SKEW_S = 600;
 var CATCHUP_ZAP_WALK = 64;
+var LATEST_ZAP_WALK = 100;
+var LATEST_STORED_WALK = 20;
 var ZAP_EVENT_MAX = 32 * 1024;
 var STORAGE_RATE_WINDOW_MS = 60000;
 var PM_DEPOSIT_RATE = 600;
@@ -1743,11 +1745,11 @@ async function handlePmAction(context, body) {
     }
     var removed = 0;
     if (clean.length) {
-      var ph2 = clean.map(function () { return "?"; }).join(",");
+      var idsJson = JSON.stringify(clean);
       try {
-        var dr = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (" + ph2 + ")").bind(userPubkey, ...clean).run();
+        var dr = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (SELECT value FROM json_each(?))").bind(userPubkey, idsJson).run();
         removed = (dr.meta && dr.meta.changes) || 0;
-        var dk = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (" + ph2 + ")").bind(pmKeptKey(userPubkey), ...clean).run();
+        var dk = await env.DB_PM.prepare("DELETE FROM pm WHERE pubkey = ? AND id IN (SELECT value FROM json_each(?))").bind(pmKeptKey(userPubkey), idsJson).run();
         removed += (dk.meta && dk.meta.changes) || 0;
       } catch (e) { }
     }
@@ -1957,10 +1959,9 @@ async function handleChannelAction(context, body) {
       }).map(function (r) { return r.id; });
       if (targetIds.length) {
         try {
-          var zph = targetIds.map(function () { return "?"; }).join(",");
           zapRows = (await replica(env.DB_CHANNELS).prepare(
-            "SELECT id, json, stored_at FROM zaps WHERE target_id IN (" + zph + ") ORDER BY created_at DESC LIMIT 1000"
-          ).bind(...targetIds).all()).results || [];
+            "SELECT id, json, stored_at FROM zaps WHERE target_id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC LIMIT 1000"
+          ).bind(JSON.stringify(targetIds)).all()).results || [];
         } catch (e) { zapRows = []; }
       }
     }
@@ -2047,6 +2048,53 @@ async function handleChannelAction(context, body) {
     return new Response(stream, { status: 200, headers: channelHeaders });
   }
 
+  if (body.action === "channel-latest") {
+    var reqLatest = Array.isArray(body.channels) ? body.channels : [];
+    var latestKeys = new Map();
+    for (var lt = 0; lt < reqLatest.length && latestKeys.size < 200; lt++) {
+      if (typeof reqLatest[lt] !== "string") continue;
+      var askedL = reqLatest[lt].toLowerCase();
+      var cleanL = archiveCleanChannel(reqLatest[lt]);
+      var keyL = archiveChannelKey(cleanL);
+      if (!keyL || latestKeys.has(askedL)) continue;
+      var legacyL = legacyArchiveChannelKey(cleanL);
+      latestKeys.set(askedL, legacyL ? [keyL, legacyL] : [keyL]);
+    }
+    var latest = {};
+    var stored = {};
+    if (!latestKeys.size) return json({ latest: latest, stored: stored });
+    var newestOf = new Map();
+    var storedOf = new Map();
+    var noteMax = function (map, key, value) { if (value > (map.get(key) || 0)) map.set(key, value); };
+    try {
+      var latestDb = replica(env.DB_CHANNELS);
+      var wantedL = Array.from(new Set(Array.from(latestKeys.values()).flat()));
+      var nowL = Date.now();
+      var spanL = "FROM events WHERE channel = j.value AND created_at >= ?2 AND created_at <= ?3 ORDER BY created_at DESC LIMIT ";
+      ((await latestDb.prepare(
+        "SELECT j.value AS channel, (SELECT created_at " + spanL + "1) AS at, "
+        + "(SELECT MAX(stored_at) FROM (SELECT stored_at " + spanL + LATEST_STORED_WALK + ")) AS put FROM json_each(?1) AS j"
+      ).bind(JSON.stringify(wantedL), Math.floor((nowL - CHANNEL_TTL_MS) / 1000), Math.floor(nowL / 1000) + CHANNEL_FUTURE_SKEW_S).all()).results || [])
+        .forEach(function (r) {
+          noteMax(newestOf, r.channel, Number(r.at) || 0);
+          noteMax(storedOf, r.channel, Number(r.put) || 0);
+        });
+      if (await zapsStoredIndexed(env.DB_CHANNELS, latestDb)) {
+        ((await latestDb.prepare(
+          "SELECT events.channel AS channel, MAX(z.stored_at) AS put FROM (SELECT target_id, stored_at FROM zaps ORDER BY stored_at DESC LIMIT " + LATEST_ZAP_WALK + ") AS z JOIN events ON events.id = z.target_id GROUP BY events.channel"
+        ).all()).results || [])
+          .forEach(function (r) { if (newestOf.has(r.channel)) noteMax(storedOf, r.channel, Number(r.put) || 0); });
+      }
+    } catch (e) { return json({ error: "Archive unavailable. Try again shortly." }, 503); }
+    latestKeys.forEach(function (keys, asked) {
+      var most = function (map) { return Math.max.apply(null, keys.map(function (k) { return map.get(k) || 0; })); };
+      if (!(most(newestOf) > 0)) return;
+      latest[asked] = most(newestOf);
+      stored[asked] = most(storedOf);
+    });
+    return json({ latest: latest, stored: stored });
+  }
+
   if (body.action === "channel-activity") {
     var reqNames = Array.isArray(body.channels) ? body.channels : [];
     var wanted = [];
@@ -2071,11 +2119,10 @@ async function handleChannelAction(context, body) {
       } else misses.push(anm);
     }));
     if (misses.length) {
-      var ph3 = misses.map(function () { return "?"; }).join(",");
       // Only channel messages (20000 geohash, 23333 named) count toward activity.
-      var innerWhereA = "channel IN (" + ph3 + ") AND kind IN (20000, 23333) AND created_at >= ?";
+      var innerWhereA = "channel IN (SELECT value FROM json_each(?)) AND kind IN (20000, 23333) AND created_at >= ?";
       var flaggedA = await activityFlagged(env);
-      var rowsA = await spamAwareActivityRows(replica(env.DB_CHANNELS), innerWhereA, [nowSecA].concat(misses, [minTsA]), 0, flaggedA);
+      var rowsA = await spamAwareActivityRows(replica(env.DB_CHANNELS), innerWhereA, [nowSecA, JSON.stringify(misses), minTsA], 0, flaggedA);
       var builtA = buildActivityResult(rowsA);
       misses.forEach(function (anm) {
         var b = builtA.activity[anm] || new Array(24).fill(0);
@@ -2145,11 +2192,10 @@ async function handleChannelAction(context, body) {
       .map(function (t) { return t[1].toLowerCase(); }).filter(function (t) { return /^[0-9a-f]{64}$/.test(t); }).slice(0, 100);
     var removed = 0;
     if (targets.length) {
-      var ph4 = targets.map(function () { return "?"; }).join(",");
       try {
         var dr2 = await env.DB_CHANNELS.prepare(
-          "DELETE FROM events WHERE " + (legacy2 ? "channel IN (?, ?)" : "channel = ?") + " AND pubkey = ? AND id IN (" + ph4 + ")"
-        ).bind(...(legacy2 ? [name2, legacy2] : [name2]), del.pubkey, ...targets).run();
+          "DELETE FROM events WHERE " + (legacy2 ? "channel IN (?, ?)" : "channel = ?") + " AND pubkey = ? AND id IN (SELECT value FROM json_each(?))"
+        ).bind(...(legacy2 ? [name2, legacy2] : [name2]), del.pubkey, JSON.stringify(targets)).run();
         removed = (dr2.meta && dr2.meta.changes) || 0;
       } catch (e) { }
     }
@@ -2727,10 +2773,9 @@ async function handleZapAction(context, body) {
     var rows = [];
     if (ids.length && hasD1(db)) {
       try {
-        var ph = ids.map(function () { return "?"; }).join(",");
         rows = (await replica(db).prepare(
-          "SELECT json FROM zaps WHERE target_id IN (" + ph + ") ORDER BY created_at DESC LIMIT 1000"
-        ).bind(...ids).all()).results || [];
+          "SELECT json FROM zaps WHERE target_id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC LIMIT 1000"
+        ).bind(JSON.stringify(ids)).all()).results || [];
       } catch (e) { rows = []; }
     }
     var zapEncoder = new TextEncoder();

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/crypto/bitchat_react.dart';
 import '../../features/pms/pm_logic.dart' show PmLogic, ReceiptInfo;
@@ -18,6 +19,8 @@ import '../../services/mesh/mesh_peer.dart';
 import '../../services/mesh/mesh_service.dart';
 import '../../services/mesh/transport/mesh_transport.dart';
 import '../../services/mesh/noise/noise_crypto.dart';
+import '../../services/mesh/protocol/mesh_message_identity.dart'
+    show privateMediaName;
 import '../../services/mesh/protocol/mesh_profile.dart';
 import '../../services/mesh/protocol/route_exchange.dart';
 import '../../core/constants/storage_keys.dart';
@@ -1832,12 +1835,13 @@ class MeshBridge implements CallMesh {
       _app.ingestMeshChannelMessage(m, channelKey: '#$name');
     } else if (view.kind == ViewKind.pm) {
       final peerId = peerIdForPubkey(view.id);
-      if (peerId != null &&
-          !await _service.sendFileToPeer(peerId, fileName, mimeType, bytes)) {
-        return false;
-      }
+      final sentId = peerId == null
+          ? 'file-${DateTime.now().microsecondsSinceEpoch}'
+          : await _service.sendFileToPeer(
+              peerId, _wireName(peerId, fileName, mimeType), mimeType, bytes);
+      if (sentId == null) return false;
       final m = _pmMessage(
-        id: 'file-${DateTime.now().microsecondsSinceEpoch}',
+        id: sentId,
         pubkey: view.id,
         author: _selfNym(),
         content: '',
@@ -1850,6 +1854,14 @@ class MeshBridge implements CallMesh {
       _app.ingestPMMessage(m);
     }
     return true;
+  }
+
+  String _wireName(String peerId, String fileName, String mimeType) {
+    if (_service.takesLongText(peerId) ||
+        (parseMeshFileName(fileName, mimeType)?.once ?? false)) {
+      return fileName;
+    }
+    return privateMediaName(mimeType, const Uuid().v4()) ?? fileName;
   }
 
   void _notifyPm({

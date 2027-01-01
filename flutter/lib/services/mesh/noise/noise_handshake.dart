@@ -84,6 +84,16 @@ class NoiseSymmetricState {
     return pt;
   }
 
+  (Uint8List, Uint8List, Uint8List?, int) snapshot() =>
+      (_ck, _h, _cipher._k, _cipher._n);
+
+  void restore((Uint8List, Uint8List, Uint8List?, int) kept) {
+    _ck = kept.$1;
+    _h = kept.$2;
+    _cipher._k = kept.$3;
+    _cipher._n = kept.$4;
+  }
+
   (NoiseCipherState, NoiseCipherState) split() {
     final out = NoiseCrypto.hkdf(_ck, Uint8List(0), 2);
     return (NoiseCipherState(out[0]), NoiseCipherState(out[1]));
@@ -165,6 +175,20 @@ class NoiseHandshakeState {
 
   /// Reads a handshake message and returns its payload (empty for bitchat).
   Future<Uint8List> readMessage(Uint8List message) async {
+    final kept = _sym.snapshot();
+    final re = _re;
+    final rs = _rs;
+    try {
+      return await _readMessage(message);
+    } catch (_) {
+      _sym.restore(kept);
+      _re = re;
+      _rs = rs;
+      rethrow;
+    }
+  }
+
+  Future<Uint8List> _readMessage(Uint8List message) async {
     final pattern = _xxPatterns[_msgIndex];
     var offset = 0;
     for (final token in pattern) {
