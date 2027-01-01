@@ -267,22 +267,6 @@ In the private chat:
 
 </details>
 
-## Run it yourself
-
-You need Node 22 or newer for the web app.
-
-```sh
-git clone https://github.com/Spl0itable/NYM
-cd NYM
-npm ci
-npm run build
-python3 -m http.server 8080 -d dist
-```
-
-Then open http://localhost:8080. Without the Cloudflare functions the app connects to relays directly, so they see your IP address, and Nymbot, the shop and link previews are missing.
-
-The Android and iOS app is a Flutter project in [`flutter/`](flutter/).
-
 ## Verify Build
 
 The web app builds the same way every time, so you can check that the site is running the code in this repository.
