@@ -75,7 +75,7 @@
             if (!m || !HEX64.test(String(m.id || ''))) return '';
             const hints = typeof this._nostrRefRelayHints === 'function' ? this._nostrRefRelayHints() : [];
             const name = String(key || '').replace(/^#/, '');
-            const kind = name && typeof this.channelWire === 'function' ? this.channelWire(name).kind : undefined;
+            const kind = m.isPoll ? m.eventKind : (name && typeof this.channelWire === 'function' ? this.channelWire(name).kind : undefined);
             const ref = this.neventForMessage(m.id, m.pubkey || '', hints, kind);
             return ref ? 'nostr:' + ref : '';
         },

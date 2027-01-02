@@ -72,6 +72,9 @@ import '../features/groups/control_answers.dart';
 import '../features/groups/group_logic.dart';
 import '../features/identity/decoy_chats.dart';
 import '../features/ecash/ecash_service.dart';
+import '../features/ecash/scruple_pocket.dart';
+import '../features/ecash/scruple_service.dart';
+import '../features/ecash/scruple_zaps.dart';
 import '../features/wallet/wallet_service.dart';
 import '../features/identity/dead_switch.dart';
 import '../features/identity/delete_account.dart';
@@ -136,6 +139,7 @@ import '../features/pms/pm_logic.dart';
 import '../features/pms/pm_support_tokens.dart';
 import '../features/pms/upload_activity.dart';
 import '../features/polls/poll_logic.dart';
+import '../features/polls/poll_quote.dart';
 import '../features/zaps/lnurl.dart';
 import '../features/zaps/zap_archive.dart';
 import '../features/zaps/zap_logic.dart';
@@ -767,10 +771,17 @@ class NostrController {
         .messages
         .values
         .any((l) => l.any((m) => m.id == eventId || m.nymMessageId == eventId));
-    if (held()) return true;
+    bool poll() =>
+        _ref.read(appStateProvider).pollInChat('#$name', eventId) != null;
+    if (held() || poll()) return true;
     var ev = await archivedEvent(eventId);
     final archived = ev != null;
     ev ??= await relayEvent(eventId);
+    if (ev != null && PollLogic.isPollEvent(ev)) {
+      _ref.read(appStateProvider.notifier).ingestPoll(ev);
+      unawaited(fetchChannelPolls(name));
+      return poll();
+    }
     if (ev == null ||
         (ev.kind != EventKind.geoChannel && ev.kind != EventKind.namedChannel)) {
       return held();
@@ -883,6 +894,7 @@ class NostrController {
   final Set<String> _dirtyChannelKeys = {};
   final Set<String> _dirtyPmKeys = {};
   final Map<String, Map<String, dynamic>> _pendingCursorRecs = {};
+  bool _pollsDirty = false;
   bool _pmCacheHydrated = false;
   bool _cacheHydrated = false;
   bool _flushScheduled = false;
@@ -2301,6 +2313,8 @@ class NostrController {
     _dirtyChannelKeys.clear();
     _dirtyPmKeys.clear();
     _pendingCursorRecs.clear();
+    _pollsDirty = false;
+    _pollFetchedAt.clear();
     _pmCacheHydrated = false;
     _cacheHydrated = false;
     // Identity-scoped kind-0 cache must not leak into the next session.
@@ -2589,7 +2603,10 @@ class NostrController {
     _suspended = true;
     _service?.holdForSwitch();
     try {
-      await _ref.read(ecashProvider).close().timeout(drainBudget);
+      await Future.wait([
+        _ref.read(ecashProvider).close(),
+        _ref.read(scrupleProvider).close(),
+      ]).timeout(drainBudget);
     } catch (_) {}
     if (!persist) _storageSync?.haltDeposits();
     if (persist) {
@@ -2676,6 +2693,7 @@ class NostrController {
     if (pubkey != null && pubkey.isNotEmpty) {
       await kv.remove(StorageKeys.lightningAddressFor(pubkey));
       await EcashService.forget(pubkey);
+      await ScrupleService.forget(pubkey);
       await WalletService.forget(pubkey);
     }
     // Clear session/dev/login secrets; the NIP-46 client secret is left to the keystore wipe.
@@ -2877,7 +2895,8 @@ class NostrController {
       return;
     }
     // Public zap receipts; gift-wrapped private zaps arrive via `_onPrivateZap`.
-    if (event.kind == EventKind.zapReceipt) {
+    if (event.kind == EventKind.zapReceipt ||
+        event.kind == EventKind.scrupleTip) {
       _onPublicZapReceipt(event, appState);
       return;
     }
@@ -4237,6 +4256,25 @@ class NostrController {
     return '${(n / 1000000).toStringAsFixed(1)}M';
   }
 
+  ({String preview, String? source}) _zappedMessage(String messageId) {
+    if (messageId.isEmpty) return (preview: '', source: null);
+    for (final entry in _ref.read(appStateProvider).messages.entries) {
+      for (final m in entry.value) {
+        if (m.id != messageId && m.nymMessageId != messageId) continue;
+        final text = NymFormat.stripForPreview(m.content
+            .split('\n')
+            .where((l) => !l.startsWith('>'))
+            .join(' ')
+            .trim());
+        return (
+          preview: text.length > 80 ? '${text.substring(0, 80)}…' : text,
+          source: entry.key,
+        );
+      }
+    }
+    return (preview: '', source: null);
+  }
+
   /// Notifies when someone else zaps our message; the caller has verified the recipient and counted the zap.
   void _maybeNotifyZapToMessage({
     required String messageId,
@@ -4255,29 +4293,11 @@ class NostrController {
     if (appState.blockedUsers.contains(zapperPubkey)) return;
     if (_notifyFriendsOnly && !appState.isFriend(zapperPubkey)) return;
 
-    // Preview of the zapped message (first non-quoted line, ≤80 chars).
-    String? preview;
-    String? source;
-    for (final entry in appState.messages.entries) {
-      for (final m in entry.value) {
-        if (m.id == messageId || m.nymMessageId == messageId) {
-          preview = m.content
-              .split('\n')
-              .where((l) => !l.startsWith('>'))
-              .join(' ')
-              .trim();
-          source = entry.key;
-          break;
-        }
-      }
-      if (preview != null) break;
-    }
-    if (preview != null) preview = NymFormat.stripForPreview(preview);
-    if (preview != null && preview.length > 80) {
-      preview = '${preview.substring(0, 80)}…';
-    }
+    final zapped = _zappedMessage(messageId);
+    final preview = zapped.preview;
+    var source = zapped.source;
     final sats = _abbreviateSats(amountSats);
-    final body = (preview != null && preview.isNotEmpty)
+    final body = preview.isNotEmpty
         ? tr('⚡ zapped {sats} sats to: "{preview}"',
             {'sats': sats, 'preview': preview})
         : tr('⚡ zapped {sats} sats to your message', {'sats': sats});
@@ -6522,6 +6542,10 @@ class NostrController {
     final tags = _tags(rumor);
     final messageId = _tagValue(tags, 'e');
     final bolt11 = _tagValue(tags, 'bolt11');
+    if (_tagValue(tags, 'scruple') != null) {
+      _onPrivateScrupleZap(rumor, tags, appState, wrapId);
+      return;
+    }
     if (messageId == null) {
       _onPrivateProfileZap(rumor, wrapId);
       return;
@@ -6561,6 +6585,121 @@ class NostrController {
         );
       }
     }
+  }
+
+  void _onPrivateScrupleZap(Map<String, dynamic> rumor, List<List<String>> tags,
+      AppStateNotifier appState, String wrapId) {
+    final zapper = rumor['pubkey'] as String? ?? '';
+    final groupId = _tagValue(tags, 'g');
+    if (groupId != null) {
+      final group = appState.groupById(groupId);
+      if (group == null || !GroupLogic.isMember(group, zapper)) return;
+    }
+    scrupleZaps.onPrivate(rumor, wrapId);
+    if (zapper.isNotEmpty) _maybeBackfillProfiles(zapper);
+  }
+
+  late final ScrupleZaps scrupleZaps = ScrupleZaps(_ScrupleHost(this));
+
+  ScrupleZapPlace scrupleZapPlace(String messageId) {
+    final app = _ref.read(appStateProvider);
+    final view = app.view;
+    if (view.kind == ViewKind.group) return ScrupleZapPlace(group: view.id);
+    if (view.kind == ViewKind.pm) return ScrupleZapPlace(peer: view.id);
+    final sent =
+        _ref.read(appStateProvider.notifier).messageById(messageId)?.eventKind;
+    final geo = app.channels
+        .any((c) => c.key == view.id.toLowerCase() && c.isGeohash);
+    final kind = sent == EventKind.geoChannel || sent == EventKind.namedChannel
+        ? sent!
+        : geo
+            ? EventKind.geoChannel
+            : EventKind.namedChannel;
+    return ScrupleZapPlace(
+      public: RegExp(r'^[0-9a-f]{64}$').hasMatch(messageId) &&
+          !isBluetoothMeshChannel(view.id.toLowerCase()),
+      kind: '$kind',
+      geohash: geo ? view.id : '',
+      channel: geo ? '' : view.id,
+    );
+  }
+
+  Future<void> wrapScrupleZap(
+    List<List<String>> tags, {
+    String group = '',
+    List<String> to = const [],
+  }) async {
+    final service = _service;
+    final identity = _identity;
+    if (service == null || identity == null) return;
+    final chat = group.isEmpty
+        ? null
+        : _ref.read(appStateProvider.notifier).groupById(group);
+    if (group.isNotEmpty && chat == null) return;
+    final keys = chat == null ? null : _groups?.keysFor(chat.id);
+    final recipients = [
+      for (final pk in chat?.members ?? to)
+        if (!_isAnonBotPubkey(pk)) pk,
+    ];
+    if (recipients.isEmpty) return;
+    await service.publishGiftWrappedRumor(
+      rumor: UnsignedEvent(
+        pubkey: identity.pubkey,
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        kind: EventKind.zapReceipt,
+        tags: [
+          if (chat != null) ['g', chat.id],
+          ...tags,
+        ],
+        content: '',
+      ),
+      recipients: recipients,
+      encryptTo: keys == null
+          ? null
+          : (pk) => keys.encryptionPubkeyFor(pk, identity.pubkey),
+      onWrap: _archiveSentWrap,
+    );
+  }
+
+  void _notifyScrupleZap({
+    required String messageId,
+    required String from,
+    required int grains,
+    required int at,
+    required String eventId,
+  }) {
+    final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
+    final state = _ref.read(appStateProvider);
+    if (self.isEmpty || from.isEmpty || from == self) return;
+    if (!_notificationsEnabled || state.isPersonHidden(from)) return;
+    if (_notifyFriendsOnly && !state.isFriend(from)) return;
+    final amount = xsl(grains);
+    final zapped = _zappedMessage(messageId);
+    final text = zapped.preview;
+    final alert = messageId.isEmpty
+        ? (eventId: eventId, stable: true)
+        : NotifyView.reactionId(eventId, messageId);
+    _dispatchNotification(
+      title: _nymDisplayFor(from),
+      body: messageId.isEmpty
+          ? tr('zapped you {amount}', {'amount': amount})
+          : text.isEmpty
+              ? tr('zapped {amount} to your message', {'amount': amount})
+              : tr('zapped {amount} to: "{text}"',
+                  {'amount': amount, 'text': text}),
+      senderPubkey: from,
+      isFriend: state.isFriend(from),
+      isMention: false,
+      historyType: 'reaction',
+      route: from,
+      eventId: alert.eventId.isEmpty ? null : alert.eventId,
+      stableId: alert.stable,
+      tsMs: at * 1000,
+      contextLabel: 'Zap',
+      silent: _silentForAlert(at * 1000),
+      toastKind: 'zap',
+      source: messageId.isEmpty ? PmLogic.pmStorageKey(from) : zapped.source,
+    );
   }
 
   void _onPrivateProfileZap(Map<String, dynamic> rumor, String wrapId) {
@@ -6607,6 +6746,10 @@ class NostrController {
 
   /// Accrues a public zap receipt to our message, verified when authored by the LNURL provider; deduped by bolt11.
   void _onPublicZapReceipt(NostrEvent event, AppStateNotifier appState) {
+    if (event.kind == EventKind.scrupleTip) {
+      if (kScrupleOn) unawaited(scrupleZaps.onTip(event));
+      return;
+    }
     // Ignore the receipt we just published ourselves echoing back.
     if (_ownPublishedZapIds.contains(event.id)) return;
     if (_ref.read(appStateProvider).blockedUsers.contains(event.pubkey)) return;
@@ -8931,6 +9074,9 @@ class NostrController {
     if (!wiped && !_suspended && _storageSync != null) {
       unawaited(_ref.read(deadSwitchProvider).checkIn());
       _ref.read(ecashProvider).start();
+      _ref.read(scrupleProvider)
+        ..onTurn = scrupleZaps.turn
+        ..start();
     }
     return wiped;
   }
@@ -12447,18 +12593,26 @@ class NostrController {
       return false;
     }
 
-    final kind = originalKind ?? _viewDeletionKind(state);
+    final poll = state.polls[messageId];
+    final kind = poll != null
+        ? '${channelWire(poll.geohash).kind}'
+        : originalKind ?? _viewDeletionKind(state);
     // Find the message's channel before removal so the D1 purge can name it.
-    String? channelName;
+    String? channelName = poll?.geohash.toLowerCase();
     for (final entry in state.messages.entries) {
-      if (!entry.key.startsWith('#')) continue;
+      if (poll != null || !entry.key.startsWith('#')) continue;
       if (entry.value.any((m) => m.id == messageId)) {
         channelName = entry.key.substring(1);
         break;
       }
     }
 
-    appState.removeMessage(messageId);
+    if (poll != null) {
+      appState.retractMessage(messageId);
+      _persistDeletedIds();
+    } else {
+      appState.removeMessage(messageId);
+    }
     _markDirty(view.storageKey);
 
     if (service == null || identity == null || !service.canSign) return false;
@@ -12467,7 +12621,8 @@ class NostrController {
       pubkey: identity.pubkey,
       createdAt: nowSec,
       kind: EventKind.deletion,
-      tags: buildDeletionTags(messageId, kind, createdAt: nowSec),
+      tags: buildDeletionTags(messageId, kind,
+          createdAt: nowSec, poll: poll != null),
       content: '',
     );
     final signed = await _signer!.sign(unsigned);
@@ -15510,6 +15665,20 @@ class NostrController {
     await kv.setBool(StorageKeys.meshSplitDone, true);
   }
 
+  Future<List<dynamic>> _cachedPolls(CacheStore cache) async {
+    try {
+      final rec = await cache.loadMetaMap(StorageSync.channelCoveredKey);
+      final pk = rec['pk'];
+      final own =
+          _identity?.pubkey ?? _ref.read(appStateProvider).selfPubkey;
+      if (pk is String && pk.isNotEmpty && pk != own) return const [];
+      final polls = rec['polls'];
+      return polls is List ? polls : const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<void> _hydrateFromCache(AppStateNotifier appState) async {
     final gen = _sessionGen;
     bool gone() => gen != _sessionGen;
@@ -15520,6 +15689,10 @@ class NostrController {
       if (gone()) return;
       _cache = cache;
       appState.setReactionDeltaTracking(true);
+      appState.onPollsChanged = () {
+        _pollsDirty = true;
+        _scheduleFlush();
+      };
       _eventTimeCeilings.onChanged = _schedulePersistEventTimeCeilings;
       EventMapper.ceilings = _eventTimeCeilings;
       // PMs hydrate only when caching is enabled; otherwise wipe the store.
@@ -15536,8 +15709,14 @@ class NostrController {
         cachePms
             ? cache.loadAllPmMessages()
             : Future.value(<String, List<Message>>{}),
+        _cachedPolls(cache),
+        cache.loadMetaSet(CacheStore.metaDeletedEventIds),
       ]);
       if (gone()) return;
+      final cachedPolls = results[4] as List<dynamic>;
+      // NIP-09 deleted ids survive relaunch so replays can't resurrect deleted messages.
+      appState.hydrateDeletedIds(results[5] as Set<String>);
+      appState.restorePolls(cachedPolls);
       final profiles = results[0] as Map<String, UserProfile>;
       final reactions = results[1] as Map<String, List<dynamic>>;
       final channelMsgs = results[2] as Map<String, List<Message>>;
@@ -15599,6 +15778,9 @@ class NostrController {
             if (shared != null && shared.isNotEmpty) held.add(shared);
           }
         }
+        for (final p in cachedPolls) {
+          if (p is Map && p['id'] is String) held.add(p['id'] as String);
+        }
         final orphans =
             reactions.keys.where((id) => !held.contains(id)).toList();
         if (orphans.isNotEmpty) {
@@ -15612,7 +15794,6 @@ class NostrController {
         cache.loadMetaSet(CacheStore.metaNymchatPubkeys),
         cache.loadMetaSet(CacheStore.metaNymchatVouches),
         cache.loadMetaSet(CacheStore.metaTrustedPubkeys),
-        cache.loadMetaSet(CacheStore.metaDeletedEventIds),
       ]);
       if (gone()) return;
       appState.hydrateTrustSets(trust[0], trust[1], trust[2]);
@@ -15623,8 +15804,6 @@ class NostrController {
           trusted: trust[2]);
       unawaited(_persistFirstMsg());
       appState.onFirstMsgChanged = _scheduleFirstMsgPersist;
-      // NIP-09 deleted ids survive relaunch so replays can't resurrect deleted messages.
-      appState.hydrateDeletedIds(trust[3]);
       appState.onDeletedIdsChanged = _schedulePersistDeletedIds;
       // Restore peers' ML-KEM keys so the first message after relaunch is PQ; bounded by announcement expiry.
       final pqKeys = await cache.loadMetaMap(CacheStore.metaPqKeys);
@@ -15651,14 +15830,19 @@ class NostrController {
     if (_deletedIdsPersistTimer != null) return;
     if (PanicWipe.inProgress) return;
     _deletedIdsPersistTimer = Timer(const Duration(seconds: 5), () {
-      _deletedIdsPersistTimer = null;
-      final cache = _cache;
-      if (cache == null || !cache.isOpen) return;
-      unawaited(cache
-          .saveMetaSet(CacheStore.metaDeletedEventIds,
-              _ref.read(appStateProvider.notifier).deletedEventIds)
-          .catchError((_) {}));
+      _persistDeletedIds();
     });
+  }
+
+  void _persistDeletedIds() {
+    _deletedIdsPersistTimer?.cancel();
+    _deletedIdsPersistTimer = null;
+    final cache = _cache;
+    if (cache == null || !cache.isOpen || PanicWipe.inProgress) return;
+    unawaited(cache
+        .saveMetaSet(CacheStore.metaDeletedEventIds,
+            _ref.read(appStateProvider.notifier).deletedEventIds)
+        .catchError((_) {}));
   }
 
   void _holdTags(Message m, List<List<String>> tags, [String? storageKey]) {
@@ -15848,6 +16032,7 @@ class NostrController {
     if (PanicWipe.inProgress) return;
     final cache = _cache;
     if (cache == null) return;
+    if (_deletedIdsPersistTimer != null) _persistDeletedIds();
     final state = _ref.read(appStateProvider);
     final cachePms = _ref.read(settingsProvider).cachePMs;
     final channelKeys = _dirtyChannelKeys.toList();
@@ -15856,6 +16041,15 @@ class NostrController {
     _dirtyChannelKeys.clear();
     _dirtyPmKeys.clear();
     _pendingCursorRecs.clear();
+    final covered = cursorRecs[StorageSync.channelCoveredKey] ??
+        (_pollsDirty ? _storageSync?.channelCoveredRecord() : null);
+    if (covered != null) {
+      _pollsDirty = false;
+      cursorRecs[StorageSync.channelCoveredKey] = {
+        ...covered,
+        'polls': PollCache.rows(state.polls.values),
+      };
+    }
     final appState = _ref.read(appStateProvider.notifier);
     final reactionDelta = appState.takeReactionDelta();
     try {
@@ -16805,10 +16999,26 @@ class NostrController {
     }
   }
 
+  final Map<String, int> _pollFetchedAt = {};
+
+  Future<bool> fetchChannelPolls(String channel) async {
+    final name = channel.toLowerCase();
+    final sync = _storageSync;
+    if (sync == null || name.isEmpty || isMeshOnlyChannel(name)) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if ((_pollFetchedAt[name] ?? 0) > now - 60000) return false;
+    _pollFetchedAt[name] = now;
+    final ok = await _runChannelBackfill(name, channel, sync,
+        force: true, whole: true, sinceSec: 1);
+    if (!ok) _pollFetchedAt.remove(name);
+    return ok;
+  }
+
   /// One `channel-get` attempt; returns whether it produced events; never throws.
   Future<bool> _runChannelBackfill(
       String name, String channelKey, StorageSync sync,
       {required bool force,
+      bool whole = false,
       int sinceSec = 0,
       void Function(NostrEvent event)? onRestored}) async {
     try {
@@ -16816,7 +17026,10 @@ class NostrController {
       final startedAt = DateTime.now().millisecondsSinceEpoch;
       var answered = false;
       final events = await sync
-          .channelGet([name], force: force, sinceSec: sinceSec, onResult: (ok) {
+          .channelGet([name],
+              force: force,
+              sinceSec: sinceSec,
+              cover: !whole, onResult: (ok) {
         answered = ok;
         _ref.read(appStateProvider.notifier).setChannelArchiveAvailable([name], ok);
       })
@@ -20729,6 +20942,9 @@ class NostrController {
     }
     try {
       final rec = await cache.loadMetaMap(key);
+      if (key == StorageSync.channelCoveredKey && rec['polls'] is! List) {
+        return null;
+      }
       return rec.isEmpty ? null : rec;
     } catch (_) {
       return null;
@@ -22719,10 +22935,11 @@ List<List<String>> buildChannelEditTags({
 
 /// Kind-5 deletion tags: `['e', id], ['k', origKind]`.
 List<List<String>> buildDeletionTags(String messageId, String originalKind,
-    {required int createdAt}) {
+    {required int createdAt, bool poll = false}) {
   return [
     ['e', messageId],
     if (originalKind.isNotEmpty) ['k', originalKind],
+    if (poll) ['k', '${EventKind.appData}'],
     if (isChannelWireKind(originalKind)) channelExpirationTag(createdAt),
   ];
 }
@@ -23021,4 +23238,129 @@ class _TrayPost {
         eventId: eventId,
         ts: ts.toInt());
   }
+}
+
+class _ScrupleHost implements ScrupleZapHost {
+  _ScrupleHost(this._ctl);
+
+  final NostrController _ctl;
+
+  Ref get _ref => _ctl._ref;
+
+  @override
+  String get self => _ctl._service?.selfPubkey ?? _ctl._identity?.pubkey ?? '';
+
+  @override
+  ScruplePocket? get pocket => _ref.read(scrupleProvider).pocket;
+
+  @override
+  bool get online => !_ctl._suspended && _ctl.sendAsOnline;
+
+  @override
+  Future<NostrEvent?> sign(
+          int kind, List<List<String>> tags, String content) async =>
+      _ctl._service?.signPublic(kind, tags, content);
+
+  @override
+  Future<void> publish(NostrEvent event, String geohash) async =>
+      _ctl._service?.publishSigned(event, geohash: geohash);
+
+  @override
+  Future<List<NostrEvent>> ask({
+    required int kind,
+    String author = '',
+    String to = '',
+    int limit = 1,
+  }) async {
+    final service = _ctl._service;
+    if (service == null) return const [];
+    final sub = service.pool.subscribe([
+      NostrFilter(
+        kinds: [kind],
+        authors: author.isEmpty ? null : [author],
+        limit: limit,
+        tags: {
+          if (to.isNotEmpty) 'p': [to],
+        },
+      ),
+    ]);
+    final found = <NostrEvent>[];
+    final listen = sub.events.listen(
+      (e) {
+        if (e.kind == kind) found.add(e);
+      },
+      onError: (_) {},
+    );
+    try {
+      await sub.eose.timeout(const Duration(seconds: 5), onTimeout: () => null);
+    } catch (_) {
+    } finally {
+      unawaited(listen.cancel());
+      unawaited(sub.close());
+    }
+    return [
+      for (final e in found)
+        if (await _ctl._verifyArchived(e)) e,
+    ];
+  }
+
+  @override
+  Future<void> wrap(
+    List<List<String>> tags, {
+    String group = '',
+    List<String> to = const [],
+  }) =>
+      _ctl.wrapScrupleZap(tags, group: group, to: to);
+
+  @override
+  bool record(
+    String messageId,
+    String from,
+    int grains,
+    String key, {
+    required bool verified,
+  }) {
+    _ctl._maybeBackfillProfiles(from);
+    return _ref.read(appStateProvider.notifier).recordScrupleZap(
+          messageId: messageId,
+          zapperPubkey: from,
+          grains: grains,
+          dedupKey: key,
+          verified: verified,
+        );
+  }
+
+  @override
+  void tell({
+    required String messageId,
+    required String from,
+    required int grains,
+    required int at,
+    required String eventId,
+  }) =>
+      _ctl._notifyScrupleZap(
+        messageId: messageId,
+        from: from,
+        grains: grains,
+        at: at,
+        eventId: eventId,
+      );
+
+  @override
+  void archive(NostrEvent event) => _ctl._zapArchive?.archive(event);
+
+  @override
+  bool knowsMessage(String id) =>
+      _ref.read(appStateProvider.notifier).messageById(id) != null;
+
+  @override
+  bool sharesChat(String pubkey) {
+    final s = _ref.read(appStateProvider);
+    return s.pmConversations.any((c) => c.pubkey == pubkey) ||
+        s.groups.any((g) => GroupLogic.isMember(g, pubkey));
+  }
+
+  @override
+  bool blocked(String pubkey) =>
+      _ref.read(appStateProvider).blockedUsers.contains(pubkey);
 }

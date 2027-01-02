@@ -188,9 +188,14 @@ Object.assign(NYM.prototype, {
         const list = this._threadListForMessage(message);
         if (!list) return false;
         const root = list.find(m =>
-            m !== message && this.threadKeyForMessage(m) === message.threadRoot);
+            m !== message && this.threadKeyForMessage(m) === message.threadRoot)
+            || this._threadPollRoot(list, message.threadRoot, message.isPM);
         if (!root) return false;
         return !!root.isOwn || (!!this.pubkey && root.pubkey === this.pubkey);
+    },
+
+    _threadPollRoot(list, rootId, isPM) {
+        return !isPM && typeof this._pollThreadRoot === 'function' ? this._pollThreadRoot(list, rootId) : null;
     },
 
     // Thread-scoped twin of `groupNotifyMentionsOnly`, for channel, PM or group threads.
@@ -278,7 +283,7 @@ Object.assign(NYM.prototype, {
     _threadChannelChain(rootId, storageKey) {
         if (!rootId || !storageKey || !this.threadsEnabled()) return [];
         const list = this.messages.get(storageKey) || [];
-        const root = list.find(m => m && m.id === rootId);
+        const root = list.find(m => m && m.id === rootId) || this._threadPollRoot(list, rootId);
         if (!root) return [];
         const head = this._threadReplyFiltered(root) ? [] : [root];
         return [...head, ...this._threadRepliesFor(root)];
@@ -347,7 +352,8 @@ Object.assign(NYM.prototype, {
     _threadFindMessage(ctx, id) {
         const list = ctx.isPM ? (this.pmMessages.get(ctx.storageKey) || [])
             : (this.messages.get(ctx.storageKey) || []);
-        return list.find(m => this.threadKeyForMessage(m) === id) || null;
+        return list.find(m => this.threadKeyForMessage(m) === id)
+            || (!ctx.isPM && typeof this._pollInChat === 'function' ? this._pollInChat(id, ctx.storageKey) : null);
     },
 
     _threadCtxForElement(el) {
@@ -738,6 +744,11 @@ Object.assign(NYM.prototype, {
 
     // Shallow clone so the store object never carries the thread flag.
     _renderThreadMessage(msg, container) {
+        if (msg.isPoll) {
+            const poll = this.polls.get(msg.id);
+            if (poll) this.displayPollMessage(msg.id, this.resolveDisplayNym(poll.pubkey, poll.nym), poll.pubkey, poll.question, poll.options, this._pollVotes(poll), poll.created_at, poll.pubkey === this.pubkey, poll.geohash, container);
+            return;
+        }
         const clone = Object.assign({}, msg);
         clone._threadRender = true;
         const prev = this._threadRenderTarget;
@@ -1249,7 +1260,7 @@ Object.assign(NYM.prototype, {
     _refreshThreadIndicators(rootId, sampleMsg) {
         if (!rootId) return;
         const list = sampleMsg ? this._threadListForMessage(sampleMsg) : null;
-        const rootMsg = list ? (list.find(m => this.threadKeyForMessage(m) === rootId) || null) : null;
+        const rootMsg = list ? (list.find(m => this.threadKeyForMessage(m) === rootId) || this._threadPollRoot(list, rootId, sampleMsg.isPM)) : null;
         const count = rootMsg ? list.filter(m => m && m.threadRoot === rootId && !this._threadReplyFiltered(m)).length : 0;
         if (rootMsg && count > 0) this._sweepInlineThreadReplies(rootMsg);
         // `.message` rows only; the hover reaction button carries the same data-message-id.
@@ -1435,7 +1446,7 @@ Object.assign(NYM.prototype, {
         if (e.target.closest('a, button, img, video, audio, input, textarea, select, code, pre, ' +
             '.nm-mention, .author-clickable, .clickable-timestamp, .reaction-badge, .add-reaction-btn, ' +
             '.zap-badge, .add-zap-btn, .thread-indicator, .thread-indicator-row, .msg-hover-buttons, [data-action], ' +
-            '.file-offer, .message-gallery, blockquote, .quote-author, .poll-card, .spoiler, ' +
+            '.file-offer, .message-gallery, blockquote, .quote-author, .poll-card, .poll-options, .spoiler, ' +
             '.crypto-verified-badge, .crypto-pq-badge, .group-readers, .channel-readers, ' +
             '.delivery-status, .read-more-btn')) return;
         var sel = window.getSelection && window.getSelection();

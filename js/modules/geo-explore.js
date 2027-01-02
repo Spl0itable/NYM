@@ -501,7 +501,7 @@
     function peekCapped(events) {
         if (!Array.isArray(events)) return false;
         let n = 0;
-        for (const e of events) if (e && typeof e === 'object' && e.kind !== 9735) n++;
+        for (const e of events) if (e && typeof e === 'object' && e.kind !== 9735 && e.kind !== 9322) n++;
         return n >= PEEK_FETCH_CAP;
     }
 

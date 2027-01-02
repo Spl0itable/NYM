@@ -157,7 +157,7 @@
         }
         if (!root) return null;
         const own = Array.from(root.querySelectorAll('.message.self[data-message-id]'))
-            .filter((m) => !m.classList.contains('optimistic-pending') && !m.closest('.thread-view'));
+            .filter((m) => !m.classList.contains('optimistic-pending') && !m.classList.contains('poll-message') && !m.closest('.thread-view'));
         return own.length ? own[own.length - 1] : null;
     }
 

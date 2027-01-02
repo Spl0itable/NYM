@@ -60,6 +60,7 @@ class CtxTarget {
     this.anonLane = false,
     this.reportable = true,
     this.bluetooth = false,
+    this.poll = false,
   });
 
   final String pubkey;
@@ -96,6 +97,8 @@ class CtxTarget {
   final bool reportable;
 
   final bool bluetooth;
+
+  final bool poll;
 
   bool get iCanAdminister => iAmOwner || iAmAdmin;
   bool get iCanModerate => iCanAdminister || iAmMod;
@@ -159,7 +162,12 @@ List<CtxAction> buildContextMenuActions(CtxTarget t) {
     if (hasContent && t.translatable) CtxAction.translate,
     if (!t.isSelf) CtxAction.friend,
     if (!t.isSelf && t.reportable && !showKickOrBan) CtxAction.report,
-    if (t.isSelf && hasMessage && hasContent && !t.anonLane && !t.bluetooth)
+    if (t.isSelf &&
+        hasMessage &&
+        hasContent &&
+        !t.poll &&
+        !t.anonLane &&
+        !t.bluetooth)
       CtxAction.edit,
     if (canDeleteOwn || (canModDelete && !showKickOrBan)) CtxAction.delete,
     if (showAddMod) CtxAction.makeMod,
@@ -350,6 +358,7 @@ CtxTarget ctxTargetForMessage(
     translatable: translatable,
     anonLane: message.anonLane,
     bluetooth: isBluetoothMeshChannel(message.channel ?? ''),
+    poll: message.poll != null,
   );
 }
 

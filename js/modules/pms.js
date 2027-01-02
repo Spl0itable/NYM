@@ -1492,6 +1492,7 @@ Object.assign(NYM.prototype, {
 
             if (rumor.kind === 9735) {
                 if (!senderVerified) return;
+                if (typeof this.handlePrivateScrupleZap === 'function' && this.handlePrivateScrupleZap(rumor, senderPubkey, event.id)) return;
                 const eTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'e' && t[1]);
                 const boltTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'bolt11' && t[1]);
                 if (!eTag) {
@@ -1574,7 +1575,7 @@ Object.assign(NYM.prototype, {
             // Drop raw ciphertext from other NIP-17 implementations; exempt our own self-wraps.
             if (!isOwn && messageContent && messageContent.length > 80 &&
                 !/\s/.test(messageContent) && /^[A-Za-z0-9+/=_-]+$/.test(messageContent) &&
-                !/^(lnbc|lnurl|lntb|lntbs|cashu|npub1|nsec1|nprofile1|nevent1|naddr1|note1|bc1|tb1|bitcoin:)/i.test(messageContent)) {
+                !/^(lnbc|lnurl|lntb|lntbs|cashu|scash|npub1|nsec1|nprofile1|nevent1|naddr1|note1|bc1|tb1|bitcoin:)/i.test(messageContent)) {
                 return;
             }
 

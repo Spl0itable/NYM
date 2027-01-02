@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/theme/nym_a11y.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../core/theme/nym_theme_swap.dart';
@@ -13,213 +12,78 @@ import '../../models/user.dart';
 import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
-import '../../widgets/chat/bitchat_user_color.dart';
-import '../../widgets/chat/message_row.dart'
-    show
-        BubbleGroupFrame,
-        BubblePlate,
-        BubbleTimeFoot,
-        bubbleCapFor,
-        bubbleFillFor,
-        bubbleGradientFor,
-        bubbleRadiusFor,
-        formatFullTimestamp,
-        formatRelativeTime,
-        formatTime,
-        messageStyleDecorationFor;
-import '../../widgets/chat/relative_time_ticker.dart';
-import '../../widgets/common/irc_tag_row.dart';
+import '../../widgets/chat/message_row.dart';
 import '../../widgets/common/nym_avatar.dart';
-import '../../widgets/context_menu/context_menu_actions.dart';
-import '../../widgets/context_menu/context_menu_panel.dart';
-import '../../widgets/context_menu/profile_badges.dart';
-import '../../widgets/nym_icons.dart';
 import '../i18n/i18n.dart';
-import '../reactions/reaction_picker.dart';
-import '../shop/cosmetics.dart';
-import '../shop/shop_widgets.dart';
 import '../translate/translate_languages.dart';
 import '../translate/translate_service.dart';
 import '../../widgets/anchored_popup.dart';
-import '../../widgets/common/nym_tooltip.dart';
 import '../../widgets/common/nym_label.dart';
-import '../layout/pointer_input.dart';
+import 'poll_quote.dart';
 
 /// Inline poll rendered as a full message row; tapping an option votes, the footer opens the voters list.
-class PollCard extends ConsumerStatefulWidget {
+class PollCard extends ConsumerWidget {
   const PollCard({
     super.key,
     required this.poll,
     required this.settings,
     this.columnsMode = false,
+    this.scrollKey,
+    this.onReactionPicker,
   });
 
   final Poll poll;
   final Settings settings;
   final bool columnsMode;
+  final String? scrollKey;
+  final ValueChanged<Message>? onReactionPicker;
 
   @override
-  ConsumerState<PollCard> createState() => _PollCardState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final self = ref.watch(appStateProvider.select((s) => s.selfPubkey));
+    return MessageGroup(
+      entries: [
+        MessageGroupEntry(
+          message: PollMessage.of(poll, isOwn: poll.pubkey == self),
+          reactions:
+              ref.watch(reactionsProvider.select((r) => r[poll.id])) ??
+                  const [],
+          mentioned: false,
+        ),
+      ],
+      settings: settings,
+      columnsMode: columnsMode,
+      scrollKey: scrollKey,
+      onReactionPicker: onReactionPicker,
+    );
+  }
 }
 
-class _PollCardState extends ConsumerState<PollCard> {
-  // Inline translation state, set from the author menu or hover translate button.
-  bool _showTranslation = false;
-  String? _translateLangOverride;
+const Object kPollChoices = 'poll-choices';
 
-  /// Desktop row hover, driving the tint and hover buttons.
-  bool _hovered = false;
+class ChannelPollBody extends ConsumerWidget {
+  const ChannelPollBody({
+    super.key,
+    required this.message,
+    required this.fontSize,
+    required this.bubble,
+  });
 
-  final GlobalKey _bubbleKey = GlobalKey();
-  bool _ticking = false;
-
-  void _onTick() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  void dispose() {
-    if (_ticking) RelativeTimeTicker.instance.removeListener(_onTick);
-    super.dispose();
-  }
+  final Message message;
+  final double fontSize;
+  final bool bubble;
 
   @override
-  Widget build(BuildContext context) {
-    final poll = widget.poll;
-    final settings = widget.settings;
+  Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
     final controller = ref.read(nostrControllerProvider);
-    // Watch app state so new votes re-tally live.
     final appState = ref.watch(appStateProvider);
+    final live = appState.polls[message.id];
+    final poll = live == null ? message.poll! : appState.visiblePoll(live);
     final closed = ref.read(appStateProvider.notifier).isPollClosed(poll.id);
-
-    final selfPubkey = appState.selfPubkey;
-    final isOwn = poll.pubkey == selfPubkey;
-    final hasVoted = poll.votes.containsKey(selfPubkey);
-    final votedIndex = hasVoted ? poll.votes[selfPubkey] : null;
-    final total = poll.totalVotes;
-    final fontSize = settings.textSize.toDouble();
-
+    final votedIndex = poll.votes[appState.selfPubkey];
     final users = ref.watch(usersProvider);
-    final authorPic = users[poll.pubkey]?.profile?.picture;
-    // The live profile nym wins over the one frozen at ingest.
-    final baseNym = pickDisplayNym(users[poll.pubkey]?.nym, poll.nym);
-    final suffix = getPubkeySuffix(poll.pubkey);
-
-    // Clamp to now so polls never appear in the future.
-    var dt = DateTime.fromMillisecondsSinceEpoch(poll.createdAt * 1000);
-    final now = DateTime.now();
-    if (dt.isAfter(now)) dt = now;
-    final timeStr =
-        poll.createdAt > 0 ? formatTime(dt, settings.timeFormat) : '';
-    // '' selects the short-month default, since polls ignore the dateFormat setting.
-    final fullTimestamp = formatFullTimestamp(dt, settings.timeFormat, '');
-
-    // Only the gold aura applies to polls, not other special cosmetics.
-    final cosmetics = ref.watch(userCosmeticsProvider(poll.pubkey));
-    final styleDeco =
-        messageStyleDecoration(cosmetics.styleId, isLight: c.isLight);
-    final supporterDeco = cosmetics.supporter
-        ? (c.isLight ? supporterStyleDecorationLight : supporterStyleDecoration)
-        : null;
-    final goldAura = cosmetics.cosmetics.contains('cosmetic-aura-gold')
-        ? cosmeticAuraFor('cosmetic-aura-gold', isLight: c.isLight)
-        : null;
-
-    // Self tint and accent bar, hover replaces the flat fill, and supporter/gold gradients win over both.
-    Color? bg;
-    Color? barColor;
-    if (isOwn) {
-      bg = c.secondaryA(0.05);
-      barColor = c.isLight
-          ? const Color(0x40000000)
-          : const Color(0x4DFFFFFF);
-    }
-    if (_hovered) {
-      bg = c.isLight
-          ? Colors.black.withValues(alpha: 0.03)
-          : Colors.white.withValues(alpha: 0.03);
-    }
-    List<Color>? bgGradient;
-    if (supporterDeco != null) {
-      barColor = supporterDeco.borderAccent ?? barColor;
-      bgGradient = supporterDeco.backgroundGradient ?? bgGradient;
-    }
-    if (goldAura != null) {
-      barColor = goldAura.borderAccent ?? barColor;
-      bgGradient = goldAura.gradient ?? bgGradient;
-    }
-    final rowRing = goldAura?.insetColor;
-    final glowBlur = goldAura?.glowBlurFor(bubble: false) ?? 0;
-
-    // Self uses secondary, bitchat theme a per-user hue; Genesis flair bolds.
-    final bitchat = (!isOwn && settings.theme == NymThemeKey.bitchat)
-        ? bitchatUserColor(poll.pubkey, isLight: c.isLight, contrast: context.highContrast)
-        : null;
-    final authorColor = bitchat ?? c.secondary;
-    final authorStyle = TextStyle(
-      color: authorColor,
-      fontSize: settings.useBubbles ? fontSize - 4 : fontSize,
-      fontWeight:
-          hasGenesisFlair(cosmetics) ? FontWeight.w700 : FontWeight.w600,
-      letterSpacing: 0.2,
-    );
-    final isVerified = controller.isVerifiedDeveloper(poll.pubkey) ||
-        controller.isVerifiedBot(poll.pubkey);
-    final brackets = !settings.useBubbles;
-
-    final authorName = NymLabel(baseNym,
-        suffix: suffix,
-        style: authorStyle,
-        genesis: hasGenesisFlair(cosmetics));
-    // Order: avatar, `<`, nym#suffix, flair, verified, supporter, `>`.
-    final authorParts = <Widget>[
-      if (brackets) ...[
-        NymAvatar(
-            seed: poll.pubkey,
-            size: 18,
-            imageUrl: authorPic,
-            ring: c.avatarRing,
-            ringId: cosmetics.ringId),
-        const SizedBox(width: 4),
-      ],
-      if (brackets)
-        Text('<', style: TextStyle(color: authorColor, fontSize: fontSize)),
-      if (brackets)
-        IrcTagPart(fit: IrcTagFit.name, child: authorName)
-      else
-        Flexible(child: authorName),
-      if (cosmetics.flairId != null && cosmetics.flairId!.isNotEmpty)
-        FlairBadge(
-          flairId: cosmetics.flairId!,
-          edition: cosmetics.flairId == 'flair-genesis'
-              ? cosmetics.genesisEdition
-              : null,
-          size: 20,
-        ),
-      if (isVerified) ...[
-        const SizedBox(width: 4),
-        const VerifiedBadge(size: 20),
-      ],
-      if (cosmetics.supporter)
-        if (brackets)
-          const IrcTagPart(
-              fit: IrcTagFit.badges,
-              child: SupporterBadge(height: 20))
-        else
-          const SupporterBadge(height: 20),
-      if (brackets)
-        Text('>', style: TextStyle(color: authorColor, fontSize: fontSize)),
-    ];
-    final authorLine = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _openAuthorMenu(context, selfPubkey),
-      child: brackets
-          ? IrcTagRow(children: authorParts)
-          : Row(mainAxisSize: MainAxisSize.min, children: authorParts),
-    );
-
-    final pollContainer = Container(
+    final box = Container(
       key: ValueKey('pollBox-${poll.id}'),
       padding: const EdgeInsets.all(16),
       decoration: pollBoxDecoration(c),
@@ -271,408 +135,62 @@ class _PollCardState extends ConsumerState<PollCard> {
               ),
             ),
           ),
-          for (var i = 0; i < poll.options.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
-            PollOptionTile(
-              poll: poll,
-              option: poll.options[i],
-              total: total,
-              fontSize: fontSize,
-              selected: votedIndex == poll.options[i].index,
-              avatarFor: (pk) => users[pk]?.profile?.picture,
-              onTap: hasVoted
-                  ? null
-                  : () => controller.votePoll(poll.id, poll.options[i].index),
+          MetaData(
+            metaData: kPollChoices,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTap: () {},
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < poll.options.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    PollOptionTile(
+                      key: ValueKey('pollOption-${poll.id}-$i'),
+                      poll: poll,
+                      option: poll.options[i],
+                      total: poll.totalVotes,
+                      fontSize: fontSize,
+                      selected: votedIndex == poll.options[i].index,
+                      avatarFor: (pk) => users[pk]?.profile?.picture,
+                      onTap: votedIndex != null
+                          ? null
+                          : () => controller.votePoll(
+                              poll.id, poll.options[i].index),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ],
+          ),
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: PollVotesFooter(
-              total: total,
-              onTap: (rect) => _showVoters(context, rect),
+              total: poll.totalVotes,
+              onTap: (rect) {
+                if (poll.votes.isEmpty) return;
+                showPollVotersModal(
+                  context,
+                  anchorRect: rect,
+                  poll: poll,
+                  selfPubkey: appState.selfPubkey,
+                  onOpenPM: (pk) => controller.startPM(pk),
+                );
+              },
             ),
           ),
         ],
       ),
     );
-
-    if (settings.useBubbles) {
-      return _bubbleRow(
-        context,
-        isOwn: isOwn,
-        cosmetics: cosmetics,
-        deco: messageStyleDecorationFor(cosmetics, c),
-        picture: authorPic,
-        author: authorLine,
-        box: pollContainer,
-        time: dt,
-        fullTimestamp: fullTimestamp,
-      );
-    }
-
-    // Style tint on the content box; the poll's 8px margin sits outside it.
-    final styleBg = styleDeco?.contentBackgroundFor(bubble: false);
-    Widget content = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 400),
-      child: styleBg != null
-          ? DecoratedBox(
-              decoration: BoxDecoration(color: styleBg),
-              child: pollContainer,
-            )
-          : pollContainer,
-    );
-    content = Padding(
+    if (bubble) return PollBubbleBody(child: box);
+    return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: content,
-    );
-
-    // DOM order: time, author, content.
-    final messageRow = Wrap(
-      crossAxisAlignment: WrapCrossAlignment.start,
-      spacing: 10, // `.message { gap: 10px }`
-      runSpacing: 4,
-      children: [
-        if (settings.showTimestamps && timeStr.isNotEmpty)
-          ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 50),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _PollTimestampText(
-                  label: timeStr,
-                  fullTimestamp: fullTimestamp,
-                  fontSize: 12,
-                ),
-              ],
-            ),
-          ),
-        ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 120, maxWidth: 320),
-          child: authorLine,
-        ),
-        content,
-      ],
-    );
-
-    final rowChildren = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        messageRow,
-        // Appended after the content so it spans the full row width.
-        if (_showTranslation)
-          _PollTranslation(
-            key: ValueKey(_translateLangOverride ?? ''),
-            poll: poll,
-            targetLang: _translateLangOverride,
-          ),
-      ],
-    );
-
-    final watermark = styleDeco?.watermark;
-    final body = Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      child: watermark != null
-          ? Stack(
-              children: [
-                Positioned.fill(
-                    child: StyleWatermarkLayer(watermark: watermark)),
-                rowChildren,
-              ],
-            )
-          : rowChildren,
-    );
-
-    final hasBg = bg != null || bgGradient != null;
-    Widget row = Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: bgGradient == null ? bg : null,
-        gradient: bgGradient != null
-            ? LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: bgGradient,
-              )
-            : null,
-        borderRadius: (hasBg || rowRing != null) ? NymRadius.rsm : null,
-        // Gold aura inset ring approximated as a 1px border.
-        border: rowRing != null ? Border.all(color: rowRing, width: 1) : null,
-        boxShadow: (goldAura?.glowColor != null && glowBlur > 0)
-            ? [BoxShadow(color: goldAura!.glowColor!, blurRadius: glowBlur)]
-            : null,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: box,
       ),
-      clipBehavior: hasBg ? Clip.antiAlias : Clip.none,
-      child: barColor != null
-          ? Stack(
-              children: [
-                body,
-                // 3px rounded accent bar at ~60% height, vertically centered.
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(
-                    child: FractionallySizedBox(
-                      heightFactor: 0.6,
-                      child: Container(
-                        width: 3,
-                        decoration: BoxDecoration(
-                          color: barColor,
-                          borderRadius: const BorderRadius.only(
-                            topRight: Radius.circular(3),
-                            bottomRight: Radius.circular(3),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : body,
-    );
-
-    // Non-touch devices track hover and show react/translate buttons; polls skip the event-id gate.
-    if (PointerInput.mouseOf(context)) {
-      final withButtons =
-          MediaQuery.of(context).size.width > NymDimens.mobileBreakpoint;
-      Widget hoverChild = row;
-      if (withButtons) {
-        hoverChild = Stack(
-          clipBehavior: Clip.none,
-          children: [
-            row,
-            Positioned(
-              top: 5,
-              right: 10,
-              child: IgnorePointer(
-                ignoring: !_hovered,
-                child: AnimatedOpacity(
-                  opacity: _hovered ? 1 : 0,
-                  duration: NymMotion.transition,
-                  curve: NymMotion.curve,
-                  child: _PollHoverButtons(
-                    onReact: () => _openReactionPicker(context),
-                    onTranslate: () => setState(() => _showTranslation = true),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      }
-      row = MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: hoverChild,
-      );
-    }
-    return row;
-  }
-
-  Widget _bubbleRow(
-    BuildContext context, {
-    required bool isOwn,
-    required UserCosmetics cosmetics,
-    required MessageStyleDecoration? deco,
-    required String? picture,
-    required Widget author,
-    required Widget box,
-    required DateTime time,
-    required String fullTimestamp,
-  }) {
-    final c = context.nym;
-    final poll = widget.poll;
-    final ghostTheme = widget.settings.theme == NymThemeKey.ghost;
-    if (!_ticking) {
-      _ticking = true;
-      RelativeTimeTicker.instance.addListener(_onTick);
-    }
-    final gold = cosmetics.cosmetics.contains('cosmetic-aura-gold')
-        ? cosmeticAuraFor('cosmetic-aura-gold',
-            isLight: c.isLight, solidUi: c.solidUi)
-        : null;
-    final auras = [?gold];
-    final padding =
-        deco?.contentPadding ?? const EdgeInsets.fromLTRB(12, 8, 12, 6);
-    final inner = 180 - padding.horizontal;
-
-    Widget bubble = LayoutBuilder(
-      builder: (context, room) => ConstrainedBox(
-        constraints: BoxConstraints(
-          minWidth: 180,
-          maxWidth: bubbleCapFor(context, room.maxWidth,
-              columnsMode: widget.columnsMode),
-        ),
-        child: BubblePlate(
-          key: ValueKey('pollBubble-${poll.id}'),
-          radius: bubbleRadiusFor(self: isOwn),
-          color: bubbleFillFor(c,
-              cosmetics: cosmetics,
-              auras: auras,
-              deco: deco,
-              self: isOwn,
-              ghostTheme: ghostTheme),
-          gradient: bubbleGradientFor(c,
-              cosmetics: cosmetics, auras: auras, ghostTheme: ghostTheme),
-          auras: auras,
-          styleActive: cosmetics.styleId?.startsWith('style-') ?? false,
-          styleWatermark: deco?.watermark,
-          child: Padding(
-            padding: padding,
-            child: BubbleTimeFoot(
-              body: PollBubbleBody(minWidth: inner, child: box),
-              time: _PollTimestampText(
-                label: formatRelativeTime(time),
-                fullTimestamp: fullTimestamp,
-                fontSize: 10,
-                height: 1,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    if (PointerInput.mouseOf(context)) {
-      bubble = MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: MediaQuery.of(context).size.width > NymDimens.mobileBreakpoint
-            ? Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  bubble,
-                  Positioned(
-                    top: 4,
-                    right: 4,
-                    child: IgnorePointer(
-                      ignoring: !_hovered,
-                      child: AnimatedOpacity(
-                        opacity: _hovered ? 1 : 0,
-                        duration: NymMotion.transition,
-                        curve: NymMotion.curve,
-                        child: _PollHoverButtons(
-                          onReact: () => _openReactionPicker(context),
-                          onTranslate: () =>
-                              setState(() => _showTranslation = true),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            : bubble,
-      );
-    }
-
-    final side = isOwn ? Alignment.centerRight : Alignment.centerLeft;
-    final selfPubkey = ref.read(appStateProvider).selfPubkey;
-    Widget stack = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Align(
-          alignment: side,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 2, left: 2, right: 2),
-            child: author,
-          ),
-        ),
-        Align(
-          alignment: side,
-          child: KeyedSubtree(key: _bubbleKey, child: bubble),
-        ),
-        if (_showTranslation)
-          _PollTranslation(
-            key: ValueKey(_translateLangOverride ?? ''),
-            poll: poll,
-            targetLang: _translateLangOverride,
-          ),
-      ],
-    );
-    if (gold != null) {
-      stack = DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0x0DFFD700), Color(0x00FFD700)],
-          ),
-        ),
-        child: stack,
-      );
-    }
-    return BubbleGroupFrame(
-      pubkey: poll.pubkey,
-      self: isOwn,
-      columnsMode: widget.columnsMode,
-      picture: picture,
-      ringId: cosmetics.ringId,
-      bubbleKey: _bubbleKey,
-      onAvatarTap: () => _openAuthorMenu(context, selfPubkey),
-      child: SizedBox(
-        width: double.infinity,
-        child: Padding(padding: const EdgeInsets.only(top: 6), child: stack),
-      ),
-    );
-  }
-
-  /// Opens the user context menu for the author with the poll body; its Translate renders inline.
-  void _openAuthorMenu(BuildContext context, String selfPubkey) {
-    final poll = widget.poll;
-    final isBot = ref.read(nostrControllerProvider).isVerifiedBot(poll.pubkey);
-    ContextMenuPanel.show(
-      context,
-      target: CtxTarget(
-        pubkey: poll.pubkey,
-        nym: pickDisplayNym(
-            ref.read(appStateProvider).users[poll.pubkey]?.nym, poll.nym),
-        isSelf: poll.pubkey == selfPubkey,
-        content: '[Poll] ${poll.question}',
-        messageId: poll.id,
-        isBot: isBot,
-      ),
-      onTranslateInline: (lang) => setState(() {
-        _translateLangOverride = lang;
-        _showTranslation = true;
-      }),
-    );
-  }
-
-  /// Reaction picker targeting the poll; kind inference falls back to the active view.
-  void _openReactionPicker(BuildContext context) {
-    final poll = widget.poll;
-    final selfPubkey = ref.read(appStateProvider).selfPubkey;
-    showReactionPicker(
-      context,
-      ref,
-      Message(
-        id: poll.id,
-        author: pickDisplayNym(
-            ref.read(appStateProvider).users[poll.pubkey]?.nym, poll.nym),
-        pubkey: poll.pubkey,
-        content: poll.question,
-        createdAt: poll.createdAt,
-        isOwn: poll.pubkey == selfPubkey,
-      ),
-    );
-  }
-
-  void _showVoters(BuildContext context, Rect anchorRect) {
-    final poll = widget.poll;
-    // No-op without votes.
-    if (poll.votes.isEmpty) return;
-    final selfPubkey = ref.read(appStateProvider).selfPubkey;
-    final controller = ref.read(nostrControllerProvider);
-    showPollVotersModal(
-      context,
-      anchorRect: anchorRect,
-      poll: poll,
-      selfPubkey: selfPubkey,
-      // Tapping a voter opens a PM; self rows just close.
-      onOpenPM: (pk) => controller.startPM(pk),
     );
   }
 }
@@ -701,237 +219,6 @@ class PollBubbleBody extends StatelessWidget {
           child: IntrinsicWidth(child: child),
         ),
       );
-}
-
-/// Hover reaction and translate buttons at the row's top-right.
-class _PollHoverButtons extends StatelessWidget {
-  const _PollHoverButtons({required this.onReact, required this.onTranslate});
-
-  final VoidCallback onReact;
-  final VoidCallback onTranslate;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _PollHoverActionButton(svg: NymIcons.addReaction, onTap: onReact),
-        const SizedBox(width: 4),
-        _PollHoverActionButton(
-          svg: NymIcons.translate,
-          onTap: onTranslate,
-          tooltip: tr('Translate'),
-        ),
-      ],
-    );
-  }
-}
-
-/// Hover action button; light mode uses a white@0.85 fill and black@0.08 border.
-class _PollHoverActionButton extends StatefulWidget {
-  const _PollHoverActionButton({
-    required this.svg,
-    required this.onTap,
-    this.tooltip,
-  });
-  final String svg;
-  final VoidCallback onTap;
-  final String? tooltip;
-
-  @override
-  State<_PollHoverActionButton> createState() => _PollHoverActionButtonState();
-}
-
-class _PollHoverActionButtonState extends State<_PollHoverActionButton> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nym;
-    final restFill = c.isLight
-        ? const Color(0xD9FFFFFF)
-        : const Color(0xCC141423);
-    final restBorder =
-        c.isLight ? Colors.black.withValues(alpha: 0.08) : c.glassBorder;
-    final btn = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: NymThemeSwap.motion(context, NymMotion.transition),
-          curve: NymMotion.curve,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: _hover ? Colors.white.withValues(alpha: 0.08) : restFill,
-            borderRadius: NymRadius.rxs,
-            border: Border.all(color: _hover ? c.primaryA(0.3) : restBorder),
-          ),
-          child: NymSvgIcon(widget.svg, size: 16, color: c.text),
-        ),
-      ),
-    );
-    return widget.tooltip != null
-        ? NymTooltip(message: widget.tooltip!, child: btn)
-        : btn;
-  }
-}
-
-/// Tappable timestamp with a hover tooltip and an anchored full-timestamp popup.
-class _PollTimestampText extends StatefulWidget {
-  const _PollTimestampText({
-    required this.label,
-    required this.fullTimestamp,
-    required this.fontSize,
-    this.height,
-  });
-
-  final String label;
-  final String fullTimestamp;
-  final double fontSize;
-  final double? height;
-
-  @override
-  State<_PollTimestampText> createState() => _PollTimestampTextState();
-}
-
-class _PollTimestampTextState extends State<_PollTimestampText> {
-  bool _hover = false;
-  OverlayEntry? _popup;
-
-  @override
-  void dispose() {
-    _popup?.remove();
-    _popup = null;
-    super.dispose();
-  }
-
-  void _closePopup() {
-    _popup?.remove();
-    _popup = null;
-  }
-
-  /// Right-aligned to the timestamp, 6px above with head-room, else below.
-  void _openPopup() {
-    _closePopup();
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return;
-    final rect = box.localToGlobal(Offset.zero) & box.size;
-    final overlay = Overlay.of(context);
-    final entry = OverlayEntry(
-      builder: (ctx) {
-        final c = ctx.nym;
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _closePopup,
-                onPanStart: (_) => _closePopup(),
-              ),
-            ),
-            AnchoredPopup(
-              anchor: rect,
-              align: PopupAlign.end,
-              child: Material(
-                type: MaterialType.transparency,
-                child: Container(
-                  constraints:
-                      const BoxConstraints(minWidth: 160, maxWidth: 240),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: c.bgSecondary,
-                    borderRadius: NymRadius.rmd,
-                    border: Border.all(
-                      color: c.isLight
-                          ? Colors.black.withValues(alpha: 0.08)
-                          : c.glassBorder,
-                    ),
-                    boxShadow: c.isLight
-                        ? const [
-                            BoxShadow(
-                                color: Color(0x1F000000),
-                                offset: Offset(0, 8),
-                                blurRadius: 32),
-                          ]
-                        : [
-                            const BoxShadow(
-                                color: Color(0x80000000),
-                                offset: Offset(0, 8),
-                                blurRadius: 32),
-                            BoxShadow(color: c.primaryA(0.1), blurRadius: 20),
-                            const BoxShadow(
-                                color: Color(0x0DFFFFFF), spreadRadius: 1),
-                          ],
-                  ),
-                  child: Text(
-                    widget.fullTimestamp,
-                    softWrap: false,
-                    style: TextStyle(color: c.text, fontSize: 13),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-    _popup = entry;
-    overlay.insert(entry);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nym;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _openPopup,
-        child: NymTooltip(
-          message: widget.fullTimestamp,
-          triggerMode: TooltipTriggerMode.manual,
-          waitDuration: Duration.zero,
-          preferBelow: false,
-          verticalOffset: 14,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: c.isLight
-                ? const Color(0xEBFFFFFF)
-                : const Color(0xE6141423),
-            borderRadius: NymRadius.rxs,
-            border: Border.all(
-              color: c.isLight
-                  ? Colors.black.withValues(alpha: 0.08)
-                  : c.glassBorder,
-            ),
-            boxShadow: const [
-              BoxShadow(
-                  color: Color(0x4D000000),
-                  offset: Offset(0, 2),
-                  blurRadius: 8),
-            ],
-          ),
-          textStyle:
-              TextStyle(fontSize: 11, color: c.isLight ? c.text : c.textDim),
-          child: AnimatedDefaultTextStyle(
-            duration: NymThemeSwap.motion(context, const Duration(milliseconds: 120)),
-            curve: Curves.ease,
-            style: TextStyle(
-              color: _hover ? c.primary : c.textDim,
-              fontSize: widget.fontSize,
-              height: widget.height,
-            ),
-            child: Text(widget.label),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// Option row: bar animating to `pct%` over 400ms, text and `NN%`, and up to 8 voter avatars; hover beats the selected fill.
@@ -1394,8 +681,8 @@ class _PollVotersModal extends ConsumerWidget {
 }
 
 /// Inline poll translation of question and options, styled like [MessageTranslation].
-class _PollTranslation extends ConsumerStatefulWidget {
-  const _PollTranslation({super.key, required this.poll, this.targetLang});
+class PollTranslation extends ConsumerStatefulWidget {
+  const PollTranslation({super.key, required this.poll, this.targetLang});
 
   final Poll poll;
 
@@ -1403,10 +690,10 @@ class _PollTranslation extends ConsumerStatefulWidget {
   final String? targetLang;
 
   @override
-  ConsumerState<_PollTranslation> createState() => _PollTranslationState();
+  ConsumerState<PollTranslation> createState() => _PollTranslationState();
 }
 
-class _PollTranslationState extends ConsumerState<_PollTranslation> {
+class _PollTranslationState extends ConsumerState<PollTranslation> {
   final TranslateService _service = TranslateService();
   late final List<String> _segments;
   late final Future<List<TranslationResult>> _future;

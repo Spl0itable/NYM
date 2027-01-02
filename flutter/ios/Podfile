@@ -32,6 +32,7 @@ target 'Runner' do
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   pod 'NymTor', :path => 'NymTor'
+  pod 'NymScruple', :path => 'NymScruple'
 end
 
 def patch_flutter_webrtc

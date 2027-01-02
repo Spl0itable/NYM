@@ -94,7 +94,7 @@ Voice and video, one to one or in a group, sent directly between devices over We
 ### Money
 
 - Zap a message or a person over Lightning. Link your own wallet with Nostr Wallet Connect to pay in one tap.
-- Keep up to 100,000 sats in an ecash pocket, at a mint you choose, and send them in private chats or to people nearby with no internet. The mint holds the bitcoin, so treat it like cash in your pocket.
+- Keep a little money in an ecash pocket, and send it in private chats, as a zap, or to people nearby with no internet. It holds up to 100,000 sats of Bitcoin ecash (Cashu), up to 100 XSL of [Scruple](https://docs.scruple.money/ecash.html) ecash, or both. A mint holds the money, so treat it like cash in your pocket.
 - Lightning invoices pasted into a message turn into a card you can pay.
 - The flair shop sells cosmetic styles for your messages and nickname. No feature is locked behind it.
 
@@ -124,6 +124,7 @@ Six themes, each in light and dark. Chat bubbles or IRC-style lines. Wallpapers,
 | Private and group messages | `kind 14` inside a `kind 13` seal inside a `kind 1059` gift wrap ([NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md), [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md)) | |
 | Reactions | `kind 7` ([NIP-25](https://github.com/nostr-protocol/nips/blob/master/25.md)) | `['k', originalKind]` |
 | Zaps | `kind 9734` / `9735` ([NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md)) | |
+| Scruple zaps | `kind 9322`, sent to the key in the receiver's `kind 10022` | `['scash', token]`, `['e', message]` |
 
 The [protocol page](https://nymchat.app/docs/protocol/) lists every event kind and NIP in use.
 

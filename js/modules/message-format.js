@@ -281,7 +281,7 @@
     const NOSTR_TRIGGER = /(?:nevent|naddr|nprofile|note|npub)1[023456789acdefghjklmnpqrstuvwxyz]{20,}|[0-9a-f]{64}/i;
 
     const LN_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>';
-    const LN_TEXT = { title: 'Lightning invoice', amount: '{n} sats', any: 'Any amount', expires: 'Expires {time}', expired: 'Expired', pay: 'Pay', test: 'Test network', ecash: 'Ecash', open: 'Open' };
+    const LN_TEXT = { title: 'Lightning invoice', amount: '{n} sats', any: 'Any amount', expires: 'Expires {time}', expired: 'Expired', pay: 'Pay', test: 'Test network', ecash: 'Ecash', scruple: 'Scruple ecash', xsl: '{n} XSL', open: 'Open' };
 
     function lnText(ctx, key, params) {
         const table = ctx && ctx.lnText;
@@ -319,6 +319,27 @@
             + (token.note ? `<span class="ln-card-note"><bdi>${escapeHtml(token.note)}</bdi></span>` : '')
             + `<span class="ln-card-expiry"><bdi>${escapeHtml(G.NymCashuToken.mintLabel(token.mint).split('/')[0])}</bdi></span></span>`
             + `<button type="button" class="ln-card-pay" data-action="ecashOpen">${escapeHtml(lnText(ctx, 'open'))}</button></span>`;
+    }
+
+    function scAmount(token, ctx) {
+        return lnText(ctx, 'xsl', { n: G.NymScrupleToken.amountText(token.amount, tsLocale(ctx && ctx.locale)) });
+    }
+
+    function renderScruple(token, ctx, inQuote) {
+        const raw = escapeHtml(token.token);
+        const amount = escapeHtml(scAmount(token, ctx));
+        const title = escapeHtml(lnText(ctx, 'scruple'));
+        const icon = G.NymScrupleToken.ICON;
+        if (inQuote) {
+            return `<span class="channel-link ln-chip ec-chip sc-chip" data-no-i18n data-action="scrupleOpen" data-scruple="${raw}">${icon}${title} · ${amount}</span>`;
+        }
+        return `<span class="ln-card ec-card sc-card" data-no-i18n data-scruple="${raw}">`
+            + `<span class="ln-card-icon">${icon}</span>`
+            + `<span class="ln-card-text"><span class="ln-card-title">${title}</span>`
+            + `<span class="ln-card-amount">${amount}</span>`
+            + (token.note ? `<span class="ln-card-note"><bdi>${escapeHtml(token.note)}</bdi></span>` : '')
+            + `<span class="ln-card-expiry"><bdi>${escapeHtml(G.NymScrupleToken.mintLabel(token).split('/')[0])}</bdi></span></span>`
+            + `<button type="button" class="ln-card-pay" data-action="scrupleOpen">${escapeHtml(lnText(ctx, 'open'))}</button></span>`;
     }
 
     function lnExpiry(expiresAt, ctx) {
@@ -374,7 +395,8 @@
 
     function labelInvoices(text, opts) {
         const out = G.NymLnInvoice ? G.NymLnInvoice.replace(text, (inv) => `${lnText(opts, 'title')} · ${lnAmount(inv, opts)}`) : text;
-        return G.NymCashuToken ? G.NymCashuToken.replace(out, (t) => `${lnText(opts, 'ecash')} · ${ecAmount(t, opts)}`) : out;
+        const ec = G.NymCashuToken ? G.NymCashuToken.replace(out, (t) => `${lnText(opts, 'ecash')} · ${ecAmount(t, opts)}`) : out;
+        return G.NymScrupleToken ? G.NymScrupleToken.replace(ec, (t) => `${lnText(opts, 'scruple')} · ${scAmount(t, opts)}`) : ec;
     }
 
     function shortenNostrRef(token) {
@@ -717,7 +739,8 @@
         ctx = ctx || {};
         if (!RX_FORMAT_TRIGGERS.test(content) && !NOSTR_TRIGGER.test(content) && !RX_BLOCK_TRIGGER.test(content)
             && !(G.NymLnInvoice && G.NymLnInvoice.TRIGGER.test(content))
-            && !(G.NymCashuToken && G.NymCashuToken.TRIGGER.test(content))) {
+            && !(G.NymCashuToken && G.NymCashuToken.TRIGGER.test(content))
+            && !(G.NymScrupleToken && G.NymScrupleToken.TRIGGER.test(content))) {
             return content.indexOf('\n') === -1 ? content : content.replace(/\n/g, '<br>');
         }
 
@@ -808,6 +831,15 @@
                 const idx = codePlaceholders.length;
                 if (inQuote) inlineSlots.add(idx);
                 codePlaceholders.push(renderEcash(token, ctx, inQuote));
+                return `\uFDD0${idx}\uFDD1`;
+            });
+        }
+
+        if (G.NymScrupleToken) {
+            formatted = G.NymScrupleToken.replace(formatted, (token) => {
+                const idx = codePlaceholders.length;
+                if (inQuote) inlineSlots.add(idx);
+                codePlaceholders.push(renderScruple(token, ctx, inQuote));
                 return `\uFDD0${idx}\uFDD1`;
             });
         }

@@ -120,6 +120,7 @@ Object.assign(NYM.prototype, {
             return;
         }
         if (!poll.votes.has(pubkey)) poll.votes.set(pubkey, optionIndex);
+        this._pollsTouched();
         this.updatePollDisplay(pollId);
 
         this.sendToRelay(["EVENT", signedEvent]);
@@ -148,10 +149,199 @@ Object.assign(NYM.prototype, {
 
     _storePoll(pollId, poll) {
         this.polls.set(pollId, poll);
+        this._pollsTouched();
         if (this.polls.size <= 1000) return;
         for (const [id, old] of this.polls) {
             if (this.polls.size <= 1000) return;
             if (id !== pollId && old.pubkey !== this.pubkey) this.polls.delete(id);
+        }
+    },
+
+    _pollsTouched() {
+        if (typeof this._persistChannelCovered === 'function') this._persistChannelCovered();
+    },
+
+    _pollCacheRows() {
+        const floor = Math.floor(Date.now() / 1000) - (this.CHANNEL_EVENT_TTL_SEC || 86400);
+        const rows = [];
+        let room = 20000;
+        const held = Array.from(this.polls || []).filter(([, p]) => p && p.created_at > floor)
+            .sort((a, b) => b[1].created_at - a[1].created_at);
+        for (const [id, p] of held) {
+            if (rows.length >= 200 || room <= 0) break;
+            const votes = Array.from(p.votes || []).slice(0, room);
+            room -= votes.length;
+            rows.push({ id, pk: p.pubkey, n: p.nym || '', g: p.geohash, t: p.created_at, q: p.question, o: (p.options || []).map((x) => [x.index, x.text]), v: votes });
+        }
+        return rows;
+    },
+
+    _pollCacheRestore(rows) {
+        if (!Array.isArray(rows) || !(this.polls instanceof Map)) return 0;
+        const hex = /^[0-9a-f]{64}$/i;
+        const now = Math.floor(Date.now() / 1000);
+        const floor = now - (this.CHANNEL_EVENT_TTL_SEC || 86400);
+        let added = 0;
+        for (const r of rows) {
+            if (!r || typeof r.id !== 'string' || !hex.test(r.id) || typeof r.pk !== 'string' || !hex.test(r.pk)) continue;
+            if (typeof r.q !== 'string' || typeof r.g !== 'string' || !r.g || !Number.isFinite(r.t) || r.t <= floor || !Array.isArray(r.o)) continue;
+            const options = r.o.filter((o) => Array.isArray(o) && Number.isInteger(o[0]) && typeof o[1] === 'string').map((o) => ({ index: o[0], text: o[1] }));
+            if (options.length < 2) continue;
+            const known = new Set(options.map((o) => o.index));
+            let poll = this.polls.get(r.id);
+            const fresh = !poll;
+            if (fresh && this._pollGone(r.id, r.pk)) continue;
+            if (fresh) {
+                poll = { question: r.q, options, votes: new Map(), pubkey: r.pk, nym: typeof r.n === 'string' && r.n ? r.n : 'nym', geohash: r.g, created_at: r.t };
+                this.polls.set(r.id, poll);
+                added++;
+            }
+            for (const v of Array.isArray(r.v) ? r.v : []) {
+                if (Array.isArray(v) && typeof v[0] === 'string' && hex.test(v[0]) && known.has(v[1]) && !poll.votes.has(v[0])) poll.votes.set(v[0], v[1]);
+            }
+            this._pollReplayVotes(r.id);
+            if (fresh) this._pollLanded(r.id);
+        }
+        return added;
+    },
+
+    _pollReplayVotes(pollId) {
+        const poll = this.polls.get(pollId);
+        const held = this.pendingPollVotes instanceof Map ? this.pendingPollVotes.get(pollId) : null;
+        if (!poll || !held) return;
+        for (const vote of held) {
+            if (poll.options.some((o) => o.index === vote.optionIndex) && !poll.votes.has(vote.pubkey)) poll.votes.set(vote.pubkey, vote.optionIndex);
+        }
+        this.pendingPollVotes.delete(pollId);
+    },
+
+    _pollGone(pollId, pubkey) {
+        if (this.deletedEventIds && (this.deletedEventIds.has(pollId)
+            || (typeof this._authorDeletionKey === 'function' && this.deletedEventIds.has(this._authorDeletionKey(pubkey, pollId))))) return true;
+        return typeof this._consumePendingDeletion === 'function' && this._consumePendingDeletion({ id: pollId, pubkey });
+    },
+
+    _pollStoreKey(channel) {
+        const seen = this._pollStorageKey(channel);
+        if (seen) return seen;
+        const exact = `#${channel}`;
+        return this.messages && this.messages.has(exact) ? exact : `#${this._pollChannelKey(channel)}`;
+    },
+
+    _pollMessage(pollId) {
+        const poll = typeof pollId === 'string' && this.polls instanceof Map ? this.polls.get(pollId) : null;
+        if (!poll || this._pollHidden(poll)) return null;
+        if (!(this._pollMessages instanceof WeakMap)) this._pollMessages = new WeakMap();
+        let m = this._pollMessages.get(poll);
+        if (!m) {
+            const at = Math.floor(poll.created_at) || 0;
+            m = {
+                id: pollId, pubkey: poll.pubkey, author: poll.nym || 'nym', content: this._pollQuoteText(pollId) || poll.question,
+                created_at: at, _originalCreatedAt: at, _ms: at * 1000, _seq: 0, timestamp: new Date(at * 1000),
+                channel: poll.geohash, geohash: poll.geohash, isHistorical: true, isPoll: true, eventKind: 30078,
+            };
+            this._pollMessages.set(poll, m);
+        }
+        m.isOwn = poll.pubkey === this.pubkey;
+        m._storageKey = this._pollStoreKey(poll.geohash);
+        return m;
+    },
+
+    _pollInChat(pollId, key) {
+        const poll = this.polls instanceof Map ? this.polls.get(pollId) : null;
+        return poll && this._pollChannelKey(poll.geohash) === this._pollChannelKey(String(key || '').replace(/^#/, '')) ? this._pollMessage(pollId) : null;
+    },
+
+    _pollThreadRoot(list, rootId) {
+        const near = Array.isArray(list) ? list.find((m) => m && (m.geohash || m.channel)) : null;
+        return near ? this._pollInChat(rootId, near.geohash || near.channel) : null;
+    },
+
+    _pollLanded(pollId) {
+        if (typeof this.threadsEnabled !== 'function' || !this.threadsEnabled()) return;
+        const m = this._pollMessage(pollId);
+        const list = m && this.messages ? this.messages.get(m._storageKey) : null;
+        if (!Array.isArray(list) || !list.some((x) => x && x.threadRoot === pollId)) return;
+        this._pollThreadsMoved(m._storageKey, list);
+        this._refreshThreadIndicators(pollId, m);
+    },
+
+    _pollThreadsMoved(key, list) {
+        this._threadCountCache = null;
+        if (typeof this._unreadDrop === 'function') this._unreadDrop(list);
+        if (this.channelDOMCache) this.channelDOMCache.delete(key);
+        if (typeof this.refreshUnreadCount === 'function') this.refreshUnreadCount(key);
+    },
+
+    _pollDrop(pollId) {
+        const poll = this.polls instanceof Map ? this.polls.get(pollId) : null;
+        if (!poll) return false;
+        const key = this._pollStoreKey(poll.geohash);
+        this.polls.delete(pollId);
+        this._pollsTouched();
+        const list = this.messages ? this.messages.get(key) : null;
+        if (!Array.isArray(list) || !list.some((x) => x && x.threadRoot === pollId)) return false;
+        this._pollThreadsMoved(key, list);
+        return true;
+    },
+
+    _pollQuoteText(sourceId, raw) {
+        const P = window.NymDmPolls;
+        if (!P || typeof P.quoteText !== 'function') return null;
+        const held = typeof sourceId === 'string' && sourceId && this.polls instanceof Map ? this.polls.get(sourceId) : null;
+        if (held) return P.quoteText(held.question, (held.options || []).map((o) => o.text));
+        const dm = P.parsePoll(raw);
+        return dm ? P.quoteText(dm.question, dm.options) : null;
+    },
+
+    _quotedPollId(desc, channel, authorOk) {
+        const P = window.NymDmPolls;
+        if (!P || !desc || !(this.polls instanceof Map)) return null;
+        const want = this._pollChannelKey(String(channel || '').replace(/^#/, ''));
+        let best = null;
+        for (const [id, poll] of this.polls) {
+            if (this._pollChannelKey(poll.geohash) !== want || !authorOk(poll.nym, poll.pubkey)) continue;
+            const score = P.quoteMatch(desc.needle, poll.question);
+            if (!score || this._pollHidden(poll)) continue;
+            if (!best || score > best.score || (score === best.score && poll.created_at > best.poll.created_at)) best = { id, poll, score };
+        }
+        return best ? best.id : null;
+    },
+
+    _pollRow(container, pollId) {
+        return container.querySelector(`.poll-message[data-poll-id="${this._cssEscapePollId(pollId)}"]`);
+    },
+
+    _pollRevealRow(container, key, pollId) {
+        const poll = this.polls.get(pollId);
+        if (!poll) return null;
+        const shown = this._pollRow(container, pollId);
+        if (shown) return shown;
+        const list = this.getFilteredMessages(key);
+        let at = list.length - 1;
+        while (at > 0 && this._orderAt(list[at]) > poll.created_at) at--;
+        if (at >= 0) this._revealStoredRow(container, key, false, at, list[at].id);
+        this._renderPollsIn(container, key);
+        if (!this._pollRow(container, pollId)) {
+            this.displayPollMessage(pollId, this.resolveDisplayNym(poll.pubkey, poll.nym), poll.pubkey, poll.question, poll.options, this._pollVotes(poll), poll.created_at, poll.pubkey === this.pubkey, poll.geohash, container);
+        }
+        return this._pollRow(container, pollId);
+    },
+
+    async _pollFetchChannel(key) {
+        const name = this._pollChannelKey(String(key || '').replace(/^#/, ''));
+        if (!name || typeof this._channelRestoreGroupFromD1 !== 'function') return false;
+        if (typeof this.isBluetoothMeshChannel === 'function' && this.isBluetoothMeshChannel(name)) return false;
+        if (!(this._pollFetchedAt instanceof Map)) this._pollFetchedAt = new Map();
+        if ((this._pollFetchedAt.get(name) || 0) > Date.now() - 60000) return false;
+        this._pollFetchedAt.set(name, Date.now());
+        try {
+            const ok = await this._channelRestoreGroupFromD1([name], 1);
+            if (!ok) this._pollFetchedAt.delete(name);
+            return ok;
+        } catch (_) {
+            this._pollFetchedAt.delete(name);
+            return false;
         }
     },
 
@@ -253,30 +443,41 @@ Object.assign(NYM.prototype, {
         this.renderChannelPolls();
     },
 
-    handlePollEvent(event) {
-        if (!event || typeof event.id !== 'string' || !/^[0-9a-f]{64}$/i.test(event.id)) return;
-        if (!Array.isArray(event.tags) || this.polls.has(event.id)) return;
-        if (this._eventExpired(event)) return;
-
-        const questionTag = event.tags.find(t => t[0] === 'poll_question');
-        const optionTags = event.tags.filter(t => t[0] === 'poll_option');
-        const nymTag = event.tags.find(t => t[0] === 'n');
-        const nym = nymTag ? this.receivedNym(nymTag[1], event.pubkey) || 'nym' : 'nym';
-        const geohashTag = event.tags.find(t => t[0] === 'g');
-
-        if (!questionTag || typeof questionTag[1] !== 'string' || optionTags.length < 2 || optionTags.length > 20) return;
-
-        const question = questionTag[1];
+    _pollParse(event) {
+        const tags = event && Array.isArray(event.tags) ? event.tags : [];
+        const questionTag = tags.find(t => t[0] === 'poll_question');
+        const optionTags = tags.filter(t => t[0] === 'poll_option');
+        const geohashTag = tags.find(t => t[0] === 'g');
+        if (!questionTag || typeof questionTag[1] !== 'string' || optionTags.length < 2 || optionTags.length > 20) return null;
         const options = [];
         const seenIdx = new Set();
         for (const t of optionTags) {
             const idx = Number(t[1]);
-            if (!Number.isInteger(idx) || idx < 0 || idx >= 20 || seenIdx.has(idx) || typeof t[2] !== 'string') return;
+            if (!Number.isInteger(idx) || idx < 0 || idx >= 20 || seenIdx.has(idx) || typeof t[2] !== 'string') return null;
             seenIdx.add(idx);
             options.push({ index: idx, text: t[2] });
         }
         const geohash = geohashTag && typeof geohashTag[1] === 'string' ? geohashTag[1] : '';
-        if (!geohash) return;
+        return geohash ? { question: questionTag[1], options, geohash } : null;
+    },
+
+    _pollEventText(event) {
+        if (!event || event.kind !== 30078 || !Array.isArray(event.tags) || !event.tags.some((t) => Array.isArray(t) && t[0] === 't' && t[1] === 'nym-poll')) return '';
+        const parsed = this._pollParse(event);
+        const P = window.NymDmPolls;
+        return parsed && P && typeof P.quoteText === 'function' ? P.quoteText(parsed.question, parsed.options.map((o) => o.text)) : '';
+    },
+
+    handlePollEvent(event) {
+        if (!event || typeof event.id !== 'string' || !/^[0-9a-f]{64}$/i.test(event.id)) return;
+        if (!Array.isArray(event.tags) || this.polls.has(event.id)) return;
+        if (this._eventExpired(event) || this._pollGone(event.id, event.pubkey)) return;
+
+        const parsed = this._pollParse(event);
+        if (!parsed) return;
+        const { question, options, geohash } = parsed;
+        const nymTag = event.tags.find(t => t[0] === 'n');
+        const nym = nymTag ? this.receivedNym(nymTag[1], event.pubkey) || 'nym' : 'nym';
 
         const poll = {
             question,
@@ -289,16 +490,10 @@ Object.assign(NYM.prototype, {
         };
         this._storePoll(event.id, poll);
 
-        if (this.pendingPollVotes.has(event.id)) {
-            for (const vote of this.pendingPollVotes.get(event.id)) {
-                if (!poll.votes.has(vote.pubkey) && seenIdx.has(vote.optionIndex)) {
-                    poll.votes.set(vote.pubkey, vote.optionIndex);
-                }
-            }
-            this.pendingPollVotes.delete(event.id);
-        }
+        this._pollReplayVotes(event.id);
 
         if (this._pollHidden(poll)) return;
+        this._pollLanded(event.id);
         const at = this._pollListFor(geohash);
         if (at && this._pollInWindow(at.container, at.key, event.created_at)) {
             this.displayPollMessage(event.id, nym, event.pubkey, question, options, this._pollVotes(poll), event.created_at, event.pubkey === this.pubkey, geohash);
@@ -345,6 +540,7 @@ Object.assign(NYM.prototype, {
         if (poll.votes.has(event.pubkey)) return;
 
         poll.votes.set(event.pubkey, optionIndex);
+        this._pollsTouched();
         this.updatePollDisplay(pollId);
     },
 
@@ -368,6 +564,9 @@ Object.assign(NYM.prototype, {
         messageEl.dataset.pollId = pollId;
         messageEl.dataset.pubkey = pubkey;
         messageEl.dataset.author = this.resolveDisplayNym(pubkey, nym);
+        const pollText = this._pollQuoteText(pollId) || question;
+        messageEl.dataset.rawContent = pollText;
+        const threads = typeof this.threadsEnabled === 'function' && this.threadsEnabled() && !container.classList.contains('thread-view-active');
 
         const avatarSrc = this.getAvatarUrl(pubkey);
         const suffix = this.getPubkeySuffix(pubkey);
@@ -444,21 +643,8 @@ Object.assign(NYM.prototype, {
         const safePollId = this.escapeHtml(pollId);
         const displayAuthor = `<img src="${this.escapeHtml(avatarSrc)}" class="avatar-message${this._ringClass(pubkey, userShopItems)}" data-avatar-pubkey="${safePk}" alt="" decoding="async" loading="lazy"><span class="nym-bracket">&lt;</span>${window.NymSuffix.sqHtml(baseNym, suffix)}${flairHtml}`;
 
-        const reactLabel = this.escapeHtml(this.uiText('React'));
-        const hoverButtons = this._canHover() ? `
-    <div class="msg-hover-buttons">
-        <button class="reaction-btn" data-action="reactionShowPicker" data-message-id="${safePollId}" aria-label="${reactLabel}" title="${reactLabel}">
-            <svg viewBox="0 0 20 20" class="nm-msg-2">
-                <path fill-rule="evenodd" clip-rule="evenodd" d="M15.5 1a.75.75 0 0 1 .75.75v2h2a.75.75 0 0 1 0 1.5h-2v2a.75.75 0 0 1-1.5 0v-2h-2a.75.75 0 0 1 0-1.5h2v-2A.75.75 0 0 1 15.5 1m-13 10a6.5 6.5 0 0 1 7.166-6.466.75.75 0 0 0 .152-1.493 8 8 0 1 0 7.14 7.139.75.75 0 0 0-1.492.152A7 7 0 0 1 15.5 11a6.5 6.5 0 1 1-13 0m4.25-.5a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5m4.5 0a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5M9 15c1.277 0 2.553-.724 3.06-2.173.148-.426-.209-.827-.66-.827H6.6c-.452 0-.808.4-.66.827C6.448 14.276 7.724 15 9 15"></path>
-            </svg>
-        </button>
-        <button class="translate-msg-btn" data-action="translateHoverMessage" title="Translate">
-            <svg viewBox="0 0 24 24">
-                <path d="m12.87 15.07-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7 1.62-4.33L19.12 17h-3.24z"/>
-            </svg>
-        </button>
-    </div>
-` : '';
+        const hoverButtons = this._canHover() && typeof this._hoverBarHtml === 'function'
+            ? this._hoverBarHtml(pollId, { content: true, threadable: threads }) : '';
 
         messageEl.innerHTML = `
             <span class="message-time clickable-timestamp" data-full-time="${fullTimestamp}" title="${fullTimestamp}" data-action="showFullTimestamp">${timeStr}</span>
@@ -481,9 +667,18 @@ Object.assign(NYM.prototype, {
             authorClickable.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                this.showContextMenu(e, `${baseNym}#${suffix}`, pubkey, `[Poll] ${question}`, pollId);
+                this.showContextMenu(e, `${baseNym}#${suffix}`, pubkey, pollText, pollId);
                 return false;
             });
+        }
+
+        if (threads) {
+            const root = this._pollMessage(pollId);
+            const replies = root ? this._threadReplyCountFor(root) : 0;
+            if (replies > 0) {
+                this._appendThreadIndicator(messageEl, root, replies);
+                this._sweepInlineThreadReplies(root);
+            }
         }
 
         // In bubble mode messages sit inside .message-group-stack, so insert against the target's parent.

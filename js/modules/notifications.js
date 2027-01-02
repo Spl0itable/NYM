@@ -789,7 +789,7 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _enrichZapBody(messageId, sats) {
+    _enrichZapBody(messageId, sats, coin) {
         if (!messageId || !sats) return null;
         let content = '';
         const msgEl = document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
@@ -810,6 +810,7 @@ Object.assign(NYM.prototype, {
         let preview = this._notifPreviewText(content.split('\n').filter(l => !l.startsWith('>')).join(' ').trim());
         if (!preview) return null;
         if (preview.length > 80) preview = preview.slice(0, 80) + '…';
+        if (coin === 'scruple') return this._vt('zapped {amount} to: "{text}"', { amount: sats, text: preview });
         return `⚡ zapped ${sats} sats to: "${preview}"`;
     },
 
@@ -997,7 +998,8 @@ Object.assign(NYM.prototype, {
             const list = key.startsWith('pm-') || key.startsWith('group-')
                 ? (this.pmMessages && this.pmMessages.get(key))
                 : (this.messages && this.messages.get(key));
-            const known = Array.isArray(list) && list.some(m => m && !m.threadRoot && this.threadKeyForMessage(m) === root);
+            const known = Array.isArray(list) && (list.some(m => m && !m.threadRoot && this.threadKeyForMessage(m) === root)
+                || !!(typeof this._threadPollRoot === 'function' && this._threadPollRoot(list, root, key.startsWith('pm-') || key.startsWith('group-'))));
             if (!known) root = '';
         }
         return { key, root };
@@ -1461,7 +1463,7 @@ Object.assign(NYM.prototype, {
                         const dmLabel = this.escapeHtml(this.uiText(inThread ? 'Private message thread' : 'Private message'));
                         contextHtml = `<span class="notification-item-context">${dmLabel}</span>`;
                     } else if (info.type === 'reaction') {
-                        const zap = !!info.zapMessageId || String(n.body || '').trim().indexOf('⚡') === 0;
+                        const zap = !!info.zapMessageId || !!info.zapCoin || String(n.body || '').trim().indexOf('⚡') === 0;
                         contextHtml = `<span class="notification-item-context">${this.escapeHtml(this.uiText(zap ? 'Zap' : 'Reaction'))}</span>`;
                     } else if (info.type === 'mention') {
                         contextHtml = `<span class="notification-item-context">${this.escapeHtml(this.uiText('Mention'))}</span>`;
@@ -1480,7 +1482,7 @@ Object.assign(NYM.prototype, {
                 let rawBody = hiddenChat ? this._clRedactText().body : (n.body || '');
 
                 if (!hiddenChat && n.channelInfo && n.channelInfo.zapMessageId) {
-                    const enriched = this._enrichZapBody(n.channelInfo.zapMessageId, n.channelInfo.zapSats);
+                    const enriched = this._enrichZapBody(n.channelInfo.zapMessageId, n.channelInfo.zapSats, n.channelInfo.zapCoin);
                     if (enriched) rawBody = enriched;
                 }
 

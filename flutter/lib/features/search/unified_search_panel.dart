@@ -66,7 +66,7 @@ ChatView searchViewForKey(String key) => key.startsWith('pm-')
 void openSearchHit(ChatToolsReader read, String key, Message m) {
   final app = read(appStateProvider);
   final root = m.threadRoot ?? '';
-  final rootHere = root.isNotEmpty && threadRootLoaded(app.messages[key], root);
+  final rootHere = threadRootLoaded(app, key, root);
   final inThread = appThreadsEnabled && rootHere;
   final shown = (inThread
           ? threadRepliesFor(app, key, root)

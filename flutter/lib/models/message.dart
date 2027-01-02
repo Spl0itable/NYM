@@ -1,5 +1,6 @@
 import '../core/utils/bitchat_actions.dart';
 import '../core/utils/nym_utils.dart';
+import 'poll.dart';
 
 enum DeliveryStatus { sending, sent, delivered, read, failed }
 
@@ -116,6 +117,7 @@ class Message {
     this.names = const [],
     this.quoted = const [],
     this.heldTags = const [],
+    this.poll,
   })  : timestamp = timestamp ?? createdAt * 1000,
         readers = readers ?? <String, String>{};
 
@@ -124,6 +126,8 @@ class Message {
   List<String> quoted;
 
   List<List<String>> heldTags;
+
+  final Poll? poll;
 
   final List<String> names;
 

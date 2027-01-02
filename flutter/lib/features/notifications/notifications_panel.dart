@@ -715,6 +715,7 @@ class _NotificationRow extends ConsumerStatefulWidget {
   }) {
     final carried = entry.contextLabel;
     if (carried == 'PM thread') return tr('Private message thread');
+    if (carried == 'Zap') return tr('Zap');
     if (carried != null && carried.isNotEmpty) return carried;
     final route = entry.route ?? '';
     final inThread = (entry.threadRoot ?? '').isNotEmpty;

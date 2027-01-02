@@ -224,7 +224,8 @@
                     }
                 }
             }
-            return '';
+            const poll = typeof this._pollMessage === 'function' ? this._pollMessage(id) : null;
+            return poll ? poll._storageKey : '';
         },
 
         _findStoredMessage(id) {
@@ -239,7 +240,7 @@
                     }
                 }
             }
-            return null;
+            return typeof this._pollMessage === 'function' ? this._pollMessage(id) : null;
         },
 
         _profileNostrRefCard(pubkey) {
@@ -298,14 +299,16 @@
                 ? this.resolveDisplayNym(event.pubkey, rawNym)
                 : rawNym;
             const channelTag = Array.isArray(event.tags)
-                ? event.tags.find(t => Array.isArray(t) && (t[0] === 'g' || t[0] === 'd'))
+                ? event.tags.find(t => Array.isArray(t) && (t[0] === 'g' || (t[0] === 'd' && event.kind !== 30078)))
                 : null;
+            const pollText = typeof this._pollEventText === 'function' ? this._pollEventText(event) : '';
             return {
                 type: 'event',
                 id: event.id,
                 pubkey: event.pubkey,
                 author,
-                content: typeof event.content === 'string' ? event.content : '',
+                ...(pollText ? { poll: true } : {}),
+                content: pollText || (typeof event.content === 'string' ? event.content : ''),
                 created_at: event.created_at || 0,
                 eventKind: event.kind,
                 channel: channelTag && channelTag[1] ? `#${channelTag[1]}` : '',
@@ -371,6 +374,7 @@
                 case 7: return 'Reaction';
                 case 20000:
                 case 23333: return 'Channel message';
+                case 30078: return 'Poll';
                 case 30023: return 'Article';
                 case 1059:
                 case 1060: return 'Private message';
@@ -587,6 +591,11 @@
             }
 
             const key = this._conversationHolding(id);
+            const poll = key && typeof this._pollMessage === 'function' ? this._pollMessage(id) : null;
+            if (poll && typeof this.unifiedSearchJump === 'function') {
+                this.unifiedSearchJump(key, poll);
+                return;
+            }
             if (!key) {
                 if (/^[0-9a-f]{64}$/i.test(id) && typeof this.resolveNostrRef === 'function') {
                     this.resolveNostrRef(id).then((data) => {
@@ -608,7 +617,7 @@
 
         _nostrRefOrigin(data) {
             if (!data || data.type !== 'event' || !data.id) return '';
-            if (data.eventKind !== 20000 && data.eventKind !== 23333) return '';
+            if (data.eventKind !== 20000 && data.eventKind !== 23333 && !data.poll) return '';
             const name = String(data.channel || '').replace(/^#/, '');
             if (!name || typeof this.sanitizeChannelName !== 'function' || this.sanitizeChannelName(name) !== name) return '';
             return name;

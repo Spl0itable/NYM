@@ -171,6 +171,17 @@
     fill: var(--lightning);
 }
 
+.scruple-zap-badge {
+    border-color: rgb(from var(--scruple) r g b / 0.45);
+    background: rgb(from var(--scruple) r g b / 0.14);
+    color: var(--scruple);
+}
+
+.scruple-zap-badge .sc-icon {
+    width: 13px;
+    height: 13px;
+}
+
 .zap-modal .modal-content {
     max-width: 400px;
 }
@@ -1045,6 +1056,10 @@ body.theme-bitchat {
 .truncated-inner.truncated-expanded {
     max-height: none;
     overflow: visible;
+}
+
+.truncated-inner.poll-quote-rest:not(.truncated-expanded) {
+    display: none;
 }
 
 .read-more-btn {
@@ -5739,12 +5754,26 @@ body.chat-bubbles .kept-indicator-irc {
     --lightning: var(--primary);
 }
 
+.sc-card,
+.sc-chip {
+    --lightning: var(--scruple);
+}
+
 .ec-card .ln-card-pay {
     color: #021a0e;
 }
 
 body.light-mode .ec-card .ln-card-pay {
     color: #fff;
+}
+
+.sc-card .ln-card-icon {
+    background: none;
+}
+
+.sc-card .ln-card-icon svg {
+    width: 36px;
+    height: 36px;
 }
 
 .ln-pay-amount {

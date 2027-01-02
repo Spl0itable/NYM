@@ -89,6 +89,7 @@ import '../../features/messages/inline_network_image.dart';
 import '../../features/nymbot/nymbot_models.dart';
 import '../../features/pms/upload_activity.dart';
 import '../../features/polls/poll_create_modal.dart';
+import '../../features/polls/poll_quote.dart';
 import '../../features/shop/cosmetics.dart';
 import '../../features/translate/translate_languages.dart';
 import '../../features/translate/translate_service.dart';
@@ -724,7 +725,10 @@ class _ComposerState extends ConsumerState<Composer>
     final text = src != null && src.isEdited && src.content.isNotEmpty
         ? src.content
         : raw;
-    final content = app.shownTextFor(text, messageId);
+    final poll = ref.read(appStateProvider).polls[messageId];
+    final content = poll != null
+        ? PollQuote.ofPoll(poll)
+        : PollQuote.ofContent(text) ?? app.shownTextFor(text, messageId);
     _pendingQuoteId = messageId;
     _pendingQuoteRaw = text;
     _pendingQuotePubkey = pubkey;
@@ -2275,7 +2279,10 @@ class _ComposerState extends ConsumerState<Composer>
         : (_pendingQuote != null
             ? _QuotePreviewChip(
                 author: _pendingQuote!.author,
-                text: _quotePreviewText(_pendingQuote!.text),
+                text: _quotePreviewText(
+                    PollQuote.isQuote(_pendingQuote!.text)
+                        ? _pendingQuote!.text.split('\n').first
+                        : _pendingQuote!.text),
                 onClose: _clearQuote,
                 squareTop: _overlayActive,
               )

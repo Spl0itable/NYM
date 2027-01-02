@@ -604,6 +604,8 @@ class _MessagesListState extends ConsumerState<MessagesList> {
         for (final entry in unit.entries) {
           indexById[entry.message.id] = revIndex;
         }
+      } else if (unit is _PollUnit) {
+        indexById[unit.poll.id] = revIndex;
       }
       final unitId = _unitIdOf(unit);
       indexByUnit[unitId] = revIndex;
@@ -636,10 +638,18 @@ class _MessagesListState extends ConsumerState<MessagesList> {
     for (var f = units.length - 1, k = 0;
         f >= 0 && k <= prev.offset;
         f--, k++) {
-      if (_unitIdOf(units[f]) == newest) return prev.offset - k;
+      if (_unitIdOf(units[f]) != newest) continue;
+      return k > 0 && _split(prev.units.last, units[f])
+          ? _slotReserve
+          : prev.offset - k;
     }
     return _slotReserve;
   }
+
+  bool _split(_RenderUnit was, _RenderUnit now) =>
+      was is _GroupUnit &&
+      now is _GroupUnit &&
+      !now.entries.any((e) => e.message.id == was.entries.last.message.id);
 
   bool _sameSlot(_UnitsBuild a, _UnitsBuild b, int index) {
     if (a.dayStarts.contains(index) != b.dayStarts.contains(index)) {
@@ -1046,7 +1056,12 @@ class _MessagesListState extends ConsumerState<MessagesList> {
                           final Key unitKey = ValueKey(unitId);
                           if (unit is _PollUnit) {
                             child = MessageSelection.plain(mouse,
-                                PollCard(poll: unit.poll, settings: settings));
+                                PollCard(
+                                    poll: unit.poll,
+                                    settings: settings,
+                                    onReactionPicker: (msg) =>
+                                        showReactionPicker(
+                                            this.context, ref, msg)));
                           } else {
                             final group = unit as _GroupUnit;
                             // Reuse the cached widget when inputs are unchanged; the picker captures the State's stable context.

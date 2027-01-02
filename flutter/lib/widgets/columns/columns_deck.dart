@@ -2102,6 +2102,8 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
       for (final e in groups[f].entries) {
         indexById[e.message.id] = revIndex;
       }
+      final poll = groups[f].poll;
+      if (poll != null) indexById[poll.id] = revIndex;
       final unit = groups[f].id;
       indexByUnit[unit] = revIndex;
       unitByIndex[revIndex] = unit;
@@ -2133,10 +2135,17 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
     for (var f = groups.length - 1, k = 0;
         f >= 0 && k <= prev.offset;
         f--, k++) {
-      if (groups[f].id == newest) return prev.offset - k;
+      if (groups[f].id != newest) continue;
+      return k > 0 && _split(prev.groups.last, groups[f])
+          ? _slotReserve
+          : prev.offset - k;
     }
     return _slotReserve;
   }
+
+  bool _split(_ColumnUnit was, _ColumnUnit now) =>
+      was.entries.isNotEmpty &&
+      !now.entries.any((e) => e.message.id == was.entries.last.message.id);
 
   double _bottomAlignment(int index) => index == 0 || _viewportHeight <= 0
       ? 0
@@ -2468,7 +2477,11 @@ class _DeckColumnState extends ConsumerState<_DeckColumn> {
                                       ? PollCard(
                                           poll: poll,
                                           settings: settings,
-                                          columnsMode: true)
+                                          columnsMode: true,
+                                          scrollKey: widget.desc.storageKey,
+                                          onReactionPicker: (msg) =>
+                                              showReactionPicker(
+                                                  this.context, ref, msg))
                                       : MessageGroup(
                                       entries: entries,
                                       settings: settings,

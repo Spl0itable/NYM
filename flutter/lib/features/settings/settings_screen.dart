@@ -67,7 +67,7 @@ import '../messages/avif_guard.dart'
 import '../messages/format/message_content.dart' show InlineEmojiText;
 import '../messages/inline_network_image.dart' show InlineNetworkImage;
 import '../identity/modal_chrome.dart';
-import '../ecash/ecash_service.dart';
+import '../ecash/scruple_service.dart';
 import '../ecash/ecash_sheet.dart';
 import '../identity/dead_switch_modal.dart';
 import '../identity/duress_settings_modal.dart';
@@ -3088,7 +3088,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final built = buildDeletePurge(ref);
     final purge = built.purge;
     final counts = await purge.plan();
-    final pocket = await ref.read(ecashProvider).leaveLine();
+    final pocket = await pocketLeaveLine(ref);
     if (!mounted) return;
     final plan =
         DeleteAccountPlan(usable: counts.usable, blocked: counts.blocked);

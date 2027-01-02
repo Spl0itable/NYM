@@ -22,6 +22,8 @@ import 'format/message_content.dart';
 import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/common/nym_label.dart';
 import '../i18n/i18n.dart';
+import '../polls/poll_logic.dart';
+import '../polls/poll_quote.dart';
 
 class NostrRefCardData {
   const NostrRefCardData({
@@ -34,6 +36,7 @@ class NostrRefCardData {
     this.createdAt = 0,
     this.eventKind = 0,
     this.local = false,
+    this.poll = false,
     this.quoted = const <String>[],
     this.people = const <String>[],
   });
@@ -56,10 +59,12 @@ class NostrRefCardData {
 
   String get origin {
     if (kind != NostrRefKind.event || id.isEmpty) return '';
-    if (eventKind != 20000 && eventKind != 23333) return '';
+    if (eventKind != 20000 && eventKind != 23333 && !poll) return '';
     final name = channel.startsWith('#') ? channel.substring(1) : channel;
     return isValidChannelTag(name) ? name : '';
   }
+
+  final bool poll;
 
   final List<String> quoted;
 
@@ -129,27 +134,31 @@ class NostrRefResolver {
     for (final list in state.messages.values) {
       for (final m in list) {
         if (m.id != ref.id && m.nymMessageId != ref.id) continue;
-        return NostrRefCardData(
-          kind: NostrRefKind.event,
-          id: m.id,
-          pubkey: m.pubkey,
-          author: m.author,
-          body: m.content,
-          channel: m.geohash != null && m.geohash!.isNotEmpty
-              ? '#${m.geohash}'
-              : (m.channel != null && m.channel!.isNotEmpty
-                  ? '#${m.channel}'
-                  : ''),
-          createdAt: m.createdAt,
-          eventKind: m.eventKind,
-          local: true,
-          quoted: m.quoted,
-          people: m.people,
-        );
+        return _held(m);
       }
     }
-    return null;
+    final poll = state.pollMessage(ref.id);
+    return poll == null ? null : _held(poll);
   }
+
+  NostrRefCardData _held(Message m) => NostrRefCardData(
+        kind: NostrRefKind.event,
+        id: m.id,
+        pubkey: m.pubkey,
+        author: m.author,
+        body: m.content,
+        channel: m.geohash != null && m.geohash!.isNotEmpty
+            ? '#${m.geohash}'
+            : (m.channel != null && m.channel!.isNotEmpty
+                ? '#${m.channel}'
+                : ''),
+        createdAt: m.createdAt,
+        eventKind: m.eventKind,
+        local: true,
+        poll: m.poll != null,
+        quoted: m.quoted,
+        people: m.people,
+      );
 
   Future<NostrRefCardData?> _fetch(NostrRef ref) async {
     final NostrFilter filter;
@@ -199,13 +208,17 @@ class NostrRefResolver {
     final author = !isPlaceholderNym(nymTag)
         ? receivedNymBase(nymTag, event.pubkey)
         : pickDisplayNym(stored?.nym, getNymFromPubkey('nym', event.pubkey));
-    final channelTag = event.tagValue('g') ?? event.tagValue('d');
+    final poll =
+        PollLogic.isPollEvent(event) ? PollLogic.parsePoll(event) : null;
+    final channelTag =
+        poll?.geohash ?? event.tagValue('g') ?? event.tagValue('d');
     return NostrRefCardData(
       kind: NostrRefKind.event,
       id: event.id,
       pubkey: event.pubkey,
       author: author,
-      body: event.content,
+      body: poll == null ? event.content : PollQuote.ofPoll(poll),
+      poll: poll != null,
       channel: isValidChannelTag(channelTag) ? '#$channelTag' : '',
       createdAt: event.createdAt,
       eventKind: event.kind,
@@ -417,7 +430,9 @@ class _NostrRefCardState extends ConsumerState<NostrRefCard> {
         Text(
           data.kind == NostrRefKind.profile
               ? tr('Profile')
-              : nostrRefKindLabel(data.eventKind),
+              : data.poll
+                  ? tr('Poll')
+                  : nostrRefKindLabel(data.eventKind),
           style: TextStyle(color: c.textDim, fontSize: 10, letterSpacing: 0.3),
         ),
         if (data.createdAt > 0) ...[

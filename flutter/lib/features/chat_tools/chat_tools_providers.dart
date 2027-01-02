@@ -7,6 +7,7 @@ import '../../state/nostr_controller.dart';
 import '../../state/settings_provider.dart';
 import '../i18n/i18n.dart';
 import '../mesh/mesh_controller.dart';
+import '../polls/poll_quote.dart';
 import '../toasts/toast_center.dart';
 import 'chat_tools_service.dart';
 
@@ -36,6 +37,8 @@ class KeyValueChatToolsPrefs implements ChatToolsPrefs {
       if (m.id == id || m.nymMessageId == id) return (msg: m, key: e.key);
     }
   }
+  final poll = s.pollMessage(id);
+  if (poll != null) return (msg: poll, key: PollMessage.keyOf(poll.poll!));
   return null;
 }
 

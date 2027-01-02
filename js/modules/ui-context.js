@@ -879,7 +879,7 @@ Object.assign(NYM.prototype, {
         const editOption = document.getElementById('ctxEditMessage');
         const laneOff = !!(messageId && typeof this._anonLaneMsg === 'function' && this._anonLaneMsg(messageId));
         if (pubkey === this.pubkey && messageId && content && !laneOff) {
-            editOption.style.display = 'block';
+            editOption.style.display = this.polls instanceof Map && this.polls.has(messageId) ? 'none' : 'block';
         } else {
             editOption.style.display = 'none';
         }

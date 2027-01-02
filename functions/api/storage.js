@@ -1272,15 +1272,18 @@ function archiveRowName(row) {
   };
   return archiveCleanChannel(ev.kind === 23333 ? tag("d") : (tag("g") || tag("d")));
 }
+const POLL_BACKFILL_MAX = 500;
+
+function archiveRowTime(r) {
+  if (typeof r.created_at === "number") return r.created_at;
+  try { return Number(JSON.parse(r.json).created_at) || 0; } catch (e) { return 0; }
+}
+
 function archiveRowsMerged(rows, extra, limit) {
   if (!extra.length) return rows;
   var seen = new Set(rows.map(function (r) { return r.id; }));
-  var at = function (r) {
-    if (typeof r.created_at === "number") return r.created_at;
-    try { return Number(JSON.parse(r.json).created_at) || 0; } catch (e) { return 0; }
-  };
   var all = rows.concat(extra.filter(function (r) { return !seen.has(r.id); }))
-    .map(function (r) { return { r: r, t: at(r) }; });
+    .map(function (r) { return { r: r, t: archiveRowTime(r) }; });
   all.sort(function (a, b) { return b.t - a.t; });
   return all.slice(0, limit).map(function (x) { return x.r; });
 }
@@ -1924,6 +1927,19 @@ async function handleChannelAction(context, body) {
         rows = archiveRowsMerged(rows, legacyOwn, isSingle ? 500 : 1500);
       } catch (e) { archiveFailed = true; }
     }
+    if (rows.length >= (isSingle ? 500 : 1500) && !reqAuthors.length) {
+      var pollKeys = reqChannels.filter(function (k) { return k !== "nym-vouches" && k !== "nym-pq"; });
+      if (pollKeys.length) {
+        try {
+          var pollRows = (await replica(env.DB_CHANNELS).prepare(
+            "SELECT id, kind, pubkey, json, stored_at FROM events WHERE channel IN (" + pollKeys.map(function () { return "?"; }).join(",") + ")"
+            + " AND kind = 30078 AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC LIMIT " + POLL_BACKFILL_MAX
+          ).bind(...pollKeys, floorSec, archiveRowTime(rows[rows.length - 1])).all()).results || [];
+          var heldIds = new Set(rows.map(function (r) { return r.id; }));
+          rows = rows.concat(pollRows.filter(function (r) { return !heldIds.has(r.id); }));
+        } catch (e) { archiveFailed = true; }
+      }
+    }
     rows = rows.filter(function (r) { return !archivedBlobRow(r) && !archivedBridgeRow(r); });
     var gateC = await filterSet(env);
     if (gateC.n) rows = rows.filter(function (r) { return !rowHit(gateC, r); });
@@ -2492,9 +2508,21 @@ function zapBolt11Msats(invoice) {
   return msats > 0n ? msats : null;
 }
 
+var ZAP_SCRUPLE_KIND = 9322;
+
+function zapScrupleTipOk(ev, nowS) {
+  if (!zapSignedEventOk(ev, ZAP_SCRUPLE_KIND, nowS)) return false;
+  var hex = /^[0-9a-f]{64}$/;
+  var token = zapTagValue(ev.tags, "scash");
+  return !!token && token.length <= 4096 && /^scashA[A-Za-z0-9_-]+$/.test(token)
+    && hex.test(zapTagValue(ev.tags, "salt") || "") && hex.test(zapTagValue(ev.tags, "u") || "")
+    && hex.test(zapTagValue(ev.tags, "p") || "") && hex.test(zapTagValue(ev.tags, "e") || "");
+}
+
 function zapIsValidReceipt(ev, nowMs) {
   try {
     var nowS = Math.floor((nowMs || Date.now()) / 1000);
+    if (ev && ev.kind === ZAP_SCRUPLE_KIND) return zapScrupleTipOk(ev, nowS);
     if (!zapSignedEventOk(ev, 9735, nowS)) return false;
     var desc = zapTagValue(ev.tags, "description");
     if (!desc || desc.length > ZAP_REQUEST_MAX) return false;
@@ -2671,6 +2699,7 @@ function zapRequestPubkey(ev) {
 async function zapReceiptSignerOk(context, ev, providers) {
   var signer = typeof ev.pubkey === "string" ? ev.pubkey.toLowerCase() : "";
   if (!signer) return false;
+  if (ev.kind === ZAP_SCRUPLE_KIND) return true;
   if (signer === zapRequestPubkey(ev)) return true;
   var recipient = zapTagValue(ev.tags, "p");
   if (!recipient) return false;
@@ -2710,7 +2739,11 @@ function zapScopeFromDescription(ev) {
   var req;
   try { req = JSON.parse(d[1]); } catch (e) { return null; }
   if (!req || !Array.isArray(req.tags)) return null;
-  var k = req.tags.find(function (t) { return Array.isArray(t) && t[0] === "k"; });
+  return zapScopeOfKind(req.tags);
+}
+
+function zapScopeOfKind(tags) {
+  var k = tags.find(function (t) { return Array.isArray(t) && t[0] === "k"; });
   if (!k || typeof k[1] !== "string") return null;
   if (k[1] === "20000" || k[1] === "23333") return "channel";
   if (k[1] === "1059") return "pm";
@@ -2727,7 +2760,7 @@ function zapRecipientPubkey(ev) {
 }
 
 function zapClassify(ev) {
-  var scope = zapScopeFromDescription(ev);
+  var scope = ev.kind === ZAP_SCRUPLE_KIND ? zapScopeOfKind(ev.tags) : zapScopeFromDescription(ev);
   if (!scope) return null;
   var targetId = scope === "profile" ? zapRecipientPubkey(ev) : zapTargetId(ev);
   if (!targetId) return null;

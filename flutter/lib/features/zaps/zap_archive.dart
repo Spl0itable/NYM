@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../../core/constants/event_kinds.dart';
 import '../../core/crypto/schnorr.dart' as schnorr;
 import '../../models/message.dart';
 import '../../models/nostr_event.dart';
@@ -97,6 +98,13 @@ class ZapArchive {
 
   /// Archive scope from the receipt's zap-request `k` tag, or null if absent or not archived.
   static String? scopeFor(NostrEvent event) {
+    if (event.kind == EventKind.scrupleTip) {
+      return switch (event.tagValue('k')) {
+        '20000' || '23333' => 'channel',
+        '1059' => 'pm',
+        _ => null,
+      };
+    }
     final description = event.tagValue('description');
     if (description == null || description.isEmpty) return null;
     try {
@@ -122,7 +130,8 @@ class ZapArchive {
   /// Queues a bolt11-bearing receipt for `zap-put`; skips unarchivable scopes, missing `e` tags and repeats.
   void archive(NostrEvent event) {
     if (_disposed) return;
-    if (event.kind != 9735 || event.id.isEmpty) return;
+    if (event.kind != 9735 && event.kind != EventKind.scrupleTip) return;
+    if (event.id.isEmpty) return;
     final scope = scopeFor(event);
     if (scope == null) return;
     // Channel/pm zaps key on the zapped event id; profile zaps are keyed on the recipient server-side.

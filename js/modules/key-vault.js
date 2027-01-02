@@ -27,7 +27,7 @@ Object.assign(NYM.prototype, {
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const name = localStorage.key(i);
-        if (name && (this._VAULT_EXTRA_PREFIXES.some(p => name.startsWith(p)) || /^nym_(botanon|ecash|nwc)_[0-9a-f]{64}$/.test(name))) names.push(name);
+        if (name && (this._VAULT_EXTRA_PREFIXES.some(p => name.startsWith(p)) || /^nym_(botanon|ecash|scruple|nwc)_[0-9a-f]{64}$/.test(name))) names.push(name);
       }
     } catch (e) {}
     return names;

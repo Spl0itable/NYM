@@ -15,7 +15,7 @@ class SpamFilter {
 
   static final RegExp _rxLnInvoice =
       RegExp(r'^ln(bc|tb|ts)', caseSensitive: false);
-  static final RegExp _rxCashu = RegExp(r'^cashu', caseSensitive: false);
+  static final RegExp _rxCashu = RegExp(r'^(cashu|scash)', caseSensitive: false);
   static final RegExp _rxNostrBech = RegExp(
       r'^(npub|nsec|note|nevent|naddr|nprofile)1[a-z0-9]+$',
       caseSensitive: false);

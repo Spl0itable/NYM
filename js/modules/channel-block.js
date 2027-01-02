@@ -10,7 +10,7 @@
     const MAX_HOST = 253;
     const KINDS = Object.freeze({
         always: Object.freeze([20000, 20001, 23333, 24420, 24421]),
-        channelTagged: Object.freeze([5, 7, 9735]),
+        channelTagged: Object.freeze([5, 7, 9735, 9322]),
         channelTags: Object.freeze(['20000', '23333']),
         typed: Object.freeze({ kind: 30078, types: Object.freeze(['nym-poll', 'nym-poll-vote', 'nym-presence']) })
     });

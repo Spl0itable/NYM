@@ -53,7 +53,7 @@ Object.assign(NYM.prototype, {
         if (!this._getApiHost || !this._getApiHost()) {
             const subId = 'zap-bf-' + Math.random().toString(36).slice(2, 9);
             try {
-                this.sendToRelay(["REQ", subId, { kinds: [9735], "#e": ids, limit: 500 }]);
+                this.sendToRelay(["REQ", subId, { kinds: [9735, 9322], "#e": ids, limit: 500 }]);
                 setTimeout(() => { try { this.sendToRelay(["CLOSE", subId]); } catch (_) { } }, 10000);
             } catch (_) { }
         }
@@ -76,7 +76,7 @@ Object.assign(NYM.prototype, {
             if (!this._zapArchivedIds) this._zapArchivedIds = new Set();
             for (const ev of verified) {
                 this._zapArchivedIds.add(ev.id);
-                try { this.handleZapReceipt(ev); } catch (_) { }
+                try { if (ev.kind === 9322) this.handleScrupleTip(ev); else this.handleZapReceipt(ev); } catch (_) { }
             }
         } catch (_) { }
     },
@@ -139,6 +139,11 @@ Object.assign(NYM.prototype, {
             const targetId = eTag && eTag[1];
             if (!targetId || !this._isNostrHex64(targetId)) return;
         }
+        this._zapArchivePush(event);
+    },
+
+    _zapArchivePush(event) {
+        if (!event || typeof event.id !== 'string' || !this.pubkey || !this._getApiHost || !this._getApiHost()) return;
         if (!this._zapArchivedIds) this._zapArchivedIds = new Set();
         if (this._zapArchivedIds.has(event.id) || this._zapIsKnown(event.id)) return;
         this._zapArchivedIds.add(event.id);
@@ -423,12 +428,14 @@ Object.assign(NYM.prototype, {
     },
 
     _zapWithoutLightning(messageId, pubkey, nym) {
-        return typeof this.openEcashZap === 'function' && this.openEcashZap(messageId, pubkey, nym);
+        return typeof this.openPocketZap === 'function' && this.openPocketZap(messageId, pubkey, nym);
     },
 
     _zapEcashChoice(pubkey) {
         const btn = document.getElementById('zapEcashBtn');
         if (btn) btn.classList.toggle('nm-hidden', !(pubkey && typeof this.ecashCanZap === 'function' && this.ecashCanZap(pubkey) && this._ecashView().ready));
+        const sc = document.getElementById('zapScrupleBtn');
+        if (sc) sc.classList.toggle('nm-hidden', !(pubkey && typeof this.scrupleCanZap === 'function' && this.scrupleCanZap(pubkey) && this._scrupleView().ready));
     },
 
     showZapModal(messageId, recipientPubkey, recipientNym) {
@@ -1607,10 +1614,10 @@ Object.assign(NYM.prototype, {
         }).catch(() => { });
     },
 
-    _announceProfileZap(zapperPubkey, amount, id, ts, verified) {
+    _announceProfileZap(zapperPubkey, amount, id, ts, verified, scruple) {
         const zapperNym = this.getNymFromPubkey(zapperPubkey);
         const sats = this.abbreviateNumber ? this.abbreviateNumber(amount) : String(amount);
-        const body = `⚡ zapped ${sats} sats to your profile${verified ? '' : ' (unverified)'}`;
+        const body = scruple ? this._vt('zapped you {amount}', { amount }) : `⚡ zapped ${sats} sats to your profile${verified ? '' : ' (unverified)'}`;
         const channelInfo = {
             type: 'reaction',
             id,
@@ -1620,12 +1627,13 @@ Object.assign(NYM.prototype, {
             sourceType: 'pm',
             sourcePubkey: zapperPubkey
         };
+        if (scruple) channelInfo.zapCoin = 'scruple';
         const isHistorical = (Date.now() - ts) > 10000;
         if (isHistorical) this._addNotificationToHistory(zapperNym, body, channelInfo, ts);
         else this.showNotification(zapperNym, body, channelInfo, ts);
     },
 
-    _notifyZapToOurMessage(messageId, amount, zapperPubkey, event) {
+    _notifyZapToOurMessage(messageId, amount, zapperPubkey, event, scruple) {
         const zapperNym = this.getNymFromPubkey(zapperPubkey);
         const ts = (event && event.created_at ? event.created_at * 1000 : Date.now());
         const NV = window.NymNotifyView;
@@ -1696,14 +1704,17 @@ Object.assign(NYM.prototype, {
 
         if (msgPreview && window.NymFormat && typeof window.NymFormat.stripForPreview === 'function') msgPreview = window.NymFormat.stripForPreview(msgPreview);
         if (msgPreview && msgPreview.length > 80) msgPreview = msgPreview.slice(0, 80) + '…';
-        const sats = this.abbreviateNumber ? this.abbreviateNumber(amount) : String(amount);
-        const body = msgPreview
+        const sats = scruple ? String(amount) : this.abbreviateNumber ? this.abbreviateNumber(amount) : String(amount);
+        const body = scruple
+            ? (msgPreview ? this._vt('zapped {amount} to: "{text}"', { amount, text: msgPreview }) : this._vt('zapped {amount} to your message', { amount }))
+            : msgPreview
             ? `⚡ zapped ${sats} sats to: "${msgPreview}"`
             : `⚡ zapped ${sats} sats to your message`;
 
         // Lets the modal re-render the body once the zapped message arrives.
         channelInfo.zapMessageId = messageId;
         channelInfo.zapSats = sats;
+        if (scruple) channelInfo.zapCoin = 'scruple';
 
         if (!msgPreview) this._fetchZappedMessage(messageId);
 
@@ -2012,10 +2023,10 @@ Object.assign(NYM.prototype, {
         }
     },
 
-    _playZapBurst(messageId) {
+    _playZapBurst(messageId, scruple) {
         const messageEl = document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
         if (!messageEl) return;
-        const badge = messageEl.querySelector('.zap-badge');
+        const badge = messageEl.querySelector(scruple ? '.scruple-zap-badge' : '.zap-badge:not(.scruple-zap-badge)');
         if (!badge) return;
         const rect = badge.getBoundingClientRect();
         if (!rect.width && !rect.height) return;
@@ -2023,13 +2034,13 @@ Object.assign(NYM.prototype, {
         const cy = rect.top + rect.height / 2;
 
         const flash = document.createElement('div');
-        flash.className = 'zap-burst';
+        flash.className = scruple ? 'zap-burst scruple-burst' : 'zap-burst';
         flash.style.left = cx + 'px';
         flash.style.top = cy + 'px';
-        flash.innerHTML = `<svg viewBox="0 0 24 24"><path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z"/></svg>`;
+        flash.innerHTML = scruple ? window.NymScrupleToken.ICON : `<svg viewBox="0 0 24 24"><path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z"/></svg>`;
 
         const bolts = document.createElement('div');
-        bolts.className = 'zap-burst-bolts';
+        bolts.className = scruple ? 'zap-burst-bolts scruple-burst' : 'zap-burst-bolts';
         bolts.style.left = cx + 'px';
         bolts.style.top = cy + 'px';
         const boltCount = 9;
@@ -2084,10 +2095,7 @@ Object.assign(NYM.prototype, {
             else messageEl.appendChild(reactionsRow);
         }
 
-        const existingZap = reactionsRow.querySelector('.zap-badge');
-        if (existingZap) {
-            existingZap.remove();
-        }
+        reactionsRow.querySelectorAll('.zap-badge').forEach((el) => el.remove());
         const existingZapBtn = reactionsRow.querySelector('.add-zap-btn');
         if (existingZapBtn) {
             existingZapBtn.remove();
@@ -2100,6 +2108,9 @@ Object.assign(NYM.prototype, {
                 zapAmounts.set(zapper, amount);
             });
         }
+        const scrupleBadge = typeof this._scrupleBadge === 'function' ? this._scrupleBadge(messageZaps) : null;
+        let lastBadge = scrupleBadge;
+        if (scrupleBadge) reactionsRow.insertBefore(scrupleBadge, reactionsRow.firstChild);
         if (zapAmounts.size > 0) {
             let totalZaps = 0;
             zapAmounts.forEach(amount => {
@@ -2123,7 +2134,10 @@ Object.assign(NYM.prototype, {
             zapBadge.title = zapTitle;
 
             reactionsRow.insertBefore(zapBadge, reactionsRow.firstChild);
+            if (!lastBadge) lastBadge = zapBadge;
+        }
 
+        if (lastBadge) {
             const pubkey = messageEl.dataset.pubkey;
             if (pubkey && !this._zapAnonLane(messageId)) {
                 const addZapBtn = document.createElement('span');
@@ -2140,7 +2154,7 @@ Object.assign(NYM.prototype, {
                     await this.handleQuickZap(messageId, pubkey, messageEl);
                 };
 
-                reactionsRow.insertBefore(addZapBtn, zapBadge.nextSibling);
+                reactionsRow.insertBefore(addZapBtn, lastBadge.nextSibling);
             }
         }
 

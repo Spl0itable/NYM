@@ -9,6 +9,7 @@ PODS:
   - FMDB/SQLCipher (2.7.12):
     - FMDB/Core
     - SQLCipher (~> 4.6)
+  - NymScruple (1.0.0)
   - NymTor (1.0.0):
     - Flutter
   - sqflite_sqlcipher (0.0.1):
@@ -25,6 +26,7 @@ DEPENDENCIES:
   - coinlib_flutter (from `.symlinks/plugins/coinlib_flutter/darwin`)
   - Flutter (from `Flutter`)
   - flutter_secure_storage (from `.symlinks/plugins/flutter_secure_storage/ios`)
+  - NymScruple (from `NymScruple`)
   - NymTor (from `NymTor`)
   - sqflite_sqlcipher (from `.symlinks/plugins/sqflite_sqlcipher/ios`)
 
@@ -40,6 +42,8 @@ EXTERNAL SOURCES:
     :path: Flutter
   flutter_secure_storage:
     :path: ".symlinks/plugins/flutter_secure_storage/ios"
+  NymScruple:
+    :path: NymScruple
   NymTor:
     :path: NymTor
   sqflite_sqlcipher:
@@ -50,10 +54,11 @@ SPEC CHECKSUMS:
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
   flutter_secure_storage: 1ed9476fba7e7a782b22888f956cce43e2c62f13
   FMDB: 728731dd336af3936ce00f91d9d8495f5718a0e6
+  NymScruple: c5d19e70e97e318e44a63c50355b5680e6e1276c
   NymTor: 22aa9b5b701072cab6aa52fc9ec8d2523ad24599
   sqflite_sqlcipher: 8e5bdaae6b2c254f8a277a564f07bc4e2a8642a3
   SQLCipher: eb79c64049cb002b4e9fcb30edb7979bf4706dfc
 
-PODFILE CHECKSUM: 73a947395ae89382f64e938f83728552b0a77566
+PODFILE CHECKSUM: df501ba816c80c66e204d9d29fe0442d69b1b8f6
 
 COCOAPODS: 1.16.2

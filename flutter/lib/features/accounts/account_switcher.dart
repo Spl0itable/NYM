@@ -14,7 +14,7 @@ import '../../widgets/common/app_dialog.dart';
 import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/common/nym_label.dart';
 import '../../widgets/nym_icons.dart';
-import '../ecash/ecash_service.dart';
+import '../ecash/scruple_service.dart';
 import '../i18n/i18n.dart';
 import '../identity/modal_chrome.dart';
 import '../toasts/toast_center.dart';
@@ -286,7 +286,7 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
     if (api == null) return;
     final nsec = await _nsecFor(a);
     final pocket = a.id == api.changes.value.active
-        ? await ref.read(ecashProvider).leaveLine()
+        ? await pocketLeaveLine(ref)
         : '';
     if (!mounted) return;
     final index = api.changes.value;
@@ -307,7 +307,7 @@ class _AccountSwitcherPanelState extends ConsumerState<AccountSwitcherPanel> {
   Future<void> _logoutAll() async {
     final api = _api;
     if (api == null) return;
-    final pocket = await ref.read(ecashProvider).leaveLine();
+    final pocket = await pocketLeaveLine(ref);
     if (!mounted) return;
     final ok = await showAppConfirm(
       context,

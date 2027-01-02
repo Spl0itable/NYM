@@ -40,7 +40,8 @@
                     }
                 }
             }
-            return null;
+            const poll = typeof this._pollMessage === 'function' ? this._pollMessage(id) : null;
+            return poll ? { msg: poll, key: poll._storageKey } : null;
         },
 
         _ctSurfaceForKey(key) {

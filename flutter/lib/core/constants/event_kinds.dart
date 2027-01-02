@@ -60,6 +60,10 @@ class EventKind {
 
   static const int zapReceipt = 9735;
 
+  static const int scrupleTip = 9322;
+
+  static const int scrupleConfig = 10022;
+
   /// Gift-wrapped typing and receipt rumors, kept off kind 14 so other clients don't show blank DMs.
   static const int nymReceiptRumor = 69420;
 

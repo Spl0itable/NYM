@@ -35,6 +35,11 @@ Each released version corresponds to a tag on
   groups, even over the mesh with no internet. Top it up and cash it out over
   Lightning. You choose the mint that holds the money, and 12 words bring the
   pocket back on a new device.
+- Scruple in the ecash pocket: when you set up the pocket, choose Bitcoin or
+  Scruple (XSL), or open both. Send Scruple in private chats and groups, also
+  over the mesh with no internet, and claim it from a card in the chat. Top up
+  and cash out with a Scruple transaction. 24 words bring it back on a new
+  device. Scruple ecash is new and outside experts haven't checked it yet.
 - Backup file: export your profile, friends, settings, channels, folders and
   saved messages to one password-protected file, and import it under any key, in
   the app or in a browser.
@@ -43,7 +48,11 @@ Each released version corresponds to a tag on
   devices, encrypted.
 - Zap with ecash: a private zap that nobody else sees. It also works for people
   without a Lightning address, and over the mesh.
-- A Wallet button in the main menu for both.
+- Zap with Scruple, shown with the Scruple icon instead of the bolt. In
+  channels, people can choose to receive Scruple zaps that everyone sees.
+- A Wallet button in the main menu for your wallet and your pockets.
+- Polls in channels work like any other message: react, reply, reply in a thread,
+  forward, save and delete them from the same buttons and menu.
 - Decoy Traffic: sends fake messages at random times, online and on the mesh,
   so it's harder to tell when you are really writing. Some of the online ones
   go to the relays, like real private messages. Off by default.
@@ -136,6 +145,14 @@ Each released version corresponds to a tag on
   theme. The columns picker shows channels and people in their own colours.
 
 ### Fixed
+- Polls posted in a channel while you were away now show up when you open it,
+  with their votes.
+- Quoting a poll shows only its question, with "Read more" for the choices, and
+  tapping the quote takes you to the poll.
+- In the web app, tapping a quote or scrolling back no longer throws you to the
+  newest message when your own messages are on the way.
+- The chat no longer goes blank for a moment when a late message lands inside a
+  long run of messages from one person.
 - A shop item you paid for unlocks even if you close the payment window before
   the payment is noticed. It used to wait for the app to restart.
 - Photos and videos no longer carry hidden details such as where they were

@@ -308,6 +308,8 @@ function sanitizeChannelKey(name) {
 }
 
 const RX_GEOHASH_KEY = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/;
+const CHANNEL_POLL_TOPICS = new Set(['nym-poll', 'nym-poll-vote']);
+const RECORD_CHANNEL_KEYS = new Set(['nym-vouches', 'nym-pq']);
 
 function channelKeyFor(kind, getTag) {
   if (kind === 20000) {
@@ -321,7 +323,8 @@ function channelKeyFor(kind, getTag) {
   const g = getTag('g');
   if (g) {
     const key = sanitizeChannelKey(g);
-    return RX_GEOHASH_KEY.test(key) ? key : '';
+    if (RX_GEOHASH_KEY.test(key)) return key;
+    return kind === 30078 && CHANNEL_POLL_TOPICS.has(getTag('t')) && !RECORD_CHANNEL_KEYS.has(key) ? key : '';
   }
   return sanitizeChannelKey(getTag('d'));
 }
@@ -1571,7 +1574,7 @@ export async function onRequest(context) {
     if (trimmed.length < 6) return 0;
     if (trimmed.includes('://') || trimmed.startsWith('www.')) return 0;
     if (/^ln(bc|tb|ts)/i.test(trimmed)) return 0;
-    if (/^cashu/i.test(trimmed)) return 0;
+    if (/^(cashu|scash)/i.test(trimmed)) return 0;
     if (/^(npub|nsec|note|nevent|naddr|nprofile)1[a-z0-9]+$/i.test(trimmed)) return 0;
     if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return 0;
     if (trimmed.includes('```') || trimmed.includes('`')) return 0;

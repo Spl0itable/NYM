@@ -800,6 +800,10 @@ Object.assign(NYM.prototype, {
             this.handleDeletionEvent(event);
         } else if (event.kind === 9735) {
             this.handleZapReceipt(event);
+        } else if (event.kind === 9322) {
+            this.handleScrupleTip(event);
+        } else if (event.kind === 10022) {
+            this.handleScrupleConfig(event);
         } else if (event.kind === 1059) {
             this._enqueueGiftWrapDM(event);
         } else if (event.kind === 10000) {
@@ -1020,7 +1024,7 @@ Object.assign(NYM.prototype, {
     _pointsAtDroppedBlob(ev) {
         const ids = this._blobDroppedIds;
         if (!ids || !ids.size || !ev || !Array.isArray(ev.tags)) return false;
-        if (ev.kind !== 7 && ev.kind !== 9735 && ev.kind !== 20000 && ev.kind !== 23333) return false;
+        if (ev.kind !== 7 && ev.kind !== 9735 && ev.kind !== 9322 && ev.kind !== 20000 && ev.kind !== 23333) return false;
         return ev.tags.some((t) => Array.isArray(t) && t[0] === 'e' && ids.has(t[1]));
     },
 
@@ -1054,7 +1058,7 @@ Object.assign(NYM.prototype, {
 
         if (trimmed.includes('://') || trimmed.startsWith('www.')) return false;
         if (/^ln(bc|tb|ts)/i.test(trimmed)) return false;
-        if (/^cashu/i.test(trimmed)) return false;
+        if (/^(cashu|scash)/i.test(trimmed)) return false;
         if (/^(npub|nsec|note|nevent|naddr|nprofile)1[a-z0-9]+$/i.test(trimmed)) return false;
         if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return false;
         if (trimmed.includes('```') || trimmed.includes('`')) return false;
@@ -2674,6 +2678,7 @@ Object.assign(NYM.prototype, {
                     }
                 }
             }
+            if (!channelName && this.polls instanceof Map && this.polls.has(messageId)) channelName = this.polls.get(messageId).geohash;
             if (channelName) {
                 this._storageApiRequest('channel-delete', { channel: channelName, deletionEvent }, false).catch(() => { });
             }
@@ -2697,9 +2702,12 @@ Object.assign(NYM.prototype, {
             if (claim && claim.pubkey !== this.pubkey) return;
             const createdAt = Math.floor(Date.now() / 1000);
             const tags = [['e', messageId]];
+            const poll = this.polls instanceof Map ? this.polls.get(messageId) : null;
+            if (poll) originalKind = this.channelWire(poll.geohash).kind;
             if (originalKind) {
                 tags.push(['k', String(originalKind)]);
             }
+            if (poll) tags.push(['k', '30078']);
             const heldAsPm = Array.from(this.pmMessages.values()).some((msgs) => msgs.some((m) => m && (m.id === messageId || m.nymMessageId === messageId)));
             if (this._isChannelKind(originalKind) && !heldAsPm) tags.push(this._channelExpiryTag(createdAt));
             const event = {
@@ -2729,6 +2737,12 @@ Object.assign(NYM.prototype, {
             });
             if (typeof this.persistDedupSets === 'function') this.persistDedupSets();
             if (this.pendingQuote && typeof this._refreshPendingQuote === 'function') this._refreshPendingQuote();
+            if (poll) {
+                const freed = this._pollDrop(messageId);
+                this._removeMessageRows(messageId, poll.pubkey);
+                if (freed && typeof this._refreshActiveViewsAfterHydration === 'function') this._refreshActiveViewsAfterHydration();
+                return;
+            }
 
             if (originalKind === 1059 && this._giftWrapsForSharedId) {
                 const wrapIds = this._giftWrapsForSharedId.get(messageId);
@@ -2822,7 +2836,19 @@ Object.assign(NYM.prototype, {
                 }
             }
         }
-        return null;
+        const poll = this.polls instanceof Map ? this.polls.get(id) : null;
+        return poll && (!pubkey || poll.pubkey === pubkey) ? poll.pubkey : null;
+    },
+
+    _removeMessageRows(domId, authorPubkey) {
+        if (typeof document === 'undefined' || !document.querySelectorAll) return;
+        const sel = `[data-message-id="${(typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(domId) : domId}"]`;
+        document.querySelectorAll(sel).forEach(messageEl => {
+            if (authorPubkey && messageEl.dataset && messageEl.dataset.pubkey !== authorPubkey) return;
+            if (typeof this._playMessageDisintegration !== 'function' || !this._playMessageDisintegration(messageEl)) {
+                messageEl.remove();
+            }
+        });
     },
 
     _authorDeletionKey(pubkey, id) {
@@ -2865,6 +2891,12 @@ Object.assign(NYM.prototype, {
                 domIds.add(m.nymMessageId || m.id);
             }
         });
+        const poll = this.polls instanceof Map ? this.polls.get(deletedId) : null;
+        const pollGone = !!poll && (!scoped || poll.pubkey === authorPubkey);
+        if (pollGone) {
+            this.deletedEventIds.add(deletedId);
+            domIds.add(deletedId);
+        }
         if (scoped && domIds.size === 0) {
             this.deletedEventIds.add(this._authorDeletionKey(authorPubkey, deletedId));
         }
@@ -2878,19 +2910,9 @@ Object.assign(NYM.prototype, {
         }
 
         if (!scoped) domIds.add(deletedId);
-        if (typeof document !== 'undefined' && document.querySelectorAll) {
-            for (const domId of domIds) {
-                const sel = `[data-message-id="${(typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(domId) : domId}"]`;
-                document.querySelectorAll(sel).forEach(messageEl => {
-                    if (scoped && messageEl.dataset && messageEl.dataset.pubkey !== authorPubkey) return;
-                    if (typeof this._playMessageDisintegration !== 'function' || !this._playMessageDisintegration(messageEl)) {
-                        messageEl.remove();
-                    }
-                });
-            }
-        }
+        for (const domId of domIds) this._removeMessageRows(domId, scoped ? authorPubkey : '');
 
-        let orphaned = false;
+        let orphaned = pollGone && this._pollDrop(deletedId);
         this.messages.forEach((msgs, channel) => {
             const idx = msgs.findIndex(channelMatch);
             if (idx !== -1) {

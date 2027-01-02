@@ -2,12 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../core/constants/app_distribution.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/theme/nym_metrics.dart';
 import '../../widgets/chat/row_tap.dart';
+import '../../widgets/nym_icons.dart';
 import '../i18n/i18n.dart';
 import 'cashu_token.dart';
 import 'ecash_service.dart';
@@ -19,7 +19,7 @@ const String kEcashSvg =
     '<circle cx="9" cy="9" r="6"/>'
     '<path d="M15.6 8.2a6 6 0 1 1-7.4 7.4"/><path d="M9 6.5v5"/></svg>';
 
-const Set<String> _done = {'claimed', 'back', 'added', 'spent'};
+const Set<String> kEcashDone = {'claimed', 'back', 'added', 'spent'};
 
 class EcashCard extends ConsumerStatefulWidget {
   const EcashCard({super.key, required this.token});
@@ -63,8 +63,53 @@ class _EcashCardState extends ConsumerState<EcashCard> {
   Widget _card(BuildContext context, String status) {
     final c = context.nym;
     final t = widget.token;
-    final done = _done.contains(status);
-    final tint = done ? c.textDim : c.primary;
+    return PocketCard(
+      icon: kEcashSvg,
+      tint: c.primary,
+      title: tr('Ecash'),
+      amount: ecashAmountLabel(t),
+      note: t.note,
+      sub: status == 'new' ? mintHostOf(t.mint) : tr(kEcashStates[status]!),
+      done: kEcashDone.contains(status),
+      busy: _busy,
+      claim: status == 'new' && t.usable && kEcashOn,
+      onTap: () => unawaited(_tap()),
+    );
+  }
+}
+
+class PocketCard extends StatelessWidget {
+  const PocketCard({
+    super.key,
+    required this.icon,
+    required this.tint,
+    required this.title,
+    required this.amount,
+    required this.note,
+    required this.sub,
+    required this.done,
+    required this.busy,
+    required this.claim,
+    required this.onTap,
+    this.wholeIcon = false,
+  });
+
+  final String icon;
+  final Color tint;
+  final String title;
+  final String amount;
+  final String note;
+  final String sub;
+  final bool done;
+  final bool busy;
+  final bool claim;
+  final VoidCallback onTap;
+  final bool wholeIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.nym;
+    final tint = done ? c.textDim : this.tint;
     final dim = TextStyle(color: c.textDim, fontSize: 12, height: 1.35);
     return Container(
       constraints: const BoxConstraints(maxWidth: 340),
@@ -84,14 +129,9 @@ class _EcashCardState extends ConsumerState<EcashCard> {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: tint.withValues(alpha: 0.16),
+              color: wholeIcon ? null : tint.withValues(alpha: 0.16),
             ),
-            child: SvgPicture.string(
-              kEcashSvg,
-              width: 20,
-              height: 20,
-              colorFilter: ColorFilter.mode(tint, BlendMode.srcIn),
-            ),
+            child: NymSvgIcon(icon, size: wholeIcon ? 36 : 20, color: tint),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -99,10 +139,10 @@ class _EcashCardState extends ConsumerState<EcashCard> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(tr('Ecash'), style: dim),
+                Text(title, style: dim),
                 const SizedBox(height: 2),
                 Text(
-                  ecashAmountLabel(t),
+                  amount,
                   style: TextStyle(
                     color: done ? c.textDim : c.text,
                     fontSize: 17,
@@ -110,24 +150,23 @@ class _EcashCardState extends ConsumerState<EcashCard> {
                     height: 1.25,
                   ),
                 ),
-                if (t.note.isNotEmpty) ...[
+                if (note.isNotEmpty) ...[
                   const SizedBox(height: 2),
                   Text(
-                    t.note,
+                    note,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: c.text, fontSize: 13, height: 1.35),
                   ),
                 ],
                 const SizedBox(height: 2),
-                Text(
-                  status == 'new'
-                      ? mintHostOf(t.mint)
-                      : tr(kEcashStates[status]!),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: dim,
-                ),
+                if (sub.isNotEmpty)
+                  Text(
+                    sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: dim,
+                  ),
               ],
             ),
           ),
@@ -135,14 +174,14 @@ class _EcashCardState extends ConsumerState<EcashCard> {
             const SizedBox(width: 12),
             RowTap(
               key: const ValueKey('ecashCardOpen'),
-              onTap: _busy ? () {} : () => unawaited(_tap()),
+              onTap: busy ? () {} : onTap,
               child: Opacity(
-                opacity: _busy ? 0.5 : 1,
+                opacity: busy ? 0.5 : 1,
                 child: Container(
                   constraints: const BoxConstraints(minHeight: 40),
                   padding: const EdgeInsets.symmetric(horizontal: 18),
                   decoration: ShapeDecoration(
-                    color: c.primary,
+                    color: tint,
                     shape: const RoundedRectangleBorder(
                       borderRadius: NymRadius.rsm,
                     ),
@@ -151,9 +190,9 @@ class _EcashCardState extends ConsumerState<EcashCard> {
                     widthFactor: 1,
                     heightFactor: 1,
                     child: Text(
-                      _busy
+                      busy
                           ? tr('Claiming…')
-                          : status == 'new' && t.usable && kEcashOn
+                          : claim
                           ? tr('Claim')
                           : tr('Open'),
                       style: TextStyle(
@@ -182,28 +221,46 @@ class EcashChip extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    final c = context.nym;
-    return RowTap(
-      onTap: () => EcashSheet.openToken(context, token),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SvgPicture.string(
-            kEcashSvg,
-            width: size * 1.1,
-            height: size * 1.1,
-            colorFilter: ColorFilter.mode(c.primary, BlendMode.srcIn),
+  Widget build(BuildContext context) => PocketChip(
+    icon: kEcashSvg,
+    tint: context.nym.primary,
+    label: '${tr('Ecash')} · ${ecashAmountLabel(token)}',
+    size: size,
+    onTap: () => EcashSheet.openToken(context, token),
+  );
+}
+
+class PocketChip extends StatelessWidget {
+  const PocketChip({
+    super.key,
+    required this.icon,
+    required this.tint,
+    required this.label,
+    required this.size,
+    required this.onTap,
+  });
+
+  final String icon;
+  final Color tint;
+  final String label;
+  final double size;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => RowTap(
+    onTap: onTap,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        NymSvgIcon(icon, size: size * 1.1, color: tint),
+        SizedBox(width: size * 0.25),
+        Flexible(
+          child: Text(
+            label,
+            style: TextStyle(color: context.nym.secondary, fontSize: size),
           ),
-          SizedBox(width: size * 0.25),
-          Flexible(
-            child: Text(
-              '${tr('Ecash')} · ${ecashAmountLabel(token)}',
-              style: TextStyle(color: c.secondary, fontSize: size),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+        ),
+      ],
+    ),
+  );
 }

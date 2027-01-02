@@ -95,6 +95,8 @@ import '../anchored_popup.dart';
 import '../../features/group_tools/group_tools_providers.dart';
 import '../../features/group_tools/group_tools_ui.dart';
 import '../../features/dm_polls/dm_poll_card.dart';
+import '../../features/polls/poll_card.dart'
+    show ChannelPollBody, PollTranslation, kPollChoices;
 import '../../features/media_notes/media_note_host.dart';
 import '../../features/media_notes/media_note_view.dart';
 import '../../features/media_notes/media_note_sender.dart';
@@ -390,6 +392,15 @@ class _MessageRowState extends ConsumerState<MessageRow>
         .show(_translateKey, lang: lang);
   }
 
+  Widget _translation() {
+    final lang = _translateLangOverride;
+    final poll = message.poll;
+    return poll == null
+        ? MessageTranslation(content: message.content, targetLang: lang)
+        : PollTranslation(
+            key: ValueKey(lang ?? ''), poll: poll, targetLang: lang);
+  }
+
   bool _redactBlanked = false;
 
   void _onRedactBlank() {
@@ -486,7 +497,9 @@ class _MessageRowState extends ConsumerState<MessageRow>
     for (final e in result.path) {
       final t = e.target;
       if (messageLinkHit(t)) return true;
-      if (t is RenderMetaData && identical(t.metaData, _kAuthorTag)) {
+      if (t is RenderMetaData &&
+          (identical(t.metaData, _kAuthorTag) ||
+              identical(t.metaData, kPollChoices))) {
         return true;
       }
     }
@@ -801,6 +814,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
 
   /// `.mentioned` highlight: port of the PWA's case-insensitive `isMentioned`; never for self or 1:1 PM rows.
   bool _isMentionedRow() {
+    if (message.poll != null) return false;
     if (message.isOwn || (message.isPM && !message.isGroup)) return false;
     if (widget.mentioned) return true;
     if (message.isGroup && ref.read(groupToolsProvider).mentionsAll(message)) {
@@ -909,7 +923,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
 
   bool get _hasZaps {
     final z = ref.watch(zapsProvider)[message.id];
-    return z != null && z.totalSats > 0;
+    return z != null && z.any;
   }
 
   /// Only above the mobile breakpoint and for messages with a usable reaction id.
@@ -937,8 +951,11 @@ class _MessageRowState extends ConsumerState<MessageRow>
 
   /// Aura cosmetics resolved for the current brightness and solid-ui.
   List<CosmeticAura> _resolveAuras(BuildContext context) =>
-      resolveCosmeticAuras(_cosmetics,
-          isLight: context.nym.isLight, solidUi: context.nym.solidUi);
+      [
+        for (final a in resolveCosmeticAuras(_cosmetics,
+            isLight: context.nym.isLight, solidUi: context.nym.solidUi))
+          if (message.poll == null || a.id == 'cosmetic-aura-gold') a,
+      ];
 
   /// Raw `style-…` classes trip the CSS `:not([class*="style-"])` gates; `supporter-style` does not.
   bool get _styleClassActive =>
@@ -1117,6 +1134,10 @@ class _MessageRowState extends ConsumerState<MessageRow>
         colors: context.nym,
         blur: _shouldBlurImages(),
       );
+    }
+    if (message.poll != null) {
+      return ChannelPollBody(
+          message: message, fontSize: fontSize, bubble: bubble);
     }
     if (gtHasCard(message)) return GtMessageCard(message: message);
     if (dmPollHasCard(message)) return DmPollCard(message: message);
@@ -1762,7 +1783,9 @@ class _MessageRowState extends ConsumerState<MessageRow>
                   powTarget: message.powTarget,
                   copyPubkey: message.pubkey,
                   // Public channel messages only; PM/group rows carry no mined work.
-                  powApplies: !message.isPM && !message.isGroup,
+                  powApplies: !message.isPM &&
+                      !message.isGroup &&
+                      message.poll == null,
                   detailNym: message.author,
                   detailChannel: message.geohash ?? message.channel,
                   detailCreatedAt: message.dateTime,
@@ -1966,11 +1989,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
               ),
             ),
           ),
-        if (_showTranslation)
-          MessageTranslation(
-            content: message.content,
-            targetLang: _translateLangOverride,
-          ),
+        if (_showTranslation) _translation(),
         if (_showReaderAvatars) _readerAvatars(context),
         if (self) _deliveryFooter(context),
         if (!self && message.optimistic) _sendAsFooter(context),
@@ -2101,7 +2120,8 @@ class _MessageRowState extends ConsumerState<MessageRow>
           powEventId: message.id,
           powTarget: message.powTarget,
           copyPubkey: message.pubkey,
-          powApplies: !message.isPM && !message.isGroup,
+          powApplies:
+              !message.isPM && !message.isGroup && message.poll == null,
           detailNym: message.author,
           detailChannel: message.geohash ?? message.channel,
           detailCreatedAt: message.dateTime,
@@ -2197,11 +2217,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
         // Delivery ticks sit on their own right-aligned line below the bubble, as in IRC.
         if (self) _deliveryFooter(context),
         if (!self && message.optimistic) _sendAsFooter(context),
-        if (_showTranslation)
-          MessageTranslation(
-            content: message.content,
-            targetLang: _translateLangOverride,
-          ),
+        if (_showTranslation) _translation(),
         if (_showReaderAvatars) _readerAvatars(context),
         if (reactions.isNotEmpty || _hasZaps)
           Align(
@@ -2309,6 +2325,7 @@ class _MessageRowState extends ConsumerState<MessageRow>
     Color? mentionRing,
   }) =>
       BubblePlate(
+        key: message.poll == null ? null : ValueKey('pollBubble-${message.id}'),
         radius: radius,
         color: bubbleColor,
         gradient: gradient,

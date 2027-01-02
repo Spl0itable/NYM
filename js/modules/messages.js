@@ -198,6 +198,11 @@ Object.assign(NYM.prototype, {
     },
 
     _localThreadRoot(arr, id, byNymId) {
+        const root = this._storedThreadRoot(arr, id, byNymId);
+        return root || byNymId || !id || typeof this._pollThreadRoot !== 'function' ? root : this._pollThreadRoot(arr, id);
+    },
+
+    _storedThreadRoot(arr, id, byNymId) {
         const idx = this._msgIndexOf(arr);
         if (!idx || !id) return null;
         const keyOf = (m) => (byNymId ? (m.nymMessageId || m.id) : m.id);
@@ -525,7 +530,7 @@ Object.assign(NYM.prototype, {
     _noteQuoteSource(author, sourceId) {
         const a = String(author || '').trim().toLowerCase();
         if (!a || !sourceId) return;
-        const src = this._messageIndex().get(sourceId);
+        const src = this._messageIndex().get(sourceId) || (this.polls instanceof Map ? this.polls.get(sourceId) : null);
         const pk = src && typeof src.pubkey === 'string' ? src.pubkey.toLowerCase() : '';
         if (!src || src.isOwn || !/^[0-9a-f]{64}$/.test(pk) || pk === String(this.pubkey || '').toLowerCase()) return;
         const F = window.NymContentFilter;
@@ -2294,7 +2299,7 @@ Object.assign(NYM.prototype, {
         }
 
         // Force-scroll on own sends; reverse-column pinning only holds when already at the bottom.
-        if (message.isOwn && !message.isPM && !message.isHistorical && !_threadRender) {
+        if (message.isOwn && !message.isPM && !message.isHistorical && !_threadRender && !this._bulkAppending) {
             this._scheduleScrollToBottom(true);
         }
 
@@ -2459,6 +2464,54 @@ Object.assign(NYM.prototype, {
         return { inner, btn, host };
     },
 
+    _condensePollQuote(bq, limit) {
+        const P = window.NymDmPolls;
+        if (!P || typeof P.isQuote !== 'function') return false;
+        const nodes = Array.from(bq.childNodes).filter((n) => !(n.nodeType === 1 && n.classList.contains('quote-author')));
+        const textOf = (list) => list.map((n) => n.textContent || '').join('');
+        if (!/^\s*(?:📊\s*Poll|\[Poll\])/u.test(textOf(nodes))) return false;
+        const isBreak = (n) => n.nodeType === 1 && /^(?:BR|OL|UL|DIV|P)$/.test(n.tagName);
+        let at = nodes.findIndex(isBreak);
+        if (at >= 0 && /^\s*📊\s*Poll\s*$/u.test(textOf(nodes.slice(0, at)))) {
+            const next = nodes.findIndex((n, i) => i > at && isBreak(n) && textOf(nodes.slice(at, i)).trim());
+            at = next;
+        }
+        const rest = at >= 0 ? nodes.slice(at) : this._splitPollQuoteLine(nodes);
+        while (rest.length && (rest[0].nodeName === 'BR' || (rest[0].nodeType === 3 && !rest[0].data.trim()))) rest.shift().remove();
+        if (!textOf(rest).trim()) return false;
+        if ((bq.textContent || '').length - textOf(rest).length > limit) return false;
+        const inner = document.createElement('span');
+        inner.className = 'truncated-inner poll-quote-rest';
+        rest.forEach((n) => inner.appendChild(n));
+        bq.appendChild(inner);
+        bq.appendChild(this._makeReadMoreBtn(inner));
+        bq.classList.add('has-truncation', 'poll-quote');
+        return true;
+    },
+
+    _splitPollQuoteLine(nodes) {
+        const all = nodes.slice();
+        if (!/ 1\. [^]* 2\. /.test(all.map((n) => n.textContent || '').join(''))) return [];
+        let first = -1;
+        let want = 1;
+        for (let i = 0; i < all.length; i++) {
+            const node = all[i];
+            const at = node.nodeType === 3 ? node.data.indexOf(` ${want}. `) : -1;
+            if (at < 0) continue;
+            const tail = node.splitText(at);
+            tail.data = tail.data.slice(1);
+            all.splice(i + 1, 0, tail);
+            if (first < 0) first = i + 1;
+            else {
+                const br = document.createElement('br');
+                tail.parentNode.insertBefore(br, tail);
+                all.splice(i + 1, 0, br);
+            }
+            want++;
+        }
+        return first < 0 ? [] : all.slice(first);
+    },
+
     _readMoreThreshold() {
         if (!this._readMoreMq && typeof window.matchMedia === 'function') this._readMoreMq = window.matchMedia('(max-width: 768px)');
         const narrow = this._readMoreMq ? this._readMoreMq.matches : window.innerWidth <= 768;
@@ -2476,6 +2529,7 @@ Object.assign(NYM.prototype, {
             const makeReadMoreBtn = (inner) => this._makeReadMoreBtn(inner);
 
             contentEl.querySelectorAll(':scope > blockquote').forEach(bq => {
+                if (this._condensePollQuote(bq, truncateThreshold)) return;
                 if ((bq.textContent || '').length > truncateThreshold) {
                     const inner = document.createElement('span');
                     inner.className = 'truncated-inner';
@@ -3074,6 +3128,7 @@ Object.assign(NYM.prototype, {
     _readerJumpHold(sc, el) {
         const seq = (sc._readerJumpSeq || 0) + 1;
         sc._readerJumpSeq = seq;
+        if (sc._rowHeld) this._rowHoldEnd(sc._rowHeld, false);
         const start = Date.now();
         sc._readerJumpUntil = start + 3000;
         if (sc === this._getMessagesScroller()) this.userScrolledUp = true;
@@ -3755,6 +3810,8 @@ Object.assign(NYM.prototype, {
         if (src && src.isEdited === true && typeof src.content === 'string' && src.content) text = src.content;
         const raw = typeof text === 'string' ? text : '';
         text = this._shownTextFor(raw, sourceId);
+        const pollText = typeof this._pollQuoteText === 'function' ? this._pollQuoteText(sourceId, raw) : null;
+        if (pollText) text = pollText;
         // Strip all nested quotes; keep only the last message being quoted.
         const MAX_NESTED = 1;
         const strippedLines = [];
@@ -3796,7 +3853,7 @@ Object.assign(NYM.prototype, {
             authorEl.textContent = author;
         }
         // Strip markdown/HTML, keep shortcodes so they can render as images.
-        const cleanText = this._notifPreviewText(strippedText).replace(/<[^>]*>/g, '').replace(/[*_~`>#]/g, '');
+        const cleanText = this._notifPreviewText(pollText ? strippedText.split('\n')[0] : strippedText).replace(/<[^>]*>/g, '').replace(/[*_~`>#]/g, '');
         const truncated = cleanText.length > 120 ? cleanText.substring(0, 120) + '...' : cleanText;
         textEl.innerHTML = this.renderCustomEmojiInEscapedText(this.escapeHtml(truncated));
         preview.style.display = 'flex';
@@ -3818,6 +3875,7 @@ Object.assign(NYM.prototype, {
     startEditMessage(contextData) {
         const { messageId, content: raw, pubkey } = contextData;
         if (!messageId || !raw || pubkey !== this.pubkey) return;
+        if (this.polls instanceof Map && this.polls.has(messageId)) return;
         if (typeof this._anonLaneMsg === 'function' && this._anonLaneMsg(messageId)) {
             this.displaySystemMessage(this.uiText('Editing is off in the anonymous Nymbot chat — an edit would be signed by your real key. Send a new message instead.'));
             return;
@@ -4823,7 +4881,7 @@ Object.assign(NYM.prototype, {
         const clone = blockquoteEl.cloneNode(true);
         // The author header and truncation toggle are chrome, not quoted text.
         clone.querySelectorAll('.quote-author, .read-more-btn').forEach(n => n.remove());
-        clone.querySelectorAll('[data-ln-invoice], [data-ecash]').forEach(n => { n.textContent = n.getAttribute('data-ln-invoice') || n.getAttribute('data-ecash'); });
+        clone.querySelectorAll('[data-ln-invoice], [data-ecash], [data-scruple]').forEach(n => { n.textContent = n.getAttribute('data-ln-invoice') || n.getAttribute('data-ecash') || n.getAttribute('data-scruple'); });
         const quotedText = (clone.textContent || '').trim().replace(/\s+/g, ' ');
         if (!quotedText) return null;
         const hostMsg = blockquoteEl.closest('.message');
@@ -4850,7 +4908,8 @@ Object.assign(NYM.prototype, {
             if (typeof this.closeThreadView === 'function') {
                 if (typeof this._usLeaveThread === 'function') this._usLeaveThread();
                 else this.closeThreadView();
-                requestAnimationFrame(() => this._jumpToQuotedMessage(desc, this._quoteJumpTargetFor(null)));
+                const column = target.container.id !== 'messagesContainer';
+                requestAnimationFrame(() => this._jumpToQuotedMessage(desc, column && target.container.isConnected ? target : this._quoteJumpTargetFor(null)));
                 return;
             }
         }
@@ -4889,6 +4948,15 @@ Object.assign(NYM.prototype, {
         };
         const stripQuoteLines = (raw) => raw.split(/\r?\n/).filter(l => !l.startsWith('>')).join(' ').replace(/\s+/g, ' ').trim();
 
+        const P = window.NymDmPolls;
+        const scoreMessage = (content) => {
+            const text = content || '';
+            const poll = P && text.indexOf('nympoll:') !== -1 ? P.parsePoll(text) : null;
+            if (poll) return P.quoteMatch(needle, poll.question);
+            const raw = text.replace(/\s+/g, ' ').trim();
+            return raw ? scoreHaystack(stripQuoteLines(text) || raw) : 0;
+        };
+
         const findInDom = () => {
             const candidates = container.querySelectorAll('.message[data-message-id]');
             let bestEl = null;
@@ -4896,10 +4964,7 @@ Object.assign(NYM.prototype, {
             for (const el of candidates) {
                 if (hostKey && el.dataset.messageId === hostKey) continue;
                 if (!matchesAuthor(el.dataset.author, el.dataset.pubkey)) continue;
-                const raw = (el.dataset.rawContent || '').replace(/\s+/g, ' ').trim();
-                if (!raw) continue;
-                const replyOnly = stripQuoteLines(el.dataset.rawContent || '');
-                const score = scoreHaystack(replyOnly || raw);
+                const score = scoreMessage(el.dataset.rawContent);
                 if (score > bestScore) { bestScore = score; bestEl = el; }
             }
             return bestScore > 0 ? bestEl : null;
@@ -4914,10 +4979,7 @@ Object.assign(NYM.prototype, {
                 const mKey = (m.isPM && m.nymMessageId) ? m.nymMessageId : m.id;
                 if (hostKey && mKey === hostKey) continue;
                 if (!matchesAuthor(m.author, m.pubkey)) continue;
-                const raw = (m.content || '').replace(/\s+/g, ' ').trim();
-                if (!raw) continue;
-                const replyOnly = stripQuoteLines(m.content || '');
-                const score = scoreHaystack(replyOnly || raw);
+                const score = scoreMessage(m.content);
                 if (score > bestScore) { bestScore = score; targetIdx = i; }
             }
             return bestScore > 0 ? targetIdx : -1;
@@ -4933,22 +4995,14 @@ Object.assign(NYM.prototype, {
 
         if (!best && !opts.domOnly) {
             const isPM = container.dataset.virtualScrollIsPM === 'true';
-            const storageKey = container.dataset.virtualScrollKey;
+            const storageKey = this._quoteJumpKey(container);
             if (storageKey) {
                 const store = isPM ? this.getFilteredPMMessages(storageKey) : this.getFilteredMessages(storageKey);
-                const startMap = isPM ? this.pmRenderedStart : this.channelRenderedStart;
                 // Search the whole store, since rows scrolled far up are trimmed from the DOM.
                 const targetIdx = pickIndex(store);
                 if (targetIdx >= 0) {
                     const targetMsg = store[targetIdx];
-                    if (!isPM && container.id === 'messagesContainer') this._chWinJumpTo(storageKey, targetMsg.id);
-                    let safety = 60;
-                    while (safety-- > 0) {
-                        const currentStart = startMap.get(storageKey) || 0;
-                        if (currentStart <= targetIdx) break;
-                        const advanced = isPM ? this.loadOlderPMMessages(storageKey, targetMsg.id) : this.loadOlderChannelMessages(storageKey, targetMsg.id);
-                        if (!advanced) break;
-                    }
+                    this._revealStoredRow(container, storageKey, isPM, targetIdx, targetMsg.id);
                     // Resolve by id rather than the fuzzy scan, which could lose it to a mismatch.
                     const domId = (targetMsg.isPM && targetMsg.nymMessageId) ? targetMsg.nymMessageId : targetMsg.id;
                     if (domId) {
@@ -4957,6 +5011,17 @@ Object.assign(NYM.prototype, {
                         }
                     }
                     if (!best) best = findInDom();
+                }
+                if (!best && !isPM && P && P.isQuote(needle)) {
+                    const pollId = this._quotedPollId(desc, storageKey, matchesAuthor);
+                    if (pollId) best = this._pollRevealRow(container, storageKey, pollId);
+                    else if (!opts.fetched) {
+                        this._pollFetchChannel(storageKey).then(() => {
+                            if (!container.isConnected || this._quoteJumpKey(container) !== storageKey || container.dataset.virtualScrollIsPM === 'true') return;
+                            this._jumpToQuotedMessage(desc, target, { fetched: true });
+                        });
+                        return true;
+                    }
                 }
             }
         }
@@ -4974,6 +5039,27 @@ Object.assign(NYM.prototype, {
         best.classList.add('message-scroll-flash');
         setTimeout(() => best.classList.remove('message-scroll-flash'), 1600);
         return true;
+    },
+
+    _quoteJumpKey(container) {
+        const key = container.dataset.virtualScrollKey;
+        if (key || container.id !== 'messagesContainer' || this._cvActive || this.inPMMode) return key || null;
+        return this.currentGeohash ? `#${this.currentGeohash}` : (this.currentChannel || null);
+    },
+
+    _revealStoredRow(container, key, isPM, index, id) {
+        const startMap = isPM ? this.pmRenderedStart : this.channelRenderedStart;
+        const column = container.id !== 'messagesContainer' ? container.closest('.cv-column-scroller') : null;
+        const held = this._cvLoadCtx;
+        if (column) this._cvLoadCtx = { container, scroller: column };
+        try {
+            if (!isPM && !column) this._chWinJumpTo(key, id);
+            for (let safety = 60; safety > 0 && (startMap.get(key) || 0) > index; safety--) {
+                if (!(isPM ? this.loadOlderPMMessages(key, id) : this.loadOlderChannelMessages(key, id))) break;
+            }
+        } finally {
+            this._cvLoadCtx = held;
+        }
     },
 
     findMessageElementsAnywhere(messageId) {
@@ -5626,7 +5712,9 @@ Object.assign(NYM.prototype, {
 
     _chWinHolds(key, message) {
         if (message.isOwn) {
+            if (!message.isHistorical) this._readerReset(this._getMessagesScroller());
             this.collapseChannelToLatest(key);
+            if (!message.isHistorical) this._scheduleScrollToBottom(true);
             return true;
         }
         const list = this.messages.get(key) || [];

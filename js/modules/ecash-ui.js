@@ -39,12 +39,8 @@
     };
 
     Object.assign(NYM.prototype, {
-        _ecashPocket() {
-            const pk = this.pubkey;
-            if (!/^[0-9a-f]{64}$/.test(String(pk || '')) || !E()) return null;
-            if (this._ecash && this._ecash.pk === pk) return this._ecash.pocket;
-            const name = NAME + pk;
-            const box = { pk, tail: Promise.resolve(), seen: null, bad: false };
+        _pocketIo(name, saveFailed) {
+            const box = { tail: Promise.resolve(), seen: null, bad: false };
             const vault = () => typeof this.vaultEnabled === 'function' && this.vaultEnabled();
             const mem = () => this._vaultMem || (this._vaultMem = new Map());
             const pull = async () => {
@@ -56,8 +52,9 @@
                 else mem().set(name, raw.startsWith('enc:v1:') ? await this._vaultDecrypt(raw) : raw);
                 box.seen = raw;
             };
-            box.pull = pull;
-            box.pocket = new (E().EcashPocket)({
+            return {
+                pull,
+                saved: () => box.tail,
                 load: () => {
                     const raw = localStorage.getItem(name);
                     if (!vault()) return raw;
@@ -80,21 +77,31 @@
                     }).catch(() => { box.bad = true; });
                     return true;
                 },
-                fetch: async (url, opts) => { await box.tail; return fetch(url, opts); },
                 lock: (fn) => {
                     const run = async () => {
                         await pull();
                         try { return await fn(); } finally {
                             await box.tail;
-                            if (box.bad) { box.bad = false; this._ecashSay(ERRORS.storage); }
+                            if (box.bad) { box.bad = false; this._ecashSay(saveFailed); }
                         }
                     };
                     return navigator.locks && navigator.locks.request ? navigator.locks.request(name, run) : run();
-                },
+                }
+            };
+        },
+
+        _ecashPocket() {
+            const pk = this.pubkey;
+            if (!/^[0-9a-f]{64}$/.test(String(pk || '')) || !E()) return null;
+            if (this._ecash && this._ecash.pk === pk) return this._ecash.pocket;
+            const io = this._pocketIo(NAME + pk, ERRORS.storage);
+            const pocket = new (E().EcashPocket)({
+                load: io.load, save: io.save, lock: io.lock,
+                fetch: async (url, opts) => { await io.saved(); return fetch(url, opts); },
                 changed: () => this._ecashChanged()
             });
-            this._ecash = box;
-            return box.pocket;
+            this._ecash = { pk, pocket, pull: io.pull };
+            return pocket;
         },
 
         _ecashView() {
@@ -201,7 +208,10 @@
         _ecashLeaveLine() {
             const v = this._ecashView();
             const held = v.balance + v.sent.reduce((n, x) => n + x.amount, 0);
-            return held ? this._vt('Your ecash pocket holds {sats}. It is deleted too. Without its 12 words that money is lost.', { sats: this._ecashSats(held) }) : '';
+            return [
+                held ? this._vt('Your ecash pocket holds {sats}. It is deleted too. Without its 12 words that money is lost.', { sats: this._ecashSats(held) }) : '',
+                this._scrupleLeaveLine()
+            ].filter(Boolean).join(' ');
         },
 
         _ecashTarget() {
@@ -287,19 +297,16 @@
             return inv.pr;
         },
 
-        openEcash(start) {
-            const pocket = this._ecashPocket();
-            if (!pocket || document.getElementById('ecashModal')) return;
+        _pocketSheet() {
+            const kit = {};
+            const fault = (e) => kit.fault(e);
             const t = (s, v) => this._vt(s, v);
-            const sats = (n) => this._ecashSats(n);
             const o = this._vaultOverlay();
             o.box.parentNode.setAttribute('data-sheet', '');
             o.box.parentNode.id = 'ecashModal';
             const open = () => o.box.isConnected;
-            const zap = start && start.zap;
-            const target = zap || this._ecashTarget();
-            const fault = (e) => (window.NymNwc && e instanceof window.NymNwc.NwcError ? this._nwcError(e) : this._ecashError(e));
             let repaint = null;
+            const onRepaint = (fn) => { repaint = fn; };
             this._ecashRepaint = () => {
                 if (!open()) { this._ecashRepaint = null; return; }
                 if (repaint) repaint();
@@ -322,7 +329,9 @@
             };
             const paint = (title, parts, buttons) => {
                 repaint = null;
+                const grab = o.box.querySelector(':scope > .sheet-grabber');
                 o.box.textContent = '';
+                if (grab) o.box.appendChild(grab);
                 o.box.appendChild(make('div', 'modal-header', title));
                 const body = make('div', 'modal-body');
                 parts.filter(Boolean).forEach((p) => body.appendChild(p));
@@ -352,8 +361,7 @@
                 return view;
             };
             const close = { id: 'ecashClose', text: t('Close'), close: true, run: o.close };
-            const back = (run) => ({ id: 'ecashBack', text: t('Back'), run: run || (() => home()) });
-            const hub = () => (start && (start.to === 'wallet') ? [back(() => wallet())] : []);
+            const back = (run) => ({ id: 'ecashBack', text: t('Back'), run });
             const drawQr = async (box, value) => {
                 try {
                     if (typeof QRCode === 'undefined') await window.loadScriptOnce(window.NYM_CDN.qrcode);
@@ -371,12 +379,6 @@
                 Object.assign(i, opts || {});
                 g.append(l, i);
                 return { g, i };
-            };
-            const amountField = (id) => field(id, t('Amount in sats'), { type: 'text', inputMode: 'numeric', maxLength: 7 });
-            const amountOf = (i) => {
-                const n = Number(i.value.replace(/[^0-9]/g, ''));
-                if (!Number.isSafeInteger(n) || n < 1) throw { code: 'amount' };
-                return n;
             };
             const copyBtn = (id, value, label) => ({ id, text: t(label || 'Copy'), run: (e) => {
                 const el = e.currentTarget;
@@ -406,6 +408,31 @@
                 b.append(make('div', 'ec-balance-n', value));
                 if (sub) b.append(make('div', 'ec-balance-sub', sub));
                 return b;
+            };
+            return Object.assign(kit, { t, o, open, make, text, button, paint, onRepaint, close, back, drawQr, field, copyBtn, enter, row, list, when, big });
+        },
+
+        openEcash(start) {
+            const pocket = this._ecashPocket();
+            const given = start && start.kit;
+            if (!pocket || (!given && document.getElementById('ecashModal'))) return;
+            const sats = (n) => this._ecashSats(n);
+            const fault = (e) => (window.NymNwc && e instanceof window.NymNwc.NwcError ? this._nwcError(e) : this._ecashError(e));
+            const kit = given || this._pocketSheet();
+            kit.fault = fault;
+            const { t, o, open, make, text, button, paint, close, drawQr, field, copyBtn, enter, row, list, when, big } = kit;
+            const zap = start && start.zap;
+            const target = zap || this._ecashTarget();
+            const back = (run) => kit.back(run || (() => home()));
+            const up = (start && start.hub) || (start && start.to === 'wallet' ? () => wallet() : null);
+            const hub = () => (up ? [back(up)] : []);
+            const other = () => this._scrupleView();
+            const title = () => t(other().ready ? 'Bitcoin pocket' : 'Ecash pocket');
+            const amountField = (id) => field(id, t('Amount in sats'), { type: 'text', inputMode: 'numeric', maxLength: 7 });
+            const amountOf = (i) => {
+                const n = Number(i.value.replace(/[^0-9]/g, ''));
+                if (!Number.isSafeInteger(n) || n < 1) throw { code: 'amount' };
+                return n;
             };
             const mintName = (url) => {
                 const m = pocket.view().mints.find((x) => x.url === url) || E().SUGGESTED.find((x) => x.url === url);
@@ -443,14 +470,14 @@
 
             const setup = (note) => {
                 const m = mintPicker(E().SUGGESTED[0].url);
-                const ui = paint(t('Ecash pocket'), [
+                const ui = paint(title(), [
                     note ? make('p', 'nm-vault-text ec-note', note) : null,
                     text('A small pocket of digital cash for sending sats in private chats, even over the mesh without internet.'),
                     text('Ecash is issued by a mint. The mint holds the real bitcoin and you hold its coins, so only keep what you would carry in cash. If the mint shuts down, the money is gone. Nymchat does not run any mint and cannot get money back.'),
                     make('div', 'form-label', t('Choose who holds your money')), m.g,
                     text('The pocket stays on this device and holds up to {cap} sats.', { cap: window.NymLnInvoice.formatSats(E().CAP) })
                 ], [
-                    Object.assign({}, close, { text: t('Cancel') }),
+                    start && start.pick ? back(start.pick) : up ? back(up) : Object.assign({}, close, { text: t('Cancel') }),
                     { id: 'ecashRestoreGo', text: t('Restore'), run: () => restore(() => setup(note)) },
                     { id: 'ecashStart', text: t('Start'), cls: 'send-btn', run: () => ui.run(async () => {
                         await pocket.addMint(m.value());
@@ -464,7 +491,7 @@
 
             const home = (note) => {
                 const v = pocket.view();
-                if (v.locked) { paint(t('Ecash pocket'), [text(ERRORS.locked)], [...hub(), close]); return; }
+                if (v.locked) { paint(title(), [text(ERRORS.locked)], [...hub(), close]); return; }
                 if (!v.ready) { setup(note); return; }
                 const held = v.mints.filter((m) => m.balance > 0);
                 const grid = make('div', 'ec-grid');
@@ -492,19 +519,20 @@
                     []).appendChild(make('span', 'ec-row-n', (l.k === 'out' || l.k === 'pay' ? '−' : l.k === 'late' ? '' : '+') + sats(l.amount))).parentNode);
                 const links = make('div', 'ec-links');
                 links.append(button({ id: 'ecashMints', cls: 'ec-link', text: t('Mints'), run: () => mints() }), button({ id: 'ecashWords', cls: 'ec-link', text: t('12 words'), run: () => words() }), button({ id: 'ecashRestore', cls: 'ec-link', text: t('Restore'), run: () => restore() }));
+                if (this._scruplePocket()) links.append(button({ id: 'ecashOther', cls: 'ec-link', text: t('Scruple pocket'), run: () => this.openScruple({ kit, hub: up }) }));
                 const scroll = o.box.querySelector('.modal-body') ? o.box.querySelector('.modal-body').scrollTop : 0;
-                const ui = paint(t('Ecash pocket'), [
+                const ui = paint(title(), [
                     big(sats(v.balance), held.length > 1 ? t('Held by {n} mints', { n: held.length }) : t('Held by {mint}', { mint: mintName(held.length ? held[0].url : v.main) })),
                     grid, nudge, list(t('In progress'), doing), list(t('Sent, not claimed yet'), sent), list(t('Activity'), log), links
                 ], [...hub(), close]);
                 ui.body.scrollTop = scroll;
                 if (note) ui.status(note);
-                repaint = () => {
+                kit.onRepaint(() => {
                     const id = o.box.contains(document.activeElement) ? document.activeElement.id : '';
                     home();
                     const again = id && document.getElementById(id);
                     if (again) again.focus();
-                };
+                });
                 return ui;
             };
 
@@ -816,10 +844,25 @@
                         } }
                     ])
                     : card(t('Lightning wallet'), t('Link your own wallet to zap, buy Nymbot credits and shop items, and pay invoices in one tap, with no code to scan.'), '', [{ id: 'walletLink', text: t('Link a wallet'), cls: 'send-btn', run: () => link() }]);
-                const ec = v.ready
-                    ? card(t('Ecash pocket'), t('Cash for private chats and zaps, even over the mesh'), sats(v.balance), [{ id: 'walletPocket', text: t('Open'), run: () => home() }])
-                    : card(t('Ecash pocket'), v.locked ? t(ERRORS.locked) : t('Digital cash for private chats and zaps, even over the mesh without internet.'), '', v.locked ? [] : [{ id: 'walletPocket', text: t('Set up'), run: () => setup() }]);
-                const ui = paint(t('Wallet'), [ln.c, ec.c], [close]);
+                const sc = other();
+                const cards = [];
+                if (v.ready || v.locked) {
+                    cards.push(card(title(), v.locked ? t(ERRORS.locked) : t('Cash for private chats and zaps, even over the mesh'), v.locked ? '' : sats(v.balance),
+                        v.locked ? [] : [{ id: 'walletPocket', text: t('Open'), run: () => home() }]));
+                }
+                if (sc.ready || sc.locked) {
+                    cards.push(card(t('Scruple pocket'), sc.locked ? t(ERRORS.locked) : t('Cash for private chats and zaps, even over the mesh'), sc.locked ? '' : this._xsl(sc.balance),
+                        sc.locked ? [] : [{ id: 'walletScruple', text: t('Open'), run: () => this.openScruple({ kit, hub: () => wallet() }) }]));
+                }
+                if (!cards.length) {
+                    cards.push(card(t('Ecash pocket'), t('Digital cash for private chats and zaps, even over the mesh without internet.'), '',
+                        [{ id: 'walletPocket', text: t('Set up'), run: () => (this._scruplePocket() ? this._pocketChoose(kit, {}, () => wallet()) : setup()) }]));
+                } else if (!v.ready && !v.locked) {
+                    cards.push(card(t('Bitcoin pocket'), t('Ecash counted in sats'), '', [{ id: 'walletPocket', text: t('Set up'), run: () => setup() }]));
+                } else if (!sc.ready && !sc.locked && this._scruplePocket()) {
+                    cards.push(card(t('Scruple pocket'), t('Ecash counted in XSL'), '', [{ id: 'walletScruple', text: t('Set up'), run: () => this.openScruple({ kit, hub: () => wallet() }) }]));
+                }
+                const ui = paint(t('Wallet'), [ln.c, ...cards.map((x) => x.c)], [close]);
                 if (note) ui.status(note);
                 if (w) w.client.balance().then((n) => { ln.n.textContent = sats(n); }, (e) => {
                     ln.n.textContent = '';

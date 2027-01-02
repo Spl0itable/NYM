@@ -884,7 +884,7 @@ String geoPeekOutcome(GeoPeekSummary? summary) {
 bool geoPeekCapped(List<Map<String, dynamic>> events) {
   var n = 0;
   for (final e in events) {
-    if (e['kind'] != 9735) n++;
+    if (e['kind'] != 9735 && e['kind'] != 9322) n++;
   }
   return n >= kGeoPeekFetchCap;
 }

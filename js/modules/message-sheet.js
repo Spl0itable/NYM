@@ -84,6 +84,7 @@
                     && this._canModDeleteGroupMessage(gid, this.pubkey, pubkey)),
                 edited: !!(msgEl.querySelector('.edited-indicator') || (m && m.isEdited)),
                 hexId: HEX64.test(messageId),
+                poll: !!(m && m.isPoll),
                 bot: typeof this.isVerifiedBot === 'function' && this.isVerifiedBot(pubkey),
                 anonLane: !!(messageId && typeof this._zapAnonLane === 'function' && this._zapAnonLane(messageId)),
                 noReport: typeof this._reportTargetOk === 'function' && !this._reportTargetOk(pubkey),

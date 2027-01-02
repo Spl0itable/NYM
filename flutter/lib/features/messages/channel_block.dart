@@ -54,7 +54,7 @@ class ChannelBlock {
   static const int maxNick = 4096;
   static const int maxHost = 253;
   static const List<int> alwaysKinds = [20000, 20001, 23333, 24420, 24421];
-  static const List<int> channelTaggedKinds = [5, 7, 9735];
+  static const List<int> channelTaggedKinds = [5, 7, 9735, 9322];
   static const List<String> channelTags = ['20000', '23333'];
   static const int typedKind = 30078;
   static const List<String> typedTypes = [

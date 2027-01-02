@@ -637,7 +637,9 @@
             const list = (store && store.get(key)) || [];
             const rootKey = msg.threadRoot || '';
             const threadsOn = typeof this.threadsEnabled === 'function' && this.threadsEnabled() && typeof this.openThreadView === 'function';
-            const root = rootKey ? list.find((x) => x && !x.threadRoot && this.threadKeyForMessage(x) === rootKey) : null;
+            if (msg.isPoll) return S().jumpPlan({ shown: !!this._pollInChat(msg.id, key) });
+            const root = rootKey ? (list.find((x) => x && !x.threadRoot && this.threadKeyForMessage(x) === rootKey)
+                || (typeof this._threadPollRoot === 'function' ? this._threadPollRoot(list, rootKey, isPM) : null)) : null;
             const same = (x) => !!x && (x === msg || x.id === msg.id);
             const pool = root && threadsOn ? this._threadRepliesFor(root) : (isPM ? this.getFilteredPMMessages(key) : this.getFilteredMessages(key));
             return S().jumpPlan({ reply: !!rootKey, threadsOn, rootHere: !!root, shown: pool.some(same) });
@@ -693,6 +695,11 @@
             const col = this._cvActive && typeof this._cvColumnForKey === 'function' ? this._cvColumnForKey(key) : null;
             if (this._cvActive && !(col && col.listEl)) return;
             this._usHoldPlace(key);
+            if (msg.isPoll) {
+                const box = col ? col.listEl : document.getElementById('messagesContainer');
+                if (box) this._pollRevealRow(box, key, msg.id);
+                return;
+            }
             if (col) this._cvLoadCtx = { container: col.listEl, scroller: col.scrollerEl };
             try {
                 if (!col && !isPM && typeof this._chWinJumpTo === 'function') this._chWinJumpTo(key, msg.id);

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' show DateFormat;
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -29,6 +30,14 @@ import '../zaps/ln_invoice.dart';
 import 'cashu_token.dart';
 import 'ecash_pocket.dart';
 import 'ecash_service.dart';
+import 'scruple_icon.dart';
+import 'scruple_pocket.dart';
+import 'scruple_service.dart';
+import 'scruple_token.dart';
+import 'scruple_zaps.dart';
+
+part 'pocket_pages.dart';
+part 'scruple_sheet.dart';
 
 const String ecashHint =
     'A small pocket of digital cash for sending sats in private chats, even '
@@ -47,8 +56,12 @@ const String _shopHint =
     'Link your own wallet to zap, buy Nymbot credits and shop items, and pay '
     'invoices in one tap, with no code to scan.';
 
+enum PocketCoin { any, bitcoin, scruple }
+
 enum _View {
   loading,
+  choose,
+  scruple,
   locked,
   setup,
   home,
@@ -73,16 +86,23 @@ enum _View {
 }
 
 class EcashZap {
-  const EcashZap(this.target, this.messageId);
+  const EcashZap(
+    this.target,
+    this.messageId, [
+    this.place = const ScrupleZapPlace(),
+  ]);
 
   final EcashTarget target;
   final String messageId;
+  final ScrupleZapPlace place;
 }
 
 class EcashSheet extends ConsumerStatefulWidget {
   const EcashSheet({
     super.key,
     this.token,
+    this.scruple,
+    this.coin = PocketCoin.any,
     this.pr = '',
     this.send = false,
     this.wallet = false,
@@ -93,6 +113,8 @@ class EcashSheet extends ConsumerStatefulWidget {
   });
 
   final CashuToken? token;
+  final ScrupleToken? scruple;
+  final PocketCoin coin;
   final String pr;
   final bool send;
   final bool wallet;
@@ -117,7 +139,11 @@ class EcashSheet extends ConsumerStatefulWidget {
   static Future<void> openLink(BuildContext context) =>
       _show(context, const EcashSheet(link: true));
 
-  static bool canZap(BuildContext context, String pubkey) {
+  static bool canZap(
+    BuildContext context,
+    String pubkey, [
+    PocketCoin coin = PocketCoin.any,
+  ]) {
     if (!kEcashOn || !context.mounted) return false;
     final read = ProviderScope.containerOf(context, listen: false).read;
     final ctl = read(nostrControllerProvider);
@@ -126,7 +152,9 @@ class EcashSheet extends ConsumerStatefulWidget {
         !ctl.isVerifiedBot(pubkey) &&
         !read(appStateProvider).blockedUsers.contains(pubkey) &&
         !ecashBlockedIn(read, ChatView.pm(pubkey)) &&
-        read(ecashProvider).pocket != null;
+        (coin == PocketCoin.scruple
+            ? read(scrupleProvider).pocket != null
+            : read(ecashProvider).pocket != null);
   }
 
   static bool openZap(
@@ -135,20 +163,23 @@ class EcashSheet extends ConsumerStatefulWidget {
     String? messageId,
     String note = '',
     int amount = 0,
+    PocketCoin coin = PocketCoin.any,
   }) {
-    if (!canZap(context, pubkey)) return false;
+    if (!canZap(context, pubkey, coin)) return false;
     final read = ProviderScope.containerOf(context, listen: false).read;
+    final ctl = read(nostrControllerProvider);
     unawaited(
       _show(
         context,
         EcashSheet(
           send: true,
+          coin: coin,
           zap: EcashZap(
-            EcashTarget(
-              ChatView.pm(pubkey),
-              read(nostrControllerProvider).ecashNym(pubkey),
-            ),
+            EcashTarget(ChatView.pm(pubkey), ctl.ecashNym(pubkey)),
             messageId ?? '',
+            messageId == null
+                ? const ScrupleZapPlace()
+                : ctl.scrupleZapPlace(messageId),
           ),
           note: note,
           amount: amount,
@@ -164,6 +195,9 @@ class EcashSheet extends ConsumerStatefulWidget {
   static Future<void> openToken(BuildContext context, CashuToken token) =>
       _show(context, EcashSheet(token: token));
 
+  static Future<void> openScruple(BuildContext context, ScrupleToken token) =>
+      _show(context, EcashSheet(scruple: token));
+
   static Future<bool> openPay(BuildContext context, String pr) async =>
       await _show(context, EcashSheet(pr: pr)) ?? false;
 
@@ -171,7 +205,8 @@ class EcashSheet extends ConsumerStatefulWidget {
   ConsumerState<EcashSheet> createState() => _EcashSheetState();
 }
 
-class _EcashSheetState extends ConsumerState<EcashSheet> {
+class _EcashSheetState extends ConsumerState<EcashSheet>
+    with _PocketPages<EcashSheet> {
   final _amount = TextEditingController();
   final _note = TextEditingController();
   final _paste = TextEditingController();
@@ -181,6 +216,11 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
   final _uri = TextEditingController();
 
   late final EcashService _service = ref.read(ecashProvider);
+  late final ScrupleService _xsl = ref.read(scrupleProvider);
+  late EcashZap? _zap = widget.zap;
+  late bool _sendFirst = widget.send;
+  VoidCallback? _up;
+  VoidCallback? _pick;
   late final WalletService _wallets = ref.read(walletProvider);
   LinkedWallet? _linked;
   bool _toWallet = false;
@@ -189,9 +229,6 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
   LnInvoiceInfo? _lnInvoice;
   EcashTarget? _target;
   _View _view = _View.loading;
-  bool _busy = false;
-  String _status = '';
-  String _copied = '';
   String _chosen = kEcashMints.first.url;
   CashuToken? _token;
   bool _inside = false;
@@ -213,12 +250,14 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     _note.text = widget.note;
     if (widget.amount > 0) _amount.text = '${widget.amount}';
     _service.addListener(_changed);
+    _xsl.addListener(_changed);
     unawaited(_open());
   }
 
   @override
   void dispose() {
     _service.removeListener(_changed);
+    _xsl.removeListener(_changed);
     _secret(false);
     for (final c in [_amount, _note, _paste, _to, _url, _phrase, _uri]) {
       c.dispose();
@@ -243,9 +282,11 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
       return _go(_View.token);
     }
     final p = _service.pocket;
-    if (p != null && kEcashOn) {
-      await p.open();
-      _service.start();
+    final x = _xsl.pocket;
+    if (kEcashOn) {
+      await Future.wait([if (p != null) p.open(), if (x != null) x.open()]);
+      if (p != null) _service.start();
+      if (x != null) _xsl.start();
     }
     if (!mounted) return;
     if (widget.link) return _go(_View.link);
@@ -253,9 +294,42 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     unawaited(_wallets.load().then((_) => _relink()));
     if (widget.wallet) {
       await _hub();
-      if (p?.ready ?? false) unawaited(_service.sync());
+      _syncBoth();
       return;
     }
+    if (widget.scruple != null) return _goScruple();
+    if (token != null || widget.pr.isNotEmpty) return _goBitcoin();
+    switch (_coin()) {
+      case PocketCoin.bitcoin:
+        await _goBitcoin();
+      case PocketCoin.scruple:
+        _goScruple();
+      case PocketCoin.any:
+        _go(_View.choose);
+    }
+  }
+
+  void _syncBoth() {
+    if (_service.ready) unawaited(_service.sync());
+    if (_xsl.ready) unawaited(_xsl.sync());
+  }
+
+  PocketCoin _coin() {
+    if (widget.coin != PocketCoin.any) return widget.coin;
+    if (_xsl.pocket == null) return PocketCoin.bitcoin;
+    final p = _service.pocket, v = _xsl.view;
+    final btc = p != null && (p.ready || p.broken);
+    final coin = v.ready || v.locked;
+    if (btc != coin) return btc ? PocketCoin.bitcoin : PocketCoin.scruple;
+    if (widget.send && btc && (p.balance > 0) != (v.balance > 0)) {
+      return p.balance > 0 ? PocketCoin.bitcoin : PocketCoin.scruple;
+    }
+    return PocketCoin.any;
+  }
+
+  Future<void> _goBitcoin() async {
+    final p = _service.pocket;
+    final token = widget.token;
     if (p == null || p.broken) return _go(_View.locked);
     if (token != null) {
       _token = token;
@@ -269,12 +343,36 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         _quote = q;
         _go(_View.review);
       }
-    } else if (widget.send && p.balance > 0) {
+    } else if (_sendFirst && p.balance > 0) {
       _go(_View.send);
     } else {
       _home();
     }
     if (p.ready) unawaited(_service.sync());
+  }
+
+  void _goScruple() {
+    _go(_View.scruple);
+    if (_xsl.ready) unawaited(_xsl.sync());
+  }
+
+  void _otherPocket(PocketCoin coin) {
+    _zap = null;
+    _sendFirst = false;
+    _pick = null;
+    _note.clear();
+    _target = ecashTargetOf(ref);
+    if (coin == PocketCoin.scruple) {
+      _goScruple();
+    } else {
+      unawaited(_goBitcoin());
+    }
+  }
+
+  void _choose(VoidCallback? up) {
+    _up = up;
+    _pick = null;
+    _go(_View.choose);
   }
 
   void _go(_View v, [String status = '']) {
@@ -298,6 +396,8 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     if (!mounted) return;
     _linked = w;
     _balance = w == null ? '' : '…';
+    _up = () => unawaited(_hub());
+    _pick = null;
     _go(_View.wallet, status);
     if (w == null) return;
     final turn = _turn;
@@ -315,31 +415,12 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     }
   }
 
+  @override
+  String _fault(Object e) =>
+      e is NwcError ? nwcErrorText(e) : ecashErrorText(e);
+
+  @override
   void _home() => _go(_pocket.ready ? _View.home : _View.setup);
-
-  void _close([bool done = false]) => Navigator.of(context).pop(done);
-
-  Future<T?> _run<T>(Future<T> Function() fn, [String status = '']) async {
-    if (_busy) return null;
-    setState(() {
-      _busy = true;
-      _status = status;
-    });
-    try {
-      return await fn();
-    } catch (e) {
-      final text = e is NwcError ? nwcErrorText(e) : ecashErrorText(e);
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _status = text;
-        });
-      } else {
-        showToast(text);
-      }
-      return null;
-    }
-  }
 
   int _amountOf() {
     final n = int.tryParse(_amount.text.replaceAll(RegExp('[^0-9]'), ''));
@@ -347,25 +428,21 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     return n;
   }
 
-  Future<void> _copy(String value, String id) async {
-    await Clipboard.setData(ClipboardData(text: value));
-    if (mounted) setState(() => _copied = id);
-  }
-
-  Future<void> _wallet(String uri, String none) async {
-    var ok = false;
-    try {
-      ok = await launchUrl(
-        Uri.parse(uri),
-        mode: LaunchMode.externalApplication,
-      );
-    } catch (_) {}
-    if (!ok) showToast(tr(none));
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = context.nym;
+    if (_view == _View.scruple) {
+      return _ScrupleSheet(
+        zap: _zap,
+        target: _target,
+        token: widget.scruple,
+        send: _sendFirst,
+        note: widget.note,
+        up: _up,
+        pick: _pick,
+        other: () => _otherPocket(PocketCoin.bitcoin),
+      );
+    }
     final view = switch (_view) {
       _View.loading => _page(
         c,
@@ -373,9 +450,11 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         [_text(c, tr('Loading…'))],
         [_closeBtn(c)],
       ),
+      _View.choose => _chooseView(c),
+      _View.scruple => const SizedBox.shrink(),
       _View.locked => _page(
         c,
-        'Ecash pocket',
+        _title,
         [_text(c, tr(kEcashErrors['locked']!))],
         [..._hubBtn(c), _closeBtn(c)],
       ),
@@ -405,216 +484,14 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
       _View.lnReceive => _lnReceiveView(c),
       _View.lnWait => _lnWaitView(c),
     };
-    return nymSheetOr(
-      context,
-      Material(
-        type: MaterialType.transparency,
-        child: SingleChildScrollView(
-          key: ValueKey(_view),
-          padding: ModalChrome.sheetPadding,
-          child: view,
-        ),
-      ),
-      (_) => KeyboardInsetDialog(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Material(
-              color: Colors.transparent,
-              child: ModalChrome.box(
-                c,
-                child: SingleChildScrollView(
-                  key: ValueKey(_view),
-                  padding: const EdgeInsets.all(32),
-                  child: view,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+    return _frame(context, c, _view, view);
   }
 
-  Widget _page(
-    NymColors c,
-    String title,
-    List<Widget?> children,
-    List<Widget> actions,
-  ) => Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Container(
-        padding: const EdgeInsets.only(bottom: 14),
-        margin: const EdgeInsets.only(bottom: 20),
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: c.glassBorder)),
-        ),
-        child: Text(
-          tr(title).toUpperCase(),
-          style: TextStyle(
-            color: c.primary,
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.5,
-          ),
-        ),
-      ),
-      ...children.nonNulls,
-      if (_status.isNotEmpty)
-        Semantics(
-          liveRegion: true,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              _status,
-              key: const ValueKey('ecashStatus'),
-              style: TextStyle(
-                color: _busy ? c.textDim : c.danger,
-                fontSize: 13,
-                height: 1.4,
-              ),
-            ),
-          ),
-        ),
-      const SizedBox(height: 20),
-      DialogActions(children: actions),
-    ],
-  );
-
-  Widget _text(NymColors c, String text) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Text(
-      text,
-      style: TextStyle(color: c.textDim, fontSize: 13, height: 1.5),
-    ),
-  );
-
-  Widget _closeBtn(NymColors c, [String label = 'Close']) =>
-      ModalChrome.iconButton(c, tr(label), _close);
-
   List<Widget> _hubBtn(NymColors c) => [
-    if (widget.wallet) _backBtn(c, () => unawaited(_hub())),
+    if (_up != null) _backBtn(c, _up),
   ];
 
-  Widget _backBtn(NymColors c, [VoidCallback? run]) =>
-      ModalChrome.iconButton(c, tr('Back'), _busy ? null : run ?? _home);
-
-  Widget _goBtn(NymColors c, String key, String label, VoidCallback run) =>
-      KeyedSubtree(
-        key: ValueKey(key),
-        child: ModalChrome.sendButton(
-          c,
-          tr(label),
-          _busy ? null : run,
-          child: _busy
-              ? SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: c.primary,
-                  ),
-                )
-              : null,
-        ),
-      );
-
-  Widget _copyBtn(
-    NymColors c,
-    String value, {
-    String label = 'Copy',
-    bool main = false,
-  }) => main
-      ? DialogButton(
-          label: _copied == value ? tr('Copied') : tr(label),
-          onTap: () => _copy(value, value),
-        )
-      : ModalChrome.iconButton(
-          c,
-          _copied == value ? tr('Copied') : tr(label),
-          () => _copy(value, value),
-        );
-
-  Widget _small(NymColors c, String label, VoidCallback? run, {String? key}) =>
-      Opacity(
-        opacity: run == null ? 0.4 : 1,
-        child: OutlinedButton(
-          key: key == null ? null : ValueKey(key),
-          onPressed: run,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: c.text,
-            disabledForegroundColor: c.text,
-            backgroundColor: c.subtleFill,
-            side: BorderSide(color: c.glassBorder),
-            minimumSize: const Size(0, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            tapTargetSize: MaterialTapTargetSize.padded,
-            shape: const RoundedRectangleBorder(borderRadius: NymRadius.rsm),
-          ),
-          child: Text(
-            label,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-          ),
-        ),
-      );
-
-  Widget _field(
-    NymColors c,
-    String key,
-    String label,
-    TextEditingController t, {
-    VoidCallback? enter,
-    bool number = false,
-    bool url = false,
-    int rows = 1,
-    int? max,
-    String hint = '',
-    bool focus = false,
-    ValueChanged<String>? changed,
-  }) => Padding(
-    padding: const EdgeInsets.only(bottom: 14),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ModalChrome.formLabel(c, label),
-        const SizedBox(height: 6),
-        ModalChrome.focusRing(
-          c,
-          child: TextField(
-            key: ValueKey(key),
-            controller: t,
-            enabled: !_busy,
-            autofocus: focus,
-            minLines: rows,
-            maxLines: rows,
-            maxLength: max,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: number
-                ? TextInputType.number
-                : url
-                ? TextInputType.url
-                : rows > 1
-                ? TextInputType.multiline
-                : TextInputType.text,
-            inputFormatters: [
-              if (number) FilteringTextInputFormatter.digitsOnly,
-            ],
-            onChanged: changed,
-            onSubmitted: enter == null ? null : (_) => enter(),
-            style: TextStyle(color: c.inputText, fontSize: 15),
-            decoration: ModalChrome.inputDecoration(
-              c,
-              hint,
-            ).copyWith(counterText: ''),
-          ),
-        ),
-      ],
-    ),
-  );
+  String get _title => _xsl.ready ? 'Bitcoin pocket' : 'Ecash pocket';
 
   Widget _amountField(NymColors c, VoidCallback enter, {bool focus = true}) =>
       _field(
@@ -628,145 +505,24 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         focus: focus,
       );
 
-  Widget _big(NymColors c, String value, String sub) => Padding(
-    padding: const EdgeInsets.only(top: 4, bottom: 16),
-    child: Column(
-      children: [
-        Text(
-          value,
-          key: const ValueKey('ecashBig'),
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: c.text,
-            fontSize: 30,
-            height: 1.2,
-            fontWeight: FontWeight.w700,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-        if (sub.isNotEmpty) ...[
-          const SizedBox(height: 4),
-          Text(
-            sub,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: c.textDim, fontSize: 14),
-          ),
-        ],
-      ],
-    ),
-  );
-
-  Widget _row(
-    NymColors c,
-    String main,
-    String sub, {
-    List<Widget> actions = const [],
-    String end = '',
-  }) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    decoration: BoxDecoration(
-      border: Border(top: BorderSide(color: c.glassBorder)),
-    ),
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(main, style: TextStyle(color: c.text, fontSize: 14)),
-              Text(
-                sub,
-                style: TextStyle(color: c.textDim, fontSize: 12, height: 1.4),
-              ),
-            ],
-          ),
-        ),
-        for (final a in actions) ...[const SizedBox(width: 8), a],
-        if (end.isNotEmpty) ...[
-          const SizedBox(width: 10),
-          Text(
-            end,
-            style: TextStyle(
-              color: c.text,
-              fontSize: 14,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ],
-    ),
-  );
-
-  Widget? _list(NymColors c, String title, List<Widget> rows) => rows.isEmpty
-      ? null
-      : Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ModalChrome.formLabel(c, tr(title)),
-              const SizedBox(height: 6),
-              ...rows,
-            ],
-          ),
-        );
-
   Widget _setup(NymColors c) {
-    Widget pick(String value, String name, String sub) => Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Semantics(
-        inMutuallyExclusiveGroup: true,
-        checked: _chosen == value,
-        child: InkWell(
-          key: ValueKey('ecashMint-$name'),
-          borderRadius: NymRadius.rsm,
-          onTap: _busy ? null : () => setState(() => _chosen = value),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 48),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: _chosen == value ? c.primary : c.glassBorder,
-              ),
-              borderRadius: NymRadius.rsm,
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  _chosen == value
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_off,
-                  size: 20,
-                  color: _chosen == value ? c.primary : c.textDim,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(name, style: TextStyle(color: c.text, fontSize: 14)),
-                      Text(
-                        sub,
-                        style: TextStyle(color: c.textDim, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    Widget pick(String value, String name, String sub) => _option(
+      c,
+      name,
+      sub,
+      key: 'ecashMint-$name',
+      on: _chosen == value,
+      run: () => setState(() => _chosen = value),
     );
     return _page(
       c,
-      'Ecash pocket',
+      _title,
       [
-        if (widget.zap != null)
+        if (_zap != null)
           _text(
             c,
             tr('Add money to your ecash pocket, then zap {name} again.', {
-              'name': widget.zap!.target.name,
+              'name': _zap!.target.name,
             }),
           ),
         _text(c, tr(ecashHint)),
@@ -798,8 +554,8 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         ),
       ],
       [
-        if (widget.wallet)
-          ..._hubBtn(c)
+        if (_pick ?? _up case final back?)
+          _backBtn(c, back)
         else
           ModalChrome.iconButton(c, tr('Cancel'), _busy ? null : _close),
         ModalChrome.iconButton(
@@ -860,13 +616,13 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     };
     return _page(
       c,
-      'Ecash pocket',
+      _title,
       [
-        if (widget.zap != null)
+        if (_zap != null)
           _text(
             c,
             tr('Add money to your ecash pocket, then zap {name} again.', {
-              'name': widget.zap!.target.name,
+              'name': _zap!.target.name,
             }),
           ),
         _big(
@@ -916,33 +672,10 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         ),
         const SizedBox(height: 16),
         if (p.balance > 0 && !s.backedUp)
-          Container(
-            margin: const EdgeInsets.only(bottom: 16),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: c.lightning.withValues(alpha: 0.08),
-              border: Border.all(color: c.lightning.withValues(alpha: 0.4)),
-              borderRadius: NymRadius.rsm,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    tr(
-                      'If this device is lost, only 12 words can bring this money back.',
-                    ),
-                    style: TextStyle(color: c.text, fontSize: 13, height: 1.4),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                _small(
-                  c,
-                  tr('Write them down'),
-                  () => _go(_View.words),
-                  key: 'ecashBackUp',
-                ),
-              ],
-            ),
+          _nudge(
+            c,
+            tr('If this device is lost, only 12 words can bring this money back.'),
+            () => _go(_View.words),
           ),
         _list(c, 'In progress', [
           for (final o in p.pending)
@@ -1036,6 +769,12 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
               ),
               ('ecashWords', '12 words', () => _go(_View.words)),
               ('ecashRestore', 'Restore', _startRestore),
+              if (_xsl.pocket != null)
+                (
+                  'ecashOther',
+                  'Scruple pocket',
+                  () => _otherPocket(PocketCoin.scruple),
+                ),
             ])
               TextButton(
                 key: ValueKey(key),
@@ -1081,7 +820,7 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     final p = _pocket;
     if (n > p.balance) throw const EcashError('short');
     try {
-      final zap = widget.zap;
+      final zap = _zap;
       final note = _note.text.trim();
       return await p.send(
         n,
@@ -1111,7 +850,7 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         out = await ctl.sendEcash(target.view, r.token);
       } catch (_) {}
       if (out) {
-        if (widget.zap != null) {
+        if (_zap != null) {
           Haptics.medium();
           showToast(
             tr('You zapped {name} {sats}.', {
@@ -1135,12 +874,12 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
 
   Widget _sendView(NymColors c) => _page(
     c,
-    widget.zap == null ? 'Send ecash' : 'Zap with ecash',
+    _zap == null ? 'Send ecash' : 'Zap with ecash',
     [
       _big(c, ecashSats(_pocket.balance), tr('In your pocket')),
       if (_target != null) _text(c, tr('To {name}', {'name': _target!.name})),
       _amountField(c, _send),
-      if (widget.zap != null)
+      if (_zap != null)
         Padding(
           padding: const EdgeInsets.only(bottom: 14),
           child: Wrap(
@@ -1166,7 +905,7 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         enter: _send,
         max: kEcashNoteMax,
       ),
-      if (widget.zap != null)
+      if (_zap != null)
         _text(
           c,
           tr(
@@ -1184,11 +923,11 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
         ),
     ],
     [
-      widget.send ? _closeBtn(c, 'Cancel') : _backBtn(c),
+      _sendFirst ? _closeBtn(c, 'Cancel') : _backBtn(c),
       _goBtn(
         c,
         'ecashSendGo',
-        widget.zap != null
+        _zap != null
             ? 'Zap'
             : _target == null
             ? 'Make ecash'
@@ -1206,20 +945,7 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
       [
         _big(c, ecashSats(r.amount), _pocket.nameOf(r.mint)),
         if (_madeNote.isNotEmpty) _text(c, _madeNote),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: c.subtleFill,
-            border: Border.all(color: c.glassBorder),
-            borderRadius: NymRadius.rsm,
-          ),
-          child: Text(
-            r.token,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: c.textDim, fontSize: 12),
-          ),
-        ),
+        _code(c, r.token, lines: 4),
       ],
       [_backBtn(c), _copyBtn(c, r.token, main: true)],
     );
@@ -1436,49 +1162,6 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     }
   }
 
-  List<Widget> _invoice(NymColors c, String pr) => [
-    Center(
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(12),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: NymRadius.rsm,
-        ),
-        child: QrImageView(
-          data: pr,
-          size: 200,
-          padding: EdgeInsets.zero,
-          backgroundColor: Colors.white,
-        ),
-      ),
-    ),
-    Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: c.subtleFill,
-        border: Border.all(color: c.lightning.withValues(alpha: 0.3)),
-        borderRadius: NymRadius.rsm,
-      ),
-      child: Text(
-        pr,
-        maxLines: 3,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: c.textDim, fontSize: 12),
-      ),
-    ),
-  ];
-
-  Widget _textLink(NymColors c, String key, String label, VoidCallback run) =>
-      Center(
-        child: TextButton(
-          key: ValueKey(key),
-          onPressed: _busy ? null : run,
-          style: TextButton.styleFrom(foregroundColor: c.primary),
-          child: Text(label, textAlign: TextAlign.center),
-        ),
-      );
-
   Future<void> _linkedPay(String pr, VoidCallback done) async {
     final w = _linked;
     if (w == null) return;
@@ -1551,75 +1234,8 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
     );
   }
 
-  Widget _card(
-    NymColors c,
-    String title,
-    String sub, {
-    String amount = '',
-    List<Widget> actions = const [],
-  }) => Container(
-    margin: const EdgeInsets.only(bottom: 12),
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: c.subtleFill,
-      border: Border.all(color: c.glassBorder),
-      borderRadius: NymRadius.rmd,
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      color: c.text,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    sub,
-                    style: TextStyle(
-                      color: c.textDim,
-                      fontSize: 13,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (amount.isNotEmpty) ...[
-              const SizedBox(width: 12),
-              Text(
-                amount,
-                style: TextStyle(
-                  color: c.text,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ],
-        ),
-        if (actions.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, children: actions),
-        ],
-      ],
-    ),
-  );
-
   Widget _walletView(NymColors c) {
     final w = _linked;
-    final p = kEcashOn ? _service.pocket : null;
     return _page(
       c,
       'Wallet',
@@ -1657,31 +1273,233 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
               ),
             ],
           ),
-        if (p != null)
-          p.broken
-              ? _card(c, tr('Ecash pocket'), tr(kEcashErrors['locked']!))
-              : _card(
-                  c,
-                  tr('Ecash pocket'),
-                  p.ready
-                      ? tr(
-                          'Cash for private chats and zaps, even over the mesh',
-                        )
-                      : tr(
-                          'Digital cash for private chats and zaps, even over the mesh without internet.',
-                        ),
-                  amount: p.ready ? ecashSats(p.balance) : '',
-                  actions: [
-                    _small(
-                      c,
-                      tr(p.ready ? 'Open' : 'Set up'),
-                      _home,
-                      key: 'walletPocket',
-                    ),
-                  ],
-                ),
+        ..._pockets(c),
       ],
       [_closeBtn(c)],
+    );
+  }
+
+  List<Widget> _pockets(NymColors c) {
+    final p = kEcashOn ? _service.pocket : null;
+    if (p == null) return const [];
+    final v = _xsl.view;
+    final able = _xsl.pocket != null;
+    final cash = tr('Cash for private chats and zaps, even over the mesh');
+    Widget pocket(
+      String title,
+      String sub,
+      String amount,
+      String key,
+      String label,
+      VoidCallback? run,
+    ) => _card(
+      c,
+      tr(title),
+      sub,
+      amount: amount,
+      actions: [if (run != null) _small(c, tr(label), run, key: key)],
+    );
+    final btc = p.ready || p.broken;
+    final coin = v.ready || v.locked;
+    return [
+      if (btc)
+        p.broken
+            ? pocket(_title, tr(kEcashErrors['locked']!), '', '', '', null)
+            : pocket(
+                _title,
+                cash,
+                ecashSats(p.balance),
+                'walletPocket',
+                'Open',
+                _home,
+              ),
+      if (coin)
+        v.locked
+            ? pocket(
+                'Scruple pocket',
+                tr(kScrupleErrors['locked']!),
+                '',
+                '',
+                '',
+                null,
+              )
+            : pocket(
+                'Scruple pocket',
+                cash,
+                xsl(v.balance),
+                'walletScruple',
+                'Open',
+                _goScruple,
+              ),
+      if (!btc && !coin)
+        pocket(
+          'Ecash pocket',
+          tr(
+            'Digital cash for private chats and zaps, even over the mesh without internet.',
+          ),
+          '',
+          'walletPocket',
+          'Set up',
+          able ? () => _choose(() => unawaited(_hub())) : _home,
+        )
+      else if (!btc)
+        pocket(
+          'Bitcoin pocket',
+          tr('Ecash counted in sats'),
+          '',
+          'walletPocket',
+          'Set up',
+          _home,
+        )
+      else if (!coin && able)
+        pocket(
+          'Scruple pocket',
+          tr('Ecash counted in XSL'),
+          '',
+          'walletScruple',
+          'Set up',
+          _goScruple,
+        ),
+    ];
+  }
+
+  Widget _chooseView(NymColors c) {
+    final p = _service.pocket, v = _xsl.view;
+    final btc = p?.ready ?? false;
+    final fresh = !btc && !v.ready;
+    final up = _up;
+    void enter(PocketCoin coin) {
+      void again() => _choose(up);
+      _up = fresh ? up : again;
+      _pick = again;
+      if (coin == PocketCoin.scruple) {
+        _goScruple();
+      } else {
+        unawaited(_goBitcoin());
+      }
+    }
+
+    Widget option(
+      String key,
+      Widget icon,
+      String title,
+      String sub,
+      String amount,
+      VoidCallback run,
+    ) => Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: c.subtleFill,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: c.glassBorder),
+          borderRadius: NymRadius.rmd,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey(key),
+          onTap: run,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 64),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                icon,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        sub,
+                        style: TextStyle(
+                          color: c.textDim,
+                          fontSize: 13,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (amount.isNotEmpty) ...[
+                  const SizedBox(width: 12),
+                  Text(
+                    amount,
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return _page(
+      c,
+      'Ecash pocket',
+      [
+        _text(
+          c,
+          tr(
+            fresh
+                ? 'Ecash is digital cash for private chats and zaps, even over the mesh without internet. Which money do you want in your pocket?'
+                : widget.send
+                ? 'Which money do you want to send?'
+                : 'Which pocket do you want to open?',
+          ),
+        ),
+        if (_zap != null)
+          _text(c, tr('To {name}', {'name': _zap!.target.name})),
+        option(
+          'pocketBitcoin',
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              color: Color(0xFFF7931A),
+              shape: BoxShape.circle,
+            ),
+            child: SizedBox(
+              width: 40,
+              height: 40,
+              child: Icon(Icons.currency_bitcoin, color: Colors.white, size: 26),
+            ),
+          ),
+          tr('Bitcoin'),
+          tr(
+            fresh
+                ? 'Counted in sats. Add money and cash out over Lightning.'
+                : 'Ecash counted in sats',
+          ),
+          btc ? ecashSats(p!.balance) : '',
+          () => enter(PocketCoin.bitcoin),
+        ),
+        option(
+          'pocketScruple',
+          const ScrupleIcon(size: 40, color: Color(0xFF78A47B)),
+          tr('Scruple'),
+          tr(
+            fresh
+                ? 'Counted in XSL, made to withstand quantum computers. Add money with a Scruple transaction. New and less tested.'
+                : 'Ecash counted in XSL',
+          ),
+          v.ready ? xsl(v.balance) : '',
+          () => enter(PocketCoin.scruple),
+        ),
+        if (fresh) _text(c, tr('You can open the other one later.')),
+      ],
+      [if (up != null) _backBtn(c, up) else _closeBtn(c)],
     );
   }
 
@@ -2117,48 +1935,7 @@ class _EcashSheetState extends ConsumerState<EcashSheet> {
             'Write these on paper, in this order. Anyone who sees them can take the money.',
           ),
         ),
-        LayoutBuilder(
-          builder: (context, box) {
-            final cols = box.maxWidth > 380 ? 3 : 2;
-            final width = (box.maxWidth - 8 * (cols - 1)) / cols;
-            return Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (var i = 0; i < list.length; i++)
-                  Container(
-                    width: width,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: c.glassBorder),
-                      borderRadius: NymRadius.rsm,
-                    ),
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          TextSpan(
-                            text: '${i + 1} ',
-                            style: TextStyle(color: c.textDim),
-                          ),
-                          TextSpan(
-                            text: list[i],
-                            style: TextStyle(color: c.text),
-                          ),
-                        ],
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
+        _wordGrid(c, list),
         const SizedBox(height: 16),
         _text(
           c,

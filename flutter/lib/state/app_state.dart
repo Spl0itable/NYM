@@ -67,6 +67,7 @@ import '../features/presence/nyms_online.dart' show channelOnlineNyms;
 import '../features/pms/pm_logic.dart';
 import '../features/pms/upload_activity.dart';
 import '../features/polls/poll_logic.dart';
+import '../features/polls/poll_quote.dart';
 import '../features/toasts/toast_center.dart';
 import '../features/zaps/zap_logic.dart';
 import '../models/channel.dart';
@@ -282,6 +283,10 @@ class MessageZaps {
   }
 
   final Map<String, int> unverified;
+
+  MessageZaps? scruple;
+
+  bool get any => totalSats > 0 || (scruple?.totalSats ?? 0) > 0;
 
   int get zapperCount => zappers.length;
 
@@ -814,6 +819,21 @@ class AppState {
         ),
       );
 
+  Message pollRow(Poll p) =>
+      PollMessage.of(p, isOwn: p.pubkey == selfPubkey);
+
+  Message? pollMessage(String id) {
+    final p = polls[id];
+    return p == null || isPollHidden(p) ? null : pollRow(p);
+  }
+
+  Message? pollInChat(String storageKey, String id) {
+    final p = polls[id];
+    return p == null || !PollMessage.inChat(p, storageKey)
+        ? null
+        : pollMessage(id);
+  }
+
   Poll visiblePoll(Poll p) {
     if (!p.votes.keys.any(isPersonHidden)) return p;
     return Poll(
@@ -853,6 +873,8 @@ class AppState {
 
   /// True when [m] should be hidden: blocked author, keyword match, non-own heuristic spam, or spam-gated.
   bool isMessageFiltered(Message m) {
+    final poll = m.poll;
+    if (poll != null) return isPollHidden(poll);
     if (m.people.isNotEmpty && m.isSystemRow) return _unmaskableRow(m);
     return ContentFilter.hidden(_cf, _liveItem(m), m);
   }
@@ -1921,7 +1943,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (!s.countsTowardUnread(m)) continue;
       if (appThreadsEnabled && m.threadRoot != null) {
         roots ??= channelThreadRootIds(s, list,
-            canFilter: canFilter, nowSec: nowSec);
+            canFilter: canFilter, nowSec: nowSec, storageKey: key);
       }
       if (!channelMessageShown(s, m, list,
           canFilter: canFilter, nowSec: nowSec, rootIds: roots)) {
@@ -2824,7 +2846,21 @@ class AppStateNotifier extends StateNotifier<AppState> {
   }
 
   /// The stored message for its event/wrap id or shared nymMessageId, or null.
-  Message? messageById(String id) => id.isEmpty ? null : _msgByAnyId[id];
+  Message? messageById(String id) => id.isEmpty ? null : _rowFor(id);
+
+  Message? _rowFor(String id) {
+    final held = _msgByAnyId[id];
+    if (held != null) return held;
+    final poll = state.polls[id];
+    return poll == null ? null : state.pollRow(poll);
+  }
+
+  String? _convKeyFor(String id) {
+    final held = _convKeyByAnyId[id];
+    if (held != null) return held;
+    final poll = state.polls[id];
+    return poll == null ? null : PollMessage.keyOf(poll);
+  }
 
   Message? quoteSourceFor(String id, String fullNym, {String pubkey = ''}) {
     if (id.isEmpty) return null;
@@ -3605,7 +3641,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
         holdKey = '${r.messageId}|p|$p';
       }
     } else {
-      target = _msgByAnyId[r.messageId];
+      target = _rowFor(r.messageId);
     }
     final canonicalId = target?.id ?? holdKey;
     if (target == null) _holdReaction(r.messageId, holdKey);
@@ -3650,7 +3686,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   }
 
   void _dropUnloadedReactions(String id) {
-    if (_msgByAnyId.containsKey(id)) return;
+    if (_rowFor(id) != null) return;
     if (_reactors.remove(id) == null) return;
     state.reactions.remove(id);
     _dirtyReactionIds.remove(id);
@@ -3771,7 +3807,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   }
 
   bool isChannelReactionKey(String id) {
-    final m = _msgByAnyId[id];
+    final m = _rowFor(id);
     return m != null && !m.isPM && !m.isGroup;
   }
 
@@ -3783,7 +3819,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
   /// True when [messageId] matches any stored message by event id or nymMessageId.
   bool isKnownMessageId(String messageId) {
     if (messageId.isEmpty) return false;
-    return _msgByAnyId.containsKey(messageId);
+    return _rowFor(messageId) != null;
   }
 
   /// Applies one reaction add/remove and recomputes the tally; idempotent per (messageId, emoji, reactor).
@@ -3810,7 +3846,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     }
     _recomputeReactionTally(messageId);
     _markReactionDirty(messageId);
-    final key = _convKeyByAnyId[messageId];
+    final key = _convKeyFor(messageId);
     if (key == null && !_msgByAnyId.containsKey(messageId)) return;
     _usersKept(() => key == null ? _scheduleEmit() : _scheduleEmitFor(key));
   }
@@ -4162,7 +4198,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (PollLogic.isExpired(e)) return;
     if (state.polls.containsKey(e.id)) return;
     final poll = PollLogic.parsePoll(e);
-    if (poll == null) return;
+    if (poll == null || suppressDeletedMessage(state.pollRow(poll))) return;
     _storePoll(poll);
 
     final buffered = _pendingPollVotes.remove(e.id);
@@ -4202,6 +4238,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (!poll.options.any((o) => o.index == vote.optionIndex)) return;
     if (poll.votes.containsKey(vote.voter)) return;
     poll.votes[vote.voter] = vote.optionIndex;
+    onPollsChanged?.call();
     _scheduleEmit();
   }
 
@@ -4211,14 +4248,58 @@ class AppStateNotifier extends StateNotifier<AppState> {
     _scheduleEmit();
   }
 
+  void Function()? onPollsChanged;
+
+  int restorePolls(Object? rows) {
+    var added = 0;
+    for (final poll in PollCache.read(rows)) {
+      final held = state.polls[poll.id];
+      if (held == null) {
+        if (suppressDeletedMessage(state.pollRow(poll))) continue;
+        state.polls[poll.id] = poll;
+        _pollThreadMoved(poll);
+        added++;
+      } else {
+        poll.votes.forEach((k, v) => held.votes.putIfAbsent(k, () => v));
+      }
+      final target = held ?? poll;
+      for (final v in _pendingPollVotes.remove(poll.id) ?? const <PollVote>[]) {
+        if (!target.options.any((o) => o.index == v.optionIndex)) continue;
+        target.votes.putIfAbsent(v.voter, () => v.optionIndex);
+      }
+    }
+    if (added > 0) _scheduleEmit();
+    return added;
+  }
+
+  void _pollThreadMoved(Poll poll) {
+    if (!appThreadsEnabled) return;
+    for (final e in state.messages.entries) {
+      if (!PollMessage.inChat(poll, e.key)) continue;
+      if (!e.value.any((m) => m.threadRoot == poll.id)) continue;
+      _visibilityChanged();
+      _recountChannelSoon(e.key);
+    }
+  }
+
+  void _dropPoll(Poll poll) {
+    if (state.polls.remove(poll.id) == null) return;
+    _closedPolls.remove(poll.id);
+    _pollThreadMoved(poll);
+    onPollsChanged?.call();
+  }
+
   void _storePoll(Poll poll) {
     state.polls[poll.id] = poll;
+    _pollThreadMoved(poll);
+    onPollsChanged?.call();
     if (state.polls.length <= PollLogic.maxPolls) return;
     for (final old in state.polls.values.toList()) {
       if (state.polls.length <= PollLogic.maxPolls) return;
       if (old.id == poll.id || old.pubkey == state.selfPubkey) continue;
       state.polls.remove(old.id);
       _closedPolls.remove(old.id);
+      _pollThreadMoved(old);
     }
   }
 
@@ -4237,6 +4318,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (poll == null) return false;
     if (poll.votes.containsKey(state.selfPubkey)) return false;
     poll.votes[state.selfPubkey] = optionIndex;
+    onPollsChanged?.call();
     _scheduleEmit();
     return true;
   }
@@ -4264,7 +4346,40 @@ class AppStateNotifier extends StateNotifier<AppState> {
     bool verified = true,
   }) {
     if (messageId.isEmpty || amountSats <= 0) return false;
+    return _addZap(
+      state.zaps.putIfAbsent(messageId, MessageZaps.new),
+      zapperPubkey,
+      amountSats,
+      dedupKey,
+      verified,
+    );
+  }
+
+  bool recordScrupleZap({
+    required String messageId,
+    required String zapperPubkey,
+    required int grains,
+    required String dedupKey,
+    bool verified = true,
+  }) {
+    if (messageId.isEmpty || grains <= 0) return false;
     final mz = state.zaps.putIfAbsent(messageId, MessageZaps.new);
+    return _addZap(
+      mz.scruple ??= MessageZaps(),
+      zapperPubkey,
+      grains,
+      dedupKey,
+      verified,
+    );
+  }
+
+  bool _addZap(
+    MessageZaps mz,
+    String zapperPubkey,
+    int amountSats,
+    String dedupKey,
+    bool verified,
+  ) {
     if (mz.receipts.contains(dedupKey)) {
       // Already counted; a verified receipt only flips the unverified flag.
       if (verified && mz.unverified.remove(dedupKey) != null) {
@@ -5516,7 +5631,7 @@ class AppStateNotifier extends StateNotifier<AppState> {
     final root = m.threadRoot;
     if (conv == null || root == null || root.isEmpty || root == m.id) return conv;
     if (!appThreadsEnabled || m.isPM || m.groupId != null) return conv;
-    final rootMsg = _msgByAnyId[root];
+    final rootMsg = _rowFor(root);
     if (rootMsg == null || rootMsg.threadRoot != null) return conv;
     if (_conversationIdOf(rootMsg) != conv) return conv;
     return '$conv|$root';
@@ -6698,13 +6813,13 @@ class AppStateNotifier extends StateNotifier<AppState> {
     if (author != null && author.isNotEmpty && _hasMessageBy(id, author)) {
       return author;
     }
-    final m = _msgByAnyId[id];
+    final m = _rowFor(id);
     if (m == null) return null;
     return m.pubkey.isEmpty ? null : m.pubkey;
   }
 
   bool _hasMessageBy(String id, String author) {
-    final indexed = _msgByAnyId[id];
+    final indexed = _rowFor(id);
     if (indexed != null && indexed.pubkey == author) return true;
     for (final list in state.messages.values) {
       for (final m in list) {
@@ -6886,6 +7001,12 @@ class AppStateNotifier extends StateNotifier<AppState> {
       if (list != null && sweepKey(storageKey, list)) changed = true;
       if (changed) _scheduleEmit();
       return changed;
+    }
+    final poll = state.polls[messageId];
+    if (poll != null && (author == null || poll.pubkey == author)) {
+      _dropPoll(poll);
+      _scheduleEmit();
+      return true;
     }
     final convKey = _convKeyByAnyId[messageId];
     if (convKey != null) {
@@ -8293,7 +8414,8 @@ List<Message> visibleMessagesFor(AppState s, String storageKey) {
   final canFilter = _canFilter(s);
   final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   final roots = appThreadsEnabled && list.any((m) => m.threadRoot != null)
-      ? channelThreadRootIds(s, list, canFilter: canFilter, nowSec: nowSec)
+      ? channelThreadRootIds(s, list,
+          canFilter: canFilter, nowSec: nowSec, storageKey: storageKey)
       : null;
   final visible = [
     for (final m in list)
@@ -8334,12 +8456,15 @@ class VisibleMessagesMemo {
 }
 
 Set<String> channelThreadRootIds(AppState s, List<Message> list,
-        {required bool canFilter, required int nowSec}) =>
+        {required bool canFilter, required int nowSec, String? storageKey}) =>
     <String>{
       for (final m in list)
         if (m.threadRoot == null &&
             threadRootShown(s, m, canFilter: canFilter, nowSec: nowSec))
           threadKeyForMessage(m),
+      if (storageKey != null && storageKey.startsWith('#'))
+        for (final p in s.polls.values)
+          if (PollMessage.inChat(p, storageKey) && !s.isPollHidden(p)) p.id,
     }..remove('');
 
 bool threadRootShown(AppState s, Message root,
@@ -8348,13 +8473,8 @@ bool threadRootShown(AppState s, Message root,
   return root.expiresAt == null || !chatToolsHidden(root, nowSec);
 }
 
-bool threadRootLoaded(List<Message>? list, String root) {
-  if (list == null || root.isEmpty) return false;
-  for (final m in list) {
-    if (m.threadRoot == null && threadKeyForMessage(m) == root) return true;
-  }
-  return false;
-}
+bool threadRootLoaded(AppState s, String storageKey, String root) =>
+    root.isNotEmpty && threadRootMessage(s, storageKey, root) != null;
 
 bool typingShownIn(
     AppState s, String typingKey, String storageKey, String? viewRoot) {
@@ -8403,7 +8523,9 @@ bool replyVisibleAlone(AppState s, Message m, bool rootLocal) {
   if (_canFilter(s) && s.isMessageFiltered(m)) return false;
   final root = m.threadRoot;
   if (root == null || root.isEmpty) return true;
-  if (appThreadsEnabled && rootLocal) return false;
+  final held = rootLocal ||
+      (!m.isPM && !m.isGroup && s.pollMessage(root) != null);
+  if (appThreadsEnabled && held) return false;
   final peer = m.conversationPubkey;
   final bot = m.isPM &&
       !m.isGroup &&
@@ -8529,7 +8651,7 @@ Message? threadRootMessage(AppState s, String storageKey, String rootId) {
   for (final m in list) {
     if (m.threadRoot == null && threadKeyForMessage(m) == rootId) return m;
   }
-  return null;
+  return s.pollInChat(storageKey, rootId);
 }
 
 /// True when [threadRoot]'s reply is collapsed behind a thread that isn't open, so it was never on screen.

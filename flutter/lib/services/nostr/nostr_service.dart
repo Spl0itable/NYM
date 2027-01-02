@@ -1107,7 +1107,8 @@ class NostrService {
     final k = f.tags['k'] ?? const <String>[];
     if ((kinds.contains(EventKind.reaction) ||
             kinds.contains(EventKind.deletion) ||
-            kinds.contains(EventKind.zapReceipt)) &&
+            kinds.contains(EventKind.zapReceipt) ||
+            kinds.contains(EventKind.scrupleTip)) &&
         (k.contains('20000') || k.contains('23333'))) {
       return true;
     }
@@ -1298,7 +1299,7 @@ class NostrService {
     }
     // NIP-57 zap receipts to us (`#k:[20000,23333,1059,0]`).
     filters.add(NostrFilter(
-      kinds: [EventKind.zapReceipt],
+      kinds: [EventKind.zapReceipt, EventKind.scrupleTip],
       since: chSince,
       limit: lim(200),
       tags: {
@@ -1309,7 +1310,7 @@ class NostrService {
     // Zap receipts on everyone's channel messages.
     if (channelMode) {
       filters.add(NostrFilter(
-        kinds: [EventKind.zapReceipt],
+        kinds: [EventKind.zapReceipt, EventKind.scrupleTip],
         since: chSince,
         limit: lim(100),
         tags: {
@@ -1348,8 +1349,8 @@ class NostrService {
     if (channelMode) {
       filters.add(NostrFilter(
         kinds: [EventKind.appData],
-        since: chSince,
-        limit: lim(100),
+        since: d1Available ? chSince - 900 : chSince,
+        limit: 100,
         tags: {
           't': [AppDataTopic.poll, AppDataTopic.pollVote],
         },
@@ -3041,6 +3042,34 @@ class NostrService {
             content: rumor.content));
     await pool.publish(signed);
     return signed;
+  }
+
+  Future<NostrEvent?> signPublic(
+    int kind,
+    List<List<String>> tags,
+    String content,
+  ) async {
+    final sig = signer;
+    if (sig == null) return null;
+    return sig.sign(
+      UnsignedEvent(
+        pubkey: identity.pubkey,
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        kind: kind,
+        tags: tags,
+        content: content,
+      ),
+    );
+  }
+
+  Future<void> publishSigned(NostrEvent signed, {String geohash = ''}) async {
+    if (geohash.isEmpty) {
+      await pool.publish(signed);
+      return;
+    }
+    final closest =
+        closestGeoRelays(geohash).map((r) => r.url).toList(growable: false);
+    await pool.publishGeo(signed, closest);
   }
 
   /// Mints our own kind-9735 receipt for a channel zap, with a `k` tag so live badge subscriptions match.

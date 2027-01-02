@@ -147,6 +147,8 @@ class NymColors extends ThemeExtension<NymColors> {
       ? const Color(0x08000000) // black @ 0.03
       : const Color(0x0DFFFFFF); // white @ 0.05
 
+  Color get scruple => isLight ? const Color(0xFF4A7A4F) : const Color(0xFF78A47B);
+
   @override
   NymColors copyWith({
     Color? primary,

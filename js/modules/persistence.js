@@ -462,6 +462,7 @@
         },
 
         _isChannelReactionTarget(messageId) {
+            if (messageId && this.polls instanceof Map && this.polls.has(messageId)) return true;
             if (!messageId || !(this.messages instanceof Map)) return false;
             for (const list of this.messages.values()) {
                 if (!Array.isArray(list)) continue;
@@ -552,6 +553,10 @@
             const pk = this.pubkey;
             this._schedulePersist('meta', META_CHANNEL_COVERED, () => {
                 if (this.pubkey !== pk) return;
+                if (this._dedupSetsHydrated && !this._channelCoveredRead) {
+                    this._channelCoveredLate = true;
+                    return;
+                }
                 const map = {};
                 const saved = this._channelCoveredSaved && this._channelCoveredSaved.pk === pk ? this._channelCoveredSaved.map : null;
                 if (saved) for (const [k, v] of Object.entries(saved)) if (Number.isFinite(v) && v > 0) map[k] = v;
@@ -559,7 +564,8 @@
                 const keys = Object.keys(map).sort((a, b) => map[b] - map[a]).slice(0, 200);
                 const out = {};
                 for (const k of keys) out[k] = map[k];
-                this._cachePut('meta', { key: META_CHANNEL_COVERED, pk, map: out });
+                const polls = typeof this._pollCacheRows === 'function' ? this._pollCacheRows() : [];
+                this._cachePut('meta', { key: META_CHANNEL_COVERED, pk, map: out, polls });
             });
         },
 
@@ -616,6 +622,13 @@
                 this._trimTimer = null;
                 this._trimAllStores().catch(() => { });
             }, 30000);
+        },
+
+        _persistDeletedIds() {
+            if (this._cacheDisabled || !this.deletedEventIds || !this.deletedEventIds.size) return;
+            this._schedulePersist('meta', META_DELETED_EVENT_IDS, () => {
+                this._cachePut('meta', { key: META_DELETED_EVENT_IDS, ids: Array.from(this.deletedEventIds) });
+            });
         },
 
         _persistDedupSets() {
@@ -751,6 +764,7 @@
             // Idempotent: init() calls this early and hydrateFromCache calls it again as a no-op.
             if (this._dedupSetsHydrated) return;
             this._dedupSetsHydrated = true;
+            let pollRows = null;
             try {
                 const meta = await this._cacheGetAll('meta');
                 try { await this._hydratePqKeys(meta); } catch (_) { }
@@ -764,7 +778,10 @@
                         continue;
                     }
                     if (m && m.key === META_CHANNEL_COVERED && m.map && typeof m.map === 'object' && typeof m.pk === 'string') {
-                        this._channelCoveredSaved = { pk: m.pk, map: m.map };
+                        if (Array.isArray(m.polls)) {
+                            this._channelCoveredSaved = { pk: m.pk, map: m.map };
+                            pollRows = m.polls;
+                        }
                         continue;
                     }
                     if (m && m.key === 'firstMsgGate' && m.data && typeof m.data === 'object') {
@@ -814,6 +831,12 @@
                     }
                 }
             } catch (_) { }
+            this._channelCoveredRead = true;
+            if (pollRows && typeof this._pollCacheRestore === 'function') { try { if (this._pollCacheRestore(pollRows)) this.renderChannelPolls(); } catch (_) { } }
+            if (this._channelCoveredLate) {
+                this._channelCoveredLate = false;
+                this._persistChannelCovered();
+            }
         },
 
         // Runs late, only once the PM/group stores are hydrated (see _hydrateDedupSets).
@@ -1138,6 +1161,8 @@
                         if (m.nymMessageId) heldIds.add(m.nymMessageId);
                     }
                 }
+
+                if (this.polls instanceof Map) for (const id of this.polls.keys()) heldIds.add(id);
 
                 for (const r of reactions) {
                     await breathe();
@@ -1605,6 +1630,7 @@
 
         persistDedupSets() {
             this._persistDedupSets();
+            this._persistDeletedIds();
         }
     });
 })();

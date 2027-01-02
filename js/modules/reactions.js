@@ -977,14 +977,11 @@ Object.assign(NYM.prototype, {
 
         // The row is always a direct child of the message row.
         let reactionsRow = messageEl.querySelector(':scope > .reactions-row');
-        let zapBadge = null;
+        let zapBadges = [];
         let addZapBtn = null;
 
         if (reactionsRow) {
-            zapBadge = reactionsRow.querySelector('.zap-badge');
-            if (zapBadge) {
-                zapBadge = zapBadge.cloneNode(true);
-            }
+            zapBadges = Array.from(reactionsRow.querySelectorAll('.zap-badge'), (el) => el.cloneNode(true));
             addZapBtn = reactionsRow.querySelector('.add-zap-btn');
             if (addZapBtn) {
                 addZapBtn = addZapBtn.cloneNode(true);
@@ -1002,9 +999,7 @@ Object.assign(NYM.prototype, {
         const rebind = this.reactorsModal && reactionsRow.contains(this.reactorsModal._anchor) ? this.reactorsModal : null;
         reactionsRow.innerHTML = '';
 
-        if (zapBadge) {
-            reactionsRow.appendChild(zapBadge);
-        }
+        zapBadges.forEach((el) => reactionsRow.appendChild(el));
 
         if (addZapBtn) {
             reactionsRow.appendChild(addZapBtn);

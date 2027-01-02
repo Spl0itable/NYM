@@ -296,7 +296,7 @@ String mintLabelOf(String url) {
 
 String mintHostOf(String url) => mintLabelOf(url).split('/').first;
 
-String _cleanNote(Object? text) {
+String cleanEcashNote(Object? text) {
   if (text is! String) return '';
   final t = text
       .replaceAll(_rxHidden, ' ')
@@ -396,7 +396,7 @@ CashuToken? decodeCashuToken(String raw, {bool anyMint = false}) {
       mint: t.mints.first,
       unit: unit,
       amount: amount,
-      note: _cleanNote(t.note),
+      note: cleanEcashNote(t.note),
       proofs: proofs,
       locked: proofs.any((p) => p.s.startsWith('[')),
       newer: proofs.any((p) => !RegExp(r'^0[01]').hasMatch(p.id)),

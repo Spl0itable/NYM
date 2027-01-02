@@ -87,6 +87,7 @@ CtxTarget enrichCtxTarget(AppState s, CtxTarget target, {bool? reportable}) {
     anonLane: target.anonLane,
     reportable: reportable ?? target.reportable,
     bluetooth: target.bluetooth,
+    poll: target.poll,
   );
 }
 

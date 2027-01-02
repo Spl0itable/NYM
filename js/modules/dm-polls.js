@@ -121,6 +121,38 @@
         return p ? '📊 ' + STRINGS.previewPrefix + p.question : content;
     }
 
+    function quoteText(question, options) {
+        const lines = ['📊 ' + STRINGS.previewPrefix + cleanText(question, LIMITS.questionMax)];
+        for (const o of Array.isArray(options) ? options : []) {
+            const text = cleanText(o, LIMITS.optionMax);
+            if (text) lines.push(lines.length + '. ' + text);
+        }
+        return lines.join('\n');
+    }
+
+    const QUOTE_HEADS = Object.freeze(['📊', '[Poll]']);
+
+    function isQuote(text) {
+        const t = String(text || '').trim();
+        return QUOTE_HEADS.some((h) => t.startsWith(h));
+    }
+
+    function looseText(s) {
+        return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    }
+
+    function quoteMatch(text, question) {
+        const ask = String(question || '').trim();
+        if (!ask || !isQuote(text)) return 0;
+        const q = looseText(ask);
+        if (!q) return String(text).includes(ask) ? 1 : 0;
+        const n = looseText(text);
+        const at = n.indexOf(q);
+        if (at >= 0 && at <= 24) return 1 + q.length;
+        const cut = n.replace(/^poll/, '');
+        return cut.length >= 8 && q.startsWith(cut) ? 1 + cut.length : 0;
+    }
+
     function voteTags(pollId, optionIndex) {
         return [['type', TYPES.vote], ['e', pollId], ['response', String(optionIndex)]];
     }
@@ -259,7 +291,7 @@
 
     G.NymDmPolls = {
         LIMITS, TYPES, STRINGS, PREFIX,
-        pctEncode, pctDecode, cleanText, cleanPoll, buildPollContent, parsePoll, previewText,
+        pctEncode, pctDecode, cleanText, cleanPoll, buildPollContent, parsePoll, previewText, quoteText, isQuote, quoteMatch,
         voteTags, voteContent, closeTags, closeContent, clampTs, parseControl,
         emptyEntry, applyVote, applyClose, closedAt, tally, percent, nextVoteTs, votesLabel, prune,
     };

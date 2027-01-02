@@ -25,7 +25,7 @@
         if (tools && x.forward) out.push('forward');
         if (tools && x.keepOffered) out.push(x.kept ? 'unkeep' : 'keep');
         if (!x.self && x.id && x.author && !x.anonLane) out.push('zap');
-        if (x.self && x.id && x.content && !x.anonLane && !x.bluetooth) out.push('edit');
+        if (x.self && x.id && x.content && !x.poll && !x.anonLane && !x.bluetooth) out.push('edit');
         if (x.id && !x.anonLane && !x.bluetooth && (x.self || x.modDelete)) out.push('delete');
         if (x.edited && x.id) out.push('editHistory');
         if (x.hexId) out.push('eventDetails');

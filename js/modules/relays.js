@@ -4221,7 +4221,7 @@ Object.assign(NYM.prototype, {
         if (!f || !Array.isArray(f.kinds) || this._isScopedFilter(f)) return false;
         if (f.kinds.includes(20000) || f.kinds.includes(23333)) return true;
         const k = Array.isArray(f['#k']) ? f['#k'].map(String) : [];
-        if ((f.kinds.includes(7) || f.kinds.includes(5) || f.kinds.includes(9735)) && (k.includes('20000') || k.includes('23333'))) return true;
+        if ((f.kinds.includes(7) || f.kinds.includes(5) || f.kinds.includes(9735) || f.kinds.includes(9322)) && (k.includes('20000') || k.includes('23333'))) return true;
         const t = Array.isArray(f['#t']) ? f['#t'] : [];
         return f.kinds.includes(30078) && t.some((x) => x === 'nym-presence' || x === 'nym-poll' || x === 'nym-poll-vote');
     },
@@ -4288,10 +4288,10 @@ Object.assign(NYM.prototype, {
             filters.push({ kinds: [5], "#k": ["20000", "23333", "1059"], since: d1Available ? nowSec : since24h, limit: lim(100) });
         }
         if (this.pubkey) {
-            filters.push({ kinds: [9735], "#p": [this.pubkey], "#k": ["20000", "23333", "1059", "0"], since: chSince, limit: lim(200) });
+            filters.push({ kinds: [9735, 9322], "#p": [this.pubkey], "#k": ["20000", "23333", "1059", "0"], since: chSince, limit: lim(200) });
         }
         if (channelMode) {
-            filters.push({ kinds: [9735], "#k": ["20000", "23333"], since: chSince, limit: lim(100) });
+            filters.push({ kinds: [9735, 9322], "#k": ["20000", "23333"], since: chSince, limit: lim(100) });
         }
         filters.push({ kinds: [9735], "#k": ["1059"], since: chSince, limit: lim(100) });
 
@@ -4304,7 +4304,7 @@ Object.assign(NYM.prototype, {
             filters.push(f);
         }
         if (channelMode) {
-            filters.push({ kinds: [30078], "#t": ["nym-poll", "nym-poll-vote"], since: chSince, limit: lim(100) });
+            filters.push({ kinds: [30078], "#t": ["nym-poll", "nym-poll-vote"], since: d1Available ? chSince - 900 : chSince, limit: 100 });
         }
         // Scoped to conversation partners, group members and ourselves; follows the send gate (pqSendCapable).
         if (this.pubkey && typeof this.pqEnabled === 'function' && this.pqEnabled()) {
@@ -7058,7 +7058,7 @@ Object.assign(NYM.prototype, {
         } catch (_) { }
 
         const is30078Fanout = evt && evt.kind === 30078 && evt.tags && evt.tags.some(t => t[0] === 't' && ['nym-poll', 'nym-poll-vote'].includes(t[1]));
-        const wideFanout = evt && (evt.kind === 0 || evt.kind === 5 || evt.kind === 7 || evt.kind === 20000 || evt.kind === 23333 || evt.kind === 9734 || evt.kind === 9735 || evt.kind === 1059 || evt.kind === 25051 || evt.kind === 25052 || is30078Fanout);
+        const wideFanout = evt && (evt.kind === 0 || evt.kind === 5 || evt.kind === 7 || evt.kind === 20000 || evt.kind === 23333 || evt.kind === 9734 || evt.kind === 9735 || evt.kind === 9322 || evt.kind === 10022 || evt.kind === 1059 || evt.kind === 25051 || evt.kind === 25052 || is30078Fanout);
 
         const writeOnly = this.writeOnlyRelays || new Set();
         const refused = this._writeRefusedFor(evt && evt.kind);

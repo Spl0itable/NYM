@@ -29,7 +29,7 @@ import '../../widgets/common/nym_avatar.dart';
 import '../../widgets/nym_icons.dart';
 import '../share/share_sheet.dart';
 import '../../widgets/common/nym_sheet.dart';
-import '../ecash/ecash_service.dart';
+import '../ecash/scruple_service.dart';
 import '../i18n/i18n.dart';
 import '../accounts/account_host.dart';
 import '../accounts/account_logic.dart' show AccountLogic;
@@ -1269,7 +1269,7 @@ class _NickEditModalState extends ConsumerState<NickEditModal> {
     final index = accounts?.changes.value;
     final current = index?.activeAccount;
     final self = controller.identity;
-    final pocket = await ref.read(ecashProvider).leaveLine();
+    final pocket = await pocketLeaveLine(ref);
     if (!mounted) return;
     final ok = index != null && current != null
         ? await showAppConfirm(

@@ -57,7 +57,7 @@ bool isDroppedChannelContent(String content) =>
 bool isEncryptedBlobChannelEvent(NostrEvent e) =>
     isEncryptedBlobChannelKind(e.kind) && isDroppedChannelContent(e.content);
 
-const List<int> _pointerKinds = [7, 9735, 20000, 23333];
+const List<int> _pointerKinds = [7, 9735, 9322, 20000, 23333];
 
 bool pointsAtDroppedBlob(NostrEvent e, Set<String> dropped) {
   if (dropped.isEmpty || !_pointerKinds.contains(e.kind)) return false;

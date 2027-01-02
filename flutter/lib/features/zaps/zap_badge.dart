@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../ecash/ecash_sheet.dart';
+import '../ecash/scruple_icon.dart';
+import '../ecash/scruple_service.dart';
 import '../../core/theme/nym_colors.dart';
 import '../../core/utils/nym_utils.dart';
 import '../../models/message.dart';
@@ -29,17 +31,142 @@ class ZapBadge extends ConsumerStatefulWidget {
   ConsumerState<ZapBadge> createState() => _ZapBadgeState();
 }
 
-class _ZapBadgeState extends ConsumerState<ZapBadge>
+class _ZapBadgeState extends ConsumerState<ZapBadge> {
+  Message get message => widget.message;
+
+  @override
+  Widget build(BuildContext context) {
+    final (sats, grains, unverifiedSats, doubt) = ref.watch(appStateProvider.select((s) {
+      final z = s.zaps[message.id];
+      return (
+        z?.visible((pk) => s.isPersonHidden(pk)),
+        z?.scruple?.visible((pk) => s.isPersonHidden(pk)),
+        z?.unverifiedSats ?? 0,
+        z?.scruple?.unverifiedSats ?? 0,
+      );
+    }));
+    final total = sats?.sats ?? 0;
+    final xslTotal = grains?.sats ?? 0;
+    if (total <= 0 && xslTotal <= 0) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: _pills(0, 0, '', ''),
+      );
+    }
+    final zappers = sats?.zappers ?? 0;
+    // Tooltip adds " (U unverified)" when any zap wasn't validated against the recipient's LNURL provider key.
+    final zapperLabel = zappers == 1
+        ? tr('{n} zapper', {'n': abbreviateNumber(zappers)})
+        : tr('{n} zappers', {'n': abbreviateNumber(zappers)});
+    final tooltip = unverifiedSats > 0
+        ? tr('{zappers} • {total} sats total ({u} unverified)', {
+            'zappers': zapperLabel,
+            'total': abbreviateNumber(total),
+            'u': abbreviateNumber(unverifiedSats),
+          })
+        : tr('{zappers} • {total} sats total', {
+            'zappers': zapperLabel,
+            'total': abbreviateNumber(total),
+          });
+    final coinTip = [
+      tr('Zapped with Scruple: {amount}', {'amount': xsl(xslTotal)}),
+      if (doubt > 0) tr('{amount} not checked', {'amount': xsl(doubt)}),
+    ].join(' · ');
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ..._pills(total, xslTotal, tooltip, coinTip),
+        // Quick-zap only when the author pubkey is known.
+        if (message.pubkey.isNotEmpty && !message.anonLane) ...[
+          const SizedBox(width: 5),
+          _QuickZapBtn(
+            onTap: () => _quickZap(context),
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _pills(int sats, int grains, String tip, String coinTip) => [
+        _ZapPill(
+          key: const ValueKey('zapPill'),
+          total: sats,
+          label: abbreviateNumber(sats),
+          tooltip: tip,
+        ),
+        if (sats > 0 && grains > 0) const SizedBox(width: 5),
+        _ZapPill(
+          key: const ValueKey('scrupleZapPill'),
+          total: grains,
+          label: xslText(grains),
+          tooltip: coinTip,
+          scruple: true,
+        ),
+      ];
+
+  /// Fresh-fetches the author's lightning address before opening the zap modal, so an unseen kind 0 isn't reported as unzappable.
+  Future<void> _quickZap(BuildContext context) async {
+    if (ref.read(nostrControllerProvider).anonLaneZapRefused(message.id)) {
+      return;
+    }
+    // Prefer the live profile nym over the one frozen onto the message.
+    final liveNym = ref.read(appStateProvider).users[message.pubkey]?.nym;
+    final baseNym = pickDisplayNym(liveNym, message.author);
+    showToast(
+        tr('Checking if @{nym} can receive zaps...', {'nym': isolateNym(baseNym)}));
+    final controller = ref.read(nostrControllerProvider);
+    final lnAddr =
+        await controller.resolveLightningAddressForZap(message.pubkey);
+    if (lnAddr == null || lnAddr.isEmpty) {
+      if (context.mounted &&
+          EcashSheet.openZap(context, message.pubkey, messageId: message.id)) {
+        return;
+      }
+      showToast(tr(
+          '@{nym} cannot receive zaps (no lightning address set)',
+          {'nym': baseNym}));
+      return;
+    }
+    if (!context.mounted) return;
+    await ZapModal.show(
+      context,
+      recipientPubkey: message.pubkey,
+      recipientNym: baseNym,
+      lightningAddress: lnAddr,
+      messageId: message.id,
+      originalKind:
+          inferOriginalKind(message, view: ref.read(currentViewProvider)),
+    );
+  }
+}
+
+class _ZapPill extends StatefulWidget {
+  const _ZapPill({
+    super.key,
+    required this.total,
+    required this.label,
+    required this.tooltip,
+    this.scruple = false,
+  });
+
+  final int total;
+  final String label;
+  final String tooltip;
+  final bool scruple;
+
+  @override
+  State<_ZapPill> createState() => _ZapPillState();
+}
+
+class _ZapPillState extends State<_ZapPill>
     with SingleTickerProviderStateMixin {
   final GlobalKey _badgeKey = GlobalKey();
 
   /// 0.55s scale-and-glow pulse played each time the total ticks up.
   late final AnimationController _shock;
 
-  /// -1 until first observed; the initial total is recorded without a burst so only live increases pop.
-  int _lastTotal = -1;
-
-  Message get message => widget.message;
+  late int _lastTotal = widget.total;
 
   @override
   void initState() {
@@ -58,17 +185,9 @@ class _ZapBadgeState extends ConsumerState<ZapBadge>
 
   @override
   Widget build(BuildContext context) {
-    final zaps = ref.watch(zapsProvider)[message.id];
-    final shown = ref.watch(appStateProvider
-        .select((s) => zaps?.visible((pk) => s.isPersonHidden(pk))));
-    if (zaps == null || shown == null || shown.sats <= 0) {
-      if (_lastTotal < 0) _lastTotal = 0;
-      return const SizedBox.shrink();
-    }
-
-    final total = shown.sats;
+    final total = widget.total;
     // Burst and pulse on a live total increase, anchored to the badge.
-    if (_lastTotal >= 0 && total > _lastTotal) {
+    if (total > _lastTotal) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (!(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
@@ -76,94 +195,76 @@ class _ZapBadgeState extends ConsumerState<ZapBadge>
         }
         final box = _badgeKey.currentContext?.findRenderObject() as RenderBox?;
         if (box == null || !box.hasSize) return;
-        ZapBurst.play(context, box.localToGlobal(box.size.center(Offset.zero)));
+        ZapBurst.play(
+          context,
+          box.localToGlobal(box.size.center(Offset.zero)),
+          scruple: widget.scruple,
+        );
       });
     }
     _lastTotal = total;
-
-    final zappers = shown.zappers;
-    // Tooltip adds " (U unverified)" when any zap wasn't validated against the recipient's LNURL provider key.
-    final unverifiedSats = zaps.unverifiedSats;
-    final zapperLabel = zappers == 1
-        ? tr('{n} zapper', {'n': abbreviateNumber(zappers)})
-        : tr('{n} zappers', {'n': abbreviateNumber(zappers)});
-    final tooltip = unverifiedSats > 0
-        ? tr('{zappers} • {total} sats total ({u} unverified)', {
-            'zappers': zapperLabel,
-            'total': abbreviateNumber(total),
-            'u': abbreviateNumber(unverifiedSats),
-          })
-        : tr('{zappers} • {total} sats total', {
-            'zappers': zapperLabel,
-            'total': abbreviateNumber(total),
-          });
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        NymTooltip(
-          message: tooltip,
-          // The constant inner pill is the cached `child`; transforms re-evaluate each tick.
-          child: AnimatedBuilder(
-            animation: _shock,
-            builder: (context, child) {
-              final shock = _ZapBadgeShock.at(_shock.value, _shock.isAnimating);
-              return Transform.translate(
-                offset: Offset(shock.dx, 0),
-                child: Transform.scale(
-                  scale: shock.scale,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: const BorderRadius.all(Radius.circular(20)),
-                      boxShadow: _shockGlow(),
-                    ),
-                    child: child,
-                  ),
+    if (total <= 0) return const SizedBox.shrink();
+    final tint = widget.scruple ? context.nym.scruple : _kLightning;
+    return NymTooltip(
+      message: widget.tooltip,
+      // The constant inner pill is the cached `child`; transforms re-evaluate each tick.
+      child: AnimatedBuilder(
+        animation: _shock,
+        builder: (context, child) {
+          final shock = _ZapBadgeShock.at(_shock.value, _shock.isAnimating);
+          return Transform.translate(
+            offset: Offset(shock.dx, 0),
+            child: Transform.scale(
+              scale: shock.scale,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: const BorderRadius.all(Radius.circular(20)),
+                  boxShadow: _shockGlow(),
                 ),
-              );
-            },
-            child: Container(
-              key: _badgeKey,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0x26F7931A), Color(0x14F7931A)], // .15 / .08
-                ),
-                border: Border.all(color: const Color(0x4DF7931A)), // .3
-                borderRadius: const BorderRadius.all(Radius.circular(20)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CustomPaint(painter: _BoltPainter(_kLightning)),
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    abbreviateNumber(total),
-                    style: const TextStyle(
-                      color: _kLightning,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+                child: child,
               ),
             ),
+          );
+        },
+        child: Container(
+          key: _badgeKey,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                tint.withValues(alpha: 0.15),
+                tint.withValues(alpha: 0.08),
+              ],
+            ),
+            border: Border.all(color: tint.withValues(alpha: 0.3)),
+            borderRadius: const BorderRadius.all(Radius.circular(20)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.scruple)
+                ScrupleIcon(size: 14, color: tint)
+              else
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CustomPaint(painter: _BoltPainter(_kLightning)),
+                ),
+              const SizedBox(width: 4),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  color: tint,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
         ),
-        // Quick-zap only when the author pubkey is known.
-        if (message.pubkey.isNotEmpty && !message.anonLane) ...[
-          const SizedBox(width: 5),
-          _QuickZapBtn(
-            onTap: () => _quickZap(context),
-          ),
-        ],
-      ],
+      ),
     );
   }
 
@@ -171,8 +272,10 @@ class _ZapBadgeState extends ConsumerState<ZapBadge>
   List<BoxShadow> _shockGlow() {
     if (!_shock.isAnimating) return const [];
     final t = _shock.value;
-    const orange = Color(0xFFF7931A);
-    const gold = Color(0xFFFFD86B);
+    final orange =
+        widget.scruple ? const Color(0xFF78A47B) : const Color(0xFFF7931A);
+    final gold =
+        widget.scruple ? const Color(0xFFB7D3B9) : const Color(0xFFFFD86B);
     const cyan = Color(0xFF9FE8FF);
     final Color main;
     final double mainBlur;
@@ -221,41 +324,6 @@ class _ZapBadgeState extends ConsumerState<ZapBadge>
       red: ch(a.r, b.r),
       green: ch(a.g, b.g),
       blue: ch(a.b, b.b),
-    );
-  }
-
-  /// Fresh-fetches the author's lightning address before opening the zap modal, so an unseen kind 0 isn't reported as unzappable.
-  Future<void> _quickZap(BuildContext context) async {
-    if (ref.read(nostrControllerProvider).anonLaneZapRefused(message.id)) {
-      return;
-    }
-    // Prefer the live profile nym over the one frozen onto the message.
-    final liveNym = ref.read(appStateProvider).users[message.pubkey]?.nym;
-    final baseNym = pickDisplayNym(liveNym, message.author);
-    showToast(
-        tr('Checking if @{nym} can receive zaps...', {'nym': isolateNym(baseNym)}));
-    final controller = ref.read(nostrControllerProvider);
-    final lnAddr =
-        await controller.resolveLightningAddressForZap(message.pubkey);
-    if (lnAddr == null || lnAddr.isEmpty) {
-      if (context.mounted &&
-          EcashSheet.openZap(context, message.pubkey, messageId: message.id)) {
-        return;
-      }
-      showToast(tr(
-          '@{nym} cannot receive zaps (no lightning address set)',
-          {'nym': baseNym}));
-      return;
-    }
-    if (!context.mounted) return;
-    await ZapModal.show(
-      context,
-      recipientPubkey: message.pubkey,
-      recipientNym: baseNym,
-      lightningAddress: lnAddr,
-      messageId: message.id,
-      originalKind:
-          inferOriginalKind(message, view: ref.read(currentViewProvider)),
     );
   }
 }
@@ -392,12 +460,18 @@ class ZapBurst {
   static const _durationMs = 800;
   static const _boltCount = 9;
 
-  static void play(BuildContext context, Offset globalCenter) {
+  static void play(
+    BuildContext context,
+    Offset globalCenter, {
+    bool scruple = false,
+  }) {
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
     late OverlayEntry entry;
-    entry = OverlayEntry(builder: (_) => _ZapBurstWidget(center: globalCenter));
+    entry = OverlayEntry(
+      builder: (_) => _ZapBurstWidget(center: globalCenter, scruple: scruple),
+    );
     overlay.insert(entry);
     Future<void>.delayed(const Duration(milliseconds: _durationMs), () {
       if (entry.mounted) entry.remove();
@@ -415,8 +489,9 @@ class _ZapBolt {
 }
 
 class _ZapBurstWidget extends StatefulWidget {
-  const _ZapBurstWidget({required this.center});
+  const _ZapBurstWidget({required this.center, required this.scruple});
   final Offset center;
+  final bool scruple;
 
   @override
   State<_ZapBurstWidget> createState() => _ZapBurstWidgetState();
@@ -525,18 +600,27 @@ class _ZapBurstWidgetState extends State<_ZapBurstWidget>
     }
 
     const box = 40.0;
-    Widget bolt = const SizedBox(
-      width: box,
-      height: box,
-      child: CustomPaint(painter: _BoltPainter(Color(0xFFFFD86B))),
-    );
+    Widget bolt = widget.scruple
+        ? const ScrupleIcon(size: box, color: Color(0xFF78A47B))
+        : const SizedBox(
+            width: box,
+            height: box,
+            child: CustomPaint(painter: _BoltPainter(Color(0xFFFFD86B))),
+          );
     if (dropShadow) {
       // The bolt glow drop-shadows.
       bolt = DecoratedBox(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
+          shape: widget.scruple ? BoxShape.circle : BoxShape.rectangle,
           boxShadow: [
-            BoxShadow(color: Color(0xE6F7931A), blurRadius: 10),
-            BoxShadow(color: Color(0x8C9FE8FF), blurRadius: 18),
+            BoxShadow(
+              color: widget.scruple
+                  ? const Color(0xE678A47B)
+                  : const Color(0xE6F7931A),
+              blurRadius: 10,
+            ),
+            if (!widget.scruple)
+              const BoxShadow(color: Color(0x8C9FE8FF), blurRadius: 18),
           ],
         ),
         child: bolt,
@@ -605,21 +689,36 @@ class _ZapBurstWidgetState extends State<_ZapBurstWidget>
               child: Container(
                 width: 2,
                 height: 14,
-                decoration: const BoxDecoration(
-                  borderRadius: BorderRadius.all(Radius.circular(1)),
+                decoration: BoxDecoration(
+                  borderRadius: const BorderRadius.all(Radius.circular(1)),
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [
-                      Color(0xFFFFFFFF),
-                      Color(0xFFFFD86B),
-                      Color(0xFFF7931A)
-                    ],
-                    stops: [0.0, 0.45, 1.0],
+                    colors: widget.scruple
+                        ? const [
+                            Color(0xFFFFFFFF),
+                            Color(0xFFB7D3B9),
+                            Color(0xFF78A47B),
+                          ]
+                        : const [
+                            Color(0xFFFFFFFF),
+                            Color(0xFFFFD86B),
+                            Color(0xFFF7931A),
+                          ],
+                    stops: const [0.0, 0.45, 1.0],
                   ),
                   boxShadow: [
-                    BoxShadow(color: Color(0xE6F7931A), blurRadius: 6),
-                    BoxShadow(color: Color(0x999FE8FF), blurRadius: 10),
+                    BoxShadow(
+                      color: widget.scruple
+                          ? const Color(0xE678A47B)
+                          : const Color(0xE6F7931A),
+                      blurRadius: 6,
+                    ),
+                    if (!widget.scruple)
+                      const BoxShadow(
+                        color: Color(0x999FE8FF),
+                        blurRadius: 10,
+                      ),
                   ],
                 ),
               ),

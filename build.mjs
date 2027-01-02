@@ -152,15 +152,24 @@ async function run() {
     assetMap.set(rel, hashed);
   }
 
+  for (const file of (await walk(path.join(root, 'js', 'vendor'))).filter((f) => f.endsWith('.wasm'))) {
+    const rel = toPosix(path.relative(root, file));
+    const content = await fs.readFile(file);
+    const hashed = hashedName(rel, content);
+    await emit(hashed, content);
+    assetMap.set(rel, hashed);
+    manifestFiles['/' + hashed] = sha256b64(content);
+  }
+
   // Leaves first so '/js/...' references are rewritten to hashed names before hashing the referrer.
   const jsWave = (rel) => {
     if (rel === 'js/nostr-tools.js' || rel.startsWith('js/vendor/')) return 0;
     // Worker dependencies before workers, workers before their referrers.
     if (rel === 'js/modules/syntax-highlight.js' || rel === 'js/geo-decode.js' || rel === 'js/modules/geo-places.js'
         || rel === 'js/modules/message-format.js' || rel === 'js/modules/media-notes.js' || rel === 'js/modules/nick-parse.js'
-        || rel === 'js/modules/call-link-icon.js' || rel === 'js/modules/ln-invoice.js' || rel === 'js/modules/cashu-token.js' || rel === 'js/modules/bitchat-verify.js') return 1;
+        || rel === 'js/modules/call-link-icon.js' || rel === 'js/modules/ln-invoice.js' || rel === 'js/modules/cashu-token.js' || rel === 'js/modules/scruple-token.js' || rel === 'js/modules/bitchat-verify.js') return 1;
     if (rel === 'js/verify-worker.js' || rel === 'js/highlight-worker.js'
-        || rel === 'js/geo-decode-worker.js' || rel === 'js/format-worker.js' || rel === 'js/geo-street-worker.js') return 2;
+        || rel === 'js/geo-decode-worker.js' || rel === 'js/format-worker.js' || rel === 'js/geo-street-worker.js' || rel === 'js/scruple-worker.js') return 2;
     return 3;
   };
   const jsFiles = (await walk(path.join(root, 'js')))
@@ -258,7 +267,7 @@ async function run() {
     'js/nostr-tools.js',
     'js/app.js', 'js/vendor/ml-kem.js', 'js/nym-crypto.js', 'js/modules/crypto-pool.js',
     'js/modules/pq.js',
-    'js/modules/persistence.js', 'js/modules/key-vault.js', 'js/modules/decoy-chats.js', 'js/modules/duress.js', 'js/modules/dead-switch.js', 'js/modules/dead-switch-ui.js', 'js/modules/bip39-words.js', 'js/modules/cashu.js', 'js/modules/ecash.js', 'js/modules/nwc.js', 'js/modules/ecash-ui.js', 'js/modules/wallet-ui.js', 'js/modules/cover-traffic.js', 'js/modules/quiet-lane.js', 'js/modules/panic.js',
+    'js/modules/persistence.js', 'js/modules/key-vault.js', 'js/modules/decoy-chats.js', 'js/modules/duress.js', 'js/modules/dead-switch.js', 'js/modules/dead-switch-ui.js', 'js/modules/bip39-words.js', 'js/modules/cashu.js', 'js/modules/ecash.js', 'js/modules/nwc.js', 'js/modules/ecash-ui.js', 'js/modules/scruple-token.js', 'js/modules/scruple.js', 'js/modules/scruple-ui.js', 'js/modules/scruple-zaps.js', 'js/modules/wallet-ui.js', 'js/modules/cover-traffic.js', 'js/modules/quiet-lane.js', 'js/modules/panic.js',
     'js/modules/remote-panic.js', 'js/modules/remote-panic-ui.js',
     'js/modules/ai-consent.js',
     'js/modules/attest.js', 'js/modules/filter-packs.js', 'js/modules/nick-parse.js', 'js/modules/content-filter.js', 'js/modules/first-msg.js', 'js/modules/emoji-block.js', 'js/modules/pm-block.js', 'js/modules/pm-block-ui.js', 'js/modules/channel-block.js', 'js/modules/channel-block-ui.js', 'js/modules/report-record.js', 'js/modules/event-details.js',

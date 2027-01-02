@@ -505,6 +505,19 @@ html.info-docked body:has(> .modal.active, > .shop-modal.active, > .image-modal.
     fill: #ffd86b;
 }
 
+.zap-burst.scruple-burst {
+    filter: drop-shadow(0 0 10px rgb(from var(--scruple) r g b / 0.9));
+}
+
+.zap-burst.scruple-burst svg {
+    fill: var(--scruple);
+}
+
+.scruple-burst .zap-bolt {
+    background: linear-gradient(to bottom, #ffffff 0%, #b7d3b9 45%, #78a47b 100%);
+    box-shadow: 0 0 6px rgb(from var(--scruple) r g b / 0.9);
+}
+
 @keyframes zapBurst {
     0% { transform: translate(-50%, -50%) scale(0) rotate(-12deg); opacity: 0; }
     15% { transform: translate(-50%, -50%) scale(1.6) rotate(6deg); opacity: 1; filter: brightness(2.2); }
@@ -8618,6 +8631,15 @@ mark.us-hit {
 .zap-pay { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
 .zap-pay-btn { justify-content: center; min-height: 48px; text-align: center; overflow-wrap: anywhere; }
 .zap-link-btn { display: block; width: 100%; margin-top: 8px; }
+.pk-choices { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.pk-choice { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 12px 14px; border: 1px solid var(--glass-border); border-radius: var(--radius-md); background: rgb(from var(--text) r g b / 0.04); color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.pk-choice:hover { border-color: rgb(from var(--pk) r g b / 0.6); }
+.pk-choice:focus-visible { outline: 2px solid var(--pk); outline-offset: 2px; }
+.pk-icon { display: flex; flex: 0 0 40px; align-items: center; justify-content: center; height: 40px; border-radius: 50%; color: var(--pk); font-size: 24px; font-weight: 700; }
+.pk-icon svg { width: 40px; height: 40px; }
+.pk-btc { --pk: #f7931a; }
+.pk-btc .pk-icon { background: var(--pk); color: #fff; }
+.pk-xsl { --pk: #78a47b; }
 .ec-mint { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 12px; border: 1px solid var(--glass-border); border-radius: var(--radius-sm); cursor: pointer; }
 .ec-mint + .ec-mint { margin-top: 8px; }
 .ec-mint:has(input:checked) { border-color: var(--primary); }

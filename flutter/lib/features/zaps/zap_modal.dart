@@ -17,6 +17,7 @@ import '../../state/app_state.dart';
 import '../../state/nostr_controller.dart';
 import '../ecash/ecash_service.dart';
 import '../ecash/ecash_sheet.dart';
+import '../ecash/scruple_service.dart';
 import '../i18n/i18n.dart';
 import '../shop/shop_controller.dart';
 import 'lnurl.dart';
@@ -364,7 +365,7 @@ class _ZapModalState extends ConsumerState<ZapModal> {
     await Clipboard.setData(ClipboardData(text: pr));
   }
 
-  void _zapWithEcash() {
+  void _zapWithEcash(PocketCoin coin) {
     final overlay = Navigator.of(context, rootNavigator: true).context;
     final note = _commentController.text.trim();
     final amount = _amount ?? 0;
@@ -375,6 +376,7 @@ class _ZapModalState extends ConsumerState<ZapModal> {
       messageId: widget.messageId,
       note: note,
       amount: amount,
+      coin: coin,
     );
   }
 
@@ -436,20 +438,35 @@ class _ZapModalState extends ConsumerState<ZapModal> {
                   )
                 else ...[
                   if (_phase == _Phase.paid) _paidSection(c),
-                  if (_phase == _Phase.amount &&
-                      ref.read(ecashProvider).ready &&
-                      EcashSheet.canZap(context, widget.recipientPubkey)) ...[
-                    const SizedBox(height: 12),
-                    Center(
-                      child: TextButton(
-                        key: const ValueKey('zapEcash'),
-                        onPressed: _zapWithEcash,
-                        style: TextButton.styleFrom(
-                            foregroundColor: c.primary),
-                        child: Text(tr('Zap with ecash instead')),
+                  if (_phase == _Phase.amount)
+                    for (final (coin, key, label, ready) in [
+                      (
+                        PocketCoin.bitcoin,
+                        'zapEcash',
+                        'Zap with ecash instead',
+                        ref.read(ecashProvider).ready,
                       ),
-                    ),
-                  ],
+                      (
+                        PocketCoin.scruple,
+                        'zapScruple',
+                        'Zap with Scruple',
+                        ref.read(scrupleProvider).ready,
+                      ),
+                    ])
+                      if (ready &&
+                          EcashSheet.canZap(
+                              context, widget.recipientPubkey, coin)) ...[
+                        const SizedBox(height: 12),
+                        Center(
+                          child: TextButton(
+                            key: ValueKey(key),
+                            onPressed: () => _zapWithEcash(coin),
+                            style: TextButton.styleFrom(
+                                foregroundColor: c.primary),
+                            child: Text(tr(label)),
+                          ),
+                        ),
+                      ],
                   const SizedBox(height: 20),
                   _actions(c),
                 ],

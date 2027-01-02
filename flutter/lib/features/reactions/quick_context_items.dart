@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../ecash/ecash_sheet.dart';
+import '../../core/constants/event_kinds.dart';
 import '../../core/constants/relays.dart';
 import '../../core/crypto/bech32_codec.dart' show encodeNevent;
 import '../../core/utils/nym_utils.dart';
@@ -43,7 +44,7 @@ String forwardReference(Message m, String storageKey) {
   final nevent = encodeNevent(m.id,
       author: m.pubkey,
       relays: RelayConfig.defaultRelays.take(3).toList(),
-      kind: channelWire(name).kind);
+      kind: m.poll != null ? EventKind.appData : channelWire(name).kind);
   return nevent.isEmpty ? '' : 'nostr:$nevent';
 }
 
@@ -92,6 +93,7 @@ String forwardReference(Message m, String storageKey) {
     bot: message.isBot,
     anonLane: message.anonLane || (stored?.anonLane ?? false),
     bluetooth: isBluetoothMeshChannel(message.channel ?? ''),
+    poll: message.poll != null,
     noReport: !ref
         .read(nostrControllerProvider)
         .reportTargetAllowed(pubkey, message: message),

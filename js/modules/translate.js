@@ -141,6 +141,7 @@ Object.assign(NYM.prototype, {
     },
 
     async translateMessage(content, messageId) {
+        if (messageId && this.polls instanceof Map && this.polls.has(messageId)) return this.translatePoll(messageId);
         const targetLang = this._effectiveTranslateLanguage();
 
         const plainText = this._manualTrPlainText(content);
@@ -338,7 +339,7 @@ Object.assign(NYM.prototype, {
         }
         const targetLang = this._effectiveTranslateLanguage();
 
-        const msgEl = document.querySelector(`[data-message-id="${pollId}"]`);
+        const msgEl = this.findMessageElementAnywhere(pollId);
         let translationEl = msgEl && msgEl.querySelector('.message-translation');
         if (msgEl && !translationEl) {
             translationEl = document.createElement('div');

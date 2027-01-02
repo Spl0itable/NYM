@@ -83,6 +83,12 @@ const MAX_JSON_POST_SIZE = 64 * 1024;
 
 const JSON_IP_RATE = 120;
 const JSON_POST_IP_RATE = 30;
+const SCRUPLE_MAX_POST = 512 * 1024;
+const SCRUPLE_MAX_REPLY = 2 * 1024 * 1024;
+const SCRUPLE_IP_RATE = 600;
+const SCRUPLE_POST_IP_RATE = 240;
+const SCRUPLE_TIMEOUT_MS = 60000;
+const SCRUPLE_PATH = /^\/v1\/(?:info|swap|restore|checkstate|merkle\/(?:root|subtree|path)\/[0-9]{1,10}(?:\/[0-9]{1,10})?|(?:mint|melt)\/(?:quote\/)?xsl(?:\/[A-Za-z0-9_-]{1,80})?)$/;
 const UNFURL_IP_RATE = 60;
 const GIPHY_IP_RATE = 60;
 const PROXY_RATE_WINDOW_MS = 60000;
@@ -110,7 +116,7 @@ const CORS_HEADERS = {
 };
 
 
-export { isPrivateUrl, ipv6IsPrivate, hostNeedsDnsCheck, hostResolvesPrivate, handleJsonProxy, handleMediaProxy, handleTranslate, translateIpKey, ssrfSafeFetch, readBounded };
+export { isPrivateUrl, ipv6IsPrivate, hostNeedsDnsCheck, hostResolvesPrivate, handleJsonProxy, handleScruple, handleMediaProxy, handleTranslate, translateIpKey, ssrfSafeFetch, readBounded };
 
 function errorRef() {
   const b = new Uint8Array(3);
@@ -152,6 +158,8 @@ export async function onRequest(context) {
       return await handleGiphy(url.searchParams, context, request);
     } else if (action === 'json') {
       return await handleJsonProxy(url.searchParams.get('url'), request);
+    } else if (action === 'scruple') {
+      return await handleScruple(url.searchParams.get('mint'), url.searchParams.get('path'), request);
     } else if (action === 'zap-verify') {
       return await handleZapVerify(request, context);
     } else {
@@ -327,6 +335,54 @@ async function handleJsonProxy(targetUrl, request) {
   headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
   headers.set('Content-Disposition', 'attachment');
   return new Response(text, { status: resp.status, headers });
+}
+
+function scrupleTarget(mint, path) {
+  let base;
+  try { base = new URL(mint || ''); } catch { return null; }
+  if (base.protocol !== 'https:' || base.search || base.hash || isPrivateUrl(base.href)) return null;
+  if (typeof path !== 'string' || !SCRUPLE_PATH.test(path)) return null;
+  return base.href.replace(/\/+$/, '') + path;
+}
+
+async function handleScruple(mint, path, request) {
+  const target = scrupleTarget(mint, path);
+  if (!target) return jsonResponse({ error: 'Not a Scruple mint call' }, 400);
+  if (request.method !== 'GET' && request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405);
+
+  const post = request.method === 'POST';
+  const who = translateIpKey(request) || 'anon';
+  const rules = [{ bucket: 'proxy-scruple', who, units: 1, limit: SCRUPLE_IP_RATE, windowMs: PROXY_RATE_WINDOW_MS }];
+  if (post) rules.push({ bucket: 'proxy-scruple-post', who, units: 1, limit: SCRUPLE_POST_IP_RATE, windowMs: PROXY_RATE_WINDOW_MS });
+  const gate = await cacheRateTakeAll(rules);
+  if (!gate.ok) return proxyRateLimited(gate.retryAfterMs);
+
+  const headers = new Headers({ 'User-Agent': 'nymchat', 'Accept': 'application/json' });
+  let body;
+  if (post) {
+    headers.set('Content-Type', 'application/json');
+    body = await readBounded(request, SCRUPLE_MAX_POST);
+    if (body === null) return jsonResponse({ error: 'Request body too large' }, 413);
+  }
+
+  let resp;
+  try {
+    resp = await ssrfSafeFetch(target, { method: post ? 'POST' : 'GET', headers, body, signal: AbortSignal.timeout(SCRUPLE_TIMEOUT_MS) }, 0);
+  } catch (err) {
+    if (err.ssrfBlocked) return jsonResponse({ error: 'Blocked address' }, 403);
+    return jsonResponse({ error: 'Mint unreachable' }, 502);
+  }
+  const text = await readBounded(resp, SCRUPLE_MAX_REPLY);
+  if (text === null) return jsonResponse({ error: 'Mint reply too large' }, 502);
+
+  const out = new Headers(CORS_HEADERS);
+  out.set('Content-Type', 'application/json; charset=utf-8');
+  out.set('Cache-Control', 'no-store');
+  out.set('X-Content-Type-Options', 'nosniff');
+  out.set('X-Scruple-Mint', '1');
+  out.set('Access-Control-Expose-Headers', 'X-Scruple-Mint');
+  out.set('Content-Security-Policy', "sandbox; default-src 'none'");
+  return new Response(text, { status: resp.status, headers: out });
 }
 
 async function handleZapVerify(request, context) {

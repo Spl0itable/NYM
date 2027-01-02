@@ -51,7 +51,7 @@
             const info = entry.channelInfo || {};
             const evId = String(info.eventId || '');
             const body = String(entry.body || '');
-            if (info.type === 'reaction') return body.trim().startsWith('⚡') || info.zapMessageId ? 'zap' : 'reaction';
+            if (info.type === 'reaction') return body.trim().startsWith('⚡') || info.zapMessageId || info.zapCoin ? 'zap' : 'reaction';
             if (info.type === 'call') return evId.startsWith('call-link-') ? 'invite' : (info.isGroup ? 'group' : 'pm');
             if (info.type === 'group-invite') return 'invite';
             if (info.type === 'group') {

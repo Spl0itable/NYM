@@ -4207,16 +4207,23 @@ class StorageSync {
     }
     final commit = _cursorCommit;
     if (commit == null) return;
+    commit(channelCoveredKey, _channelCoveredRecord());
+  }
+
+  Map<String, dynamic>? channelCoveredRecord() =>
+      _channelCoveredLoaded ? _channelCoveredRecord() : null;
+
+  Map<String, dynamic> _channelCoveredRecord() {
     final merged = <String, int>{..._channelCoveredSaved};
     _channelCovered.forEach((k, v) {
       if (v > (merged[k] ?? 0)) merged[k] = v;
     });
     final keys = merged.keys.toList()
       ..sort((a, b) => merged[b]!.compareTo(merged[a]!));
-    commit(channelCoveredKey, {
+    return {
       'pk': _pubkey,
       'map': {for (final k in keys.take(channelCoverMax)) k: merged[k]},
-    });
+    };
   }
 
   Future<List<Map<String, dynamic>>?> channelPeek(String channel) async {

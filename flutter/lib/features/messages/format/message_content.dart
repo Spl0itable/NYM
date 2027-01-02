@@ -18,6 +18,7 @@ import '../../../core/theme/nym_theme.dart'
     show kEmojiFontFallback, kSansFont, kMonoFont;
 import '../../../core/utils/nym_utils.dart';
 import '../../../models/message.dart';
+import '../../../models/poll.dart';
 import '../../../services/api/api_client.dart';
 import '../../../services/platform/deep_links.dart';
 import '../../../state/app_state.dart';
@@ -44,10 +45,13 @@ import '../../i18n/i18n.dart';
 import '../bitchat_verify.dart';
 import '../../media_notes/media_note_view.dart' show audioOrMediaNote;
 import '../../nymbot/nymbot_threads.dart' show threadChainFor;
+import '../../polls/poll_quote.dart';
 import '../../shop/cosmetics.dart';
 import '../../toasts/toast_center.dart';
+import '../../dm_polls/dm_polls.dart' show DmPolls;
 import '../expanded_messages.dart';
 import '../../ecash/ecash_card.dart';
+import '../../ecash/scruple_card.dart';
 import '../../zaps/ln_invoice_card.dart';
 import '../nostr_ref_card.dart';
 import '../inline_network_image.dart';
@@ -297,6 +301,7 @@ class MessageContent extends ConsumerWidget {
         case AudioBlock():
         case InvoiceBlock():
         case EcashBlock():
+        case ScrupleBlock():
           break;
       }
     }
@@ -424,6 +429,7 @@ class MessageContent extends ConsumerWidget {
         case AudioBlock():
         case InvoiceBlock():
         case EcashBlock():
+        case ScrupleBlock():
           break;
       }
     }
@@ -516,6 +522,8 @@ class MessageContent extends ConsumerWidget {
         return LnInvoiceCard(invoice: invoice);
       case EcashBlock(:final token):
         return EcashCard(token: token);
+      case ScrupleBlock(:final token):
+        return ScrupleCard(token: token);
     }
   }
 }
@@ -526,6 +534,7 @@ double _blockMargin(FormatBlock block) => switch (block) {
       AudioBlock() ||
       InvoiceBlock() ||
       EcashBlock() ||
+      ScrupleBlock() ||
       CodeBlock() ||
       QuoteBlock() ||
       ListBlock() ||
@@ -551,6 +560,7 @@ double _blockEdgeMargin(FormatBlock block) => switch (block) {
       AudioBlock() ||
       InvoiceBlock() ||
       EcashBlock() ||
+      ScrupleBlock() ||
       CodeBlock() ||
       QuoteBlock() ||
       ListBlock() ||
@@ -1260,6 +1270,11 @@ class _RichInlineState extends State<_RichInline> {
         return WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: EcashChip(token: token, size: size),
+        );
+      case ScrupleNode(:final token):
+        return WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: ScrupleChip(token: token, size: size),
         );
       case CallLinkChip(:final name, :final video, :final token):
         return WidgetSpan(
@@ -2991,6 +3006,7 @@ int _blockTextLength(FormatBlock block) {
     case AudioBlock():
     case InvoiceBlock():
     case EcashBlock():
+    case ScrupleBlock():
       return 0;
   }
 }
@@ -3091,6 +3107,10 @@ void _appendBlockText(StringBuffer buf, FormatBlock block) {
       buf
         ..write(token.token)
         ..write(' ');
+    case ScrupleBlock(:final token):
+      buf
+        ..write(token.raw)
+        ..write(' ');
   }
 }
 
@@ -3129,6 +3149,8 @@ void _appendInlineText(StringBuffer buf, InlineNode node) {
       buf.write(invoice.pr);
     case EcashNode(:final token):
       buf.write(token.token);
+    case ScrupleNode(:final token):
+      buf.write(token.raw);
     case CustomEmojiNode():
     case GroupInviteChip():
       break;
@@ -3170,31 +3192,133 @@ int _scoreHaystack(String haystack, String needle) {
   return 0;
 }
 
-/// Finds the message a quote points at, or null when nothing scores above 0.
-Message? resolveQuotedMessage(
-  QuoteBlock block,
-  List<Message> messages, {
-  String? hostMessageId,
-}) {
-  // Split a trailing `#xxxx` suffix from the author's base nym.
-  final authorText = (block.author ?? '').trim();
-  if (authorText.isEmpty && block.children.isEmpty) return null;
-  final sfx = _rxQuoteSuffix.firstMatch(authorText);
-  final quotedSuffix = sfx?.group(1)?.toLowerCase();
+(List<InlineNode>, List<InlineNode>) _splitInlines(
+    List<InlineNode> nodes, int index, int from, int to) {
+  final text = (nodes[index] as TextSpanNode).text;
+  final before = text.substring(0, from);
+  final after = text.substring(to);
+  return (
+    [...nodes.take(index), if (before.isNotEmpty) TextSpanNode(before)],
+    [if (after.isNotEmpty) TextSpanNode(after), ...nodes.skip(index + 1)],
+  );
+}
+
+String _inlinesText(Iterable<InlineNode> nodes) {
+  final buf = StringBuffer();
+  for (final node in nodes) {
+    _appendInlineText(buf, node);
+  }
+  return buf.toString();
+}
+
+(List<InlineNode>, List<InlineNode>)? _pollQuoteLine(List<InlineNode> nodes) {
+  for (var i = 0; i < nodes.length; i++) {
+    final node = nodes[i];
+    if (node is! TextSpanNode) continue;
+    for (var at = node.text.indexOf('\n');
+        at >= 0;
+        at = node.text.indexOf('\n', at + 1)) {
+      final (head, rest) = _splitInlines(nodes, i, at, at + 1);
+      if (!PollQuote.bareHead.hasMatch(_inlinesText(head))) return (head, rest);
+    }
+  }
+  return null;
+}
+
+(List<InlineNode>, ListBlock)? _pollQuoteFlat(List<InlineNode> nodes) {
+  if (!PollQuote.listed.hasMatch(_inlinesText(nodes))) return null;
+  List<InlineNode>? head;
+  final items = <ListItemNode>[];
+  var rest = nodes;
+  var want = 1;
+  while (true) {
+    final mark = ' $want. ';
+    final i =
+        rest.indexWhere((n) => n is TextSpanNode && n.text.contains(mark));
+    if (i < 0) break;
+    final at = (rest[i] as TextSpanNode).text.indexOf(mark);
+    final (before, after) = _splitInlines(rest, i, at, at + mark.length);
+    if (head == null) {
+      head = before;
+    } else {
+      items.add(ListItemNode(inlines: before));
+    }
+    rest = after;
+    want++;
+  }
+  if (head == null) return null;
+  items.add(ListItemNode(inlines: rest));
+  return (head, ListBlock(ordered: true, start: 1, items: items));
+}
+
+({List<FormatBlock> head, List<FormatBlock> rest})? condensePollQuote(
+    QuoteBlock block,
+    {int? limit}) {
+  final children = block.children;
+  if (children.isEmpty || !PollQuote.isQuote(_quoteBodyText(block))) {
+    return null;
+  }
+  final first = children.first;
+  if (first is! ParagraphBlock) return null;
+  final others = children.skip(1).toList();
+  final line = _pollQuoteLine(first.inlines);
+  List<FormatBlock> head;
+  List<FormatBlock> rest;
+  if (line != null) {
+    head = [ParagraphBlock(line.$1)];
+    rest = [ParagraphBlock(line.$2), ...others];
+  } else if (others.isNotEmpty) {
+    head = [first];
+    rest = others;
+  } else {
+    final flat = _pollQuoteFlat(first.inlines);
+    if (flat == null) return null;
+    head = [ParagraphBlock(flat.$1)];
+    rest = [flat.$2];
+  }
+  if (_quoteBodyText(QuoteBlock(children: rest)).isEmpty) return null;
+  if (limit != null &&
+      _quoteTextLength(QuoteBlock(children: head, author: block.author)) >
+          limit) {
+    return null;
+  }
+  return (head: head, rest: rest);
+}
+
+Poll? resolveQuotedPoll(QuoteBlock block, List<Poll> polls) {
+  final text = _quoteBodyText(block);
+  if (!PollQuote.isQuote(text)) return null;
+  final matchesAuthor = _quoteAuthorTest(block.author);
+  Poll? best;
+  var bestScore = 0;
+  for (final p in polls) {
+    if (!matchesAuthor(p.nym, p.pubkey)) continue;
+    final score = PollQuote.match(text, p.question);
+    if (score == 0 || score < bestScore) continue;
+    if (score == bestScore && best != null && p.createdAt <= best.createdAt) {
+      continue;
+    }
+    best = p;
+    bestScore = score;
+  }
+  return best;
+}
+
+bool isPollQuote(QuoteBlock block) => PollQuote.isQuote(_quoteBodyText(block));
+
+bool Function(String author, String pubkey) _quoteAuthorTest(String? author) {
+  final authorText = (author ?? '').trim();
+  final quotedSuffix =
+      _rxQuoteSuffix.firstMatch(authorText)?.group(1)?.toLowerCase();
   final quotedName =
       capNymBase(authorText.replaceAll(_rxQuoteSuffix, '').trim());
-
-  final quotedText = _quoteBodyText(block);
-  if (quotedText.isEmpty) return null;
-  final needle = quotedText.substring(0, quotedText.length.clamp(0, 200));
-
-  bool matchesAuthor(Message m) {
-    final suffix = m.pubkey.length >= 4
-        ? m.pubkey.substring(m.pubkey.length - 4).toLowerCase()
-        : m.pubkey.toLowerCase();
+  return (name, pubkey) {
+    final suffix = pubkey.length >= 4
+        ? pubkey.substring(pubkey.length - 4).toLowerCase()
+        : pubkey.toLowerCase();
     // A recorded suffix is the identity; the nym spelling needn't match.
     if (quotedSuffix != null) return suffix == quotedSuffix;
-    final trimmed = m.author.trim();
+    final trimmed = name.trim();
     final baseAuthor = stripPubkeySuffix(trimmed);
     if (quotedName.isNotEmpty &&
         baseAuthor != quotedName &&
@@ -3202,18 +3326,35 @@ Message? resolveQuotedMessage(
       return false;
     }
     return true;
-  }
+  };
+}
+
+/// Finds the message a quote points at, or null when nothing scores above 0.
+Message? resolveQuotedMessage(
+  QuoteBlock block,
+  List<Message> messages, {
+  String? hostMessageId,
+}) {
+  final authorText = (block.author ?? '').trim();
+  if (authorText.isEmpty && block.children.isEmpty) return null;
+
+  final quotedText = _quoteBodyText(block);
+  if (quotedText.isEmpty) return null;
+  final needle = quotedText.substring(0, quotedText.length.clamp(0, 200));
+  final matchesAuthor = _quoteAuthorTest(block.author);
 
   Message? best;
   var bestScore = -1;
   for (final m in messages) {
     if (hostMessageId != null && m.id == hostMessageId) continue;
-    if (!matchesAuthor(m)) continue;
+    if (!matchesAuthor(m.author, m.pubkey)) continue;
     final raw = m.content.replaceAll(_rxWs, ' ').trim();
     if (raw.isEmpty) continue;
-    final replyOnly = _stripQuoteLines(m.content);
-    final score =
-        _scoreHaystack(replyOnly.isNotEmpty ? replyOnly : raw, needle);
+    final poll = DmPolls.parsePoll(m.content);
+    final replyOnly = poll == null ? _stripQuoteLines(m.content) : '';
+    final score = poll != null
+        ? PollQuote.match(quotedText, poll.question)
+        : _scoreHaystack(replyOnly.isNotEmpty ? replyOnly : raw, needle);
     if (score > bestScore) {
       bestScore = score;
       best = m;
@@ -3235,7 +3376,8 @@ ChatView? conversationHoldingEvent(AppState app, String eventId) {
     if (key.startsWith('#')) return ChatView.channel(key.substring(1));
     return ChatView.channel(key);
   }
-  return null;
+  final poll = app.pollMessage(eventId)?.poll;
+  return poll == null ? null : ChatView.channel(poll.geohash.toLowerCase());
 }
 
 /// Retries a jump for a few frames while a remounted list rebinds; [onGiveUp] fires when spent.
@@ -3245,14 +3387,18 @@ void _jumpWhenBound(
   String id, {
   required VoidCallback onGiveUp,
   int attempts = 8,
+  bool settled = false,
 }) {
   WidgetsBinding.instance
     ..addPostFrameCallback((_) {
-      if (scroller.scrollToMessage(id)) {
+      if (!settled) {
+        _jumpWhenBound(scroller, flash, id,
+            onGiveUp: onGiveUp, attempts: attempts, settled: true);
+      } else if (scroller.scrollToMessage(id)) {
         flash.flash(id);
       } else if (attempts > 1) {
         _jumpWhenBound(scroller, flash, id,
-            onGiveUp: onGiveUp, attempts: attempts - 1);
+            onGiveUp: onGiveUp, attempts: attempts - 1, settled: true);
       } else {
         onGiveUp();
       }
@@ -3289,18 +3435,35 @@ class _QuoteBox extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.nym;
+    final poll = topLevel
+        ? condensePollQuote(block, limit: truncateThreshold(context))
+        : null;
     final inner = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         if (block.author != null)
           _quoteAuthor(c, ref, block.author!, context.highContrast),
-        for (final child in block.children) _quoteChild(context, c, child),
+        for (final child in poll?.head ?? block.children)
+          _quoteChild(context, c, child),
+        if (poll != null)
+          _Collapsible(
+            collapseKey: hostMessageId == null ? null : '$hostMessageId#quote',
+            whole: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final child in poll.rest) _quoteChild(context, c, child),
+              ],
+            ),
+          ),
       ],
     );
     // A lone long top-level quote gets its own read-more, since the body path ignores quote lines.
-    final clamped =
-        topLevel && _quoteTextLength(block) > truncateThreshold(context)
+    final clamped = poll == null &&
+            topLevel &&
+            _quoteTextLength(block) > truncateThreshold(context)
             ? _Collapsible(
                 collapseKey:
                     hostMessageId == null ? null : '$hostMessageId#quote',
@@ -3393,38 +3556,70 @@ class _QuoteBox extends ConsumerWidget {
       messages,
       hostMessageId: hostMessageId,
     );
+    final view = scrollKey == null ? ref.read(appStateProvider).view : null;
+    final channel = view != null
+        ? (view.kind == ViewKind.channel ? view.id : '')
+        : (key.startsWith('#') ? key.substring(1) : '');
+    String? pollId() => channel.isEmpty
+        ? null
+        : resolveQuotedPoll(
+                block, channelPolls(ref.read(appStateProvider), channel))
+            ?.id;
     void reportUnavailable() =>
         showToast(tr('Original message is not available'));
-    if (target == null) {
-      reportUnavailable();
-      return;
-    }
     final scroller = ref.read(messageListScrollerProvider(key));
     final flash = ref.read(flashedMessageProvider.notifier);
+    final id = target?.id ?? pollId();
+    if (id == null) {
+      if (channel.isEmpty || !isPollQuote(block)) {
+        reportUnavailable();
+        return;
+      }
+      _leaveThread(ref, key);
+      final app = ProviderScope.containerOf(ref.context, listen: false);
+      unawaited(ref
+          .read(nostrControllerProvider)
+          .fetchChannelPolls(channel)
+          .then((_) {
+        final found = resolveQuotedPoll(
+            block, channelPolls(app.read(appStateProvider), channel));
+        if (found == null) {
+          reportUnavailable();
+          return;
+        }
+        _jumpWhenBound(scroller, flash, found.id, onGiveUp: reportUnavailable);
+      }));
+      return;
+    }
     // Try the open thread first; leave it only when the message is elsewhere.
     final open = ref.read(activeThreadProvider);
     final inThread = open != null && open.view.storageKey == key;
     if (inThread &&
         threadChainFor(ref.read(appStateProvider), key, open.rootId)
-            .any((m) => m.id == target.id)) {
-      if (scroller.scrollToMessage(target.id)) {
-        flash.flash(target.id);
+            .any((m) => m.id == id)) {
+      if (scroller.scrollToMessage(id)) {
+        flash.flash(id);
         return;
       }
     }
-    if (inThread) {
-      ref.read(activeThreadProvider.notifier).state = null;
-      ref.read(viewHistoryProvider).dropForward();
-      _jumpWhenBound(scroller, flash, target.id, onGiveUp: reportUnavailable);
+    if (_leaveThread(ref, key)) {
+      _jumpWhenBound(scroller, flash, id, onGiveUp: reportUnavailable);
       return;
     }
-    if (scroller.scrollToMessage(target.id)) {
-      flash.flash(target.id);
+    if (scroller.scrollToMessage(id)) {
+      flash.flash(id);
     } else {
       reportUnavailable();
     }
   }
 
+  bool _leaveThread(WidgetRef ref, String key) {
+    final open = ref.read(activeThreadProvider);
+    if (open == null || open.view.storageKey != key) return false;
+    ref.read(activeThreadProvider.notifier).state = null;
+    ref.read(viewHistoryProvider).dropForward();
+    return true;
+  }
 
   /// Quote author header with a dim `#suffix`.
   Widget _quoteAuthor(
@@ -3551,6 +3746,8 @@ class _QuoteBox extends ConsumerWidget {
         return LnInvoiceCard(invoice: invoice);
       case EcashBlock(:final token):
         return EcashCard(token: token);
+      case ScrupleBlock(:final token):
+        return ScrupleCard(token: token);
     }
   }
 }
@@ -4590,8 +4787,10 @@ double _truncateHeight(BuildContext context) =>
 
 /// Read-more wrapper clamping [child]; the toggle drops once the body fits.
 class _Collapsible extends ConsumerStatefulWidget {
-  const _Collapsible({required this.child, this.collapseKey});
+  const _Collapsible(
+      {required this.child, this.collapseKey, this.whole = false});
   final Widget child;
+  final bool whole;
 
   /// Identity across rebuilds for [expandedMessagesProvider]; null uses local state.
   final String? collapseKey;
@@ -4635,20 +4834,25 @@ class _CollapsibleState extends ConsumerState<_Collapsible> {
     final bubbles = ref.watch(settingsProvider).useBubbles;
     final truncateHeight = _truncateHeight(context);
     // Fits already: no clamp and no toggle.
-    final fits = _fullHeight != null && _fullHeight! <= truncateHeight + 2;
+    final fits = !widget.whole &&
+        _fullHeight != null &&
+        _fullHeight! <= truncateHeight + 2;
     final collapsed = !fits && !_expanded;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        ClipRect(
-          child: _MeasuredMaxHeight(
-            maxHeight: collapsed ? truncateHeight : double.infinity,
-            onMeasured: _onMeasured,
-            child: widget.child,
-          ),
-        ),
+        if (!widget.whole)
+          ClipRect(
+            child: _MeasuredMaxHeight(
+              maxHeight: collapsed ? truncateHeight : double.infinity,
+              onMeasured: _onMeasured,
+              child: widget.child,
+            ),
+          )
+        else if (!collapsed)
+          widget.child,
         // Full-width primary toggle; bubbles add a top divider. Shown only while overflowing.
         if (!fits)
           RowTap(

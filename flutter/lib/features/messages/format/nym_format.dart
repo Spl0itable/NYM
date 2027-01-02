@@ -10,6 +10,8 @@ import '../../media_notes/media_notes.dart';
 import '../../i18n/i18n.dart';
 import '../../ecash/cashu_token.dart';
 import '../../ecash/ecash_service.dart';
+import '../../ecash/scruple_service.dart';
+import '../../ecash/scruple_token.dart';
 import '../../zaps/ln_invoice.dart';
 import '../bitchat_verify.dart';
 import '../../emoji/emoji_data.dart' show kBuiltinEmoji;
@@ -48,7 +50,7 @@ final RegExp _rxHttpUrl = RegExp(r'^https?://.', caseSensitive: false);
 
 final RegExp _rxBracketedUrl = RegExp('\\[(https?://[^\\s\\[\\]<>"\x01]+)\\](?!\\()');
 
-final RegExp _rxBlockSlot = RegExp('\x01[FMVIJGH]\\d+\x01');
+final RegExp _rxBlockSlot = RegExp('\x01[FMVIJGHXY]\\d+\x01');
 final RegExp _rxMentionSlot = RegExp('\x01N(\\d+)\x01');
 
 final RegExp _rxAngledUrl = RegExp('<(https?://[^\\s<>"\x01]+)>');
@@ -297,6 +299,11 @@ class EcashBlock extends FormatBlock {
   final CashuToken token;
 }
 
+class ScrupleBlock extends FormatBlock {
+  const ScrupleBlock(this.token);
+  final ScrupleToken token;
+}
+
 /// Adjacent media items collapsed into a gallery.
 class MediaBlock extends FormatBlock {
   const MediaBlock(this.items);
@@ -474,6 +481,12 @@ class EcashNode extends InlineNode {
   final bool card;
 }
 
+class ScrupleNode extends InlineNode {
+  const ScrupleNode(this.token, {this.card = false});
+  final ScrupleToken token;
+  final bool card;
+}
+
 class CallLinkChip extends InlineNode {
   const CallLinkChip(
       {required this.name, required this.video, required this.token});
@@ -556,9 +569,9 @@ class NymFormat {
     return _mapOutsideCode(
         text,
         (part) => _outsideMentions(
-                    labelEcash(labelLnInvoices(
+                    labelScruple(labelEcash(labelLnInvoices(
                         labelBitchatVerifyLinks(part, tr(kBitchatVerifyLabel)),
-                        locale: locale)),
+                        locale: locale))),
                     (p) => p.replaceAll(_rxSpoiler, kSpoilerMask))
                 .replaceAllMapped(_rxTimestamp, (m) {
               final seconds = parseTimestampSeconds(m[1]!);
@@ -638,7 +651,8 @@ class NymFormat {
         !_rxNostrTrigger.hasMatch(content) &&
         !_rxBlockTrigger.hasMatch(content) &&
         !rxLnInvoiceTrigger.hasMatch(content) &&
-        !rxCashuTrigger.hasMatch(content)) {
+        !rxCashuTrigger.hasMatch(content) &&
+        !rxScrupleTrigger.hasMatch(content)) {
       return _plainParagraphs(content);
     }
 
@@ -776,6 +790,11 @@ class NymFormat {
       final idx = inlineCode.length;
       inlineCode.add(raw);
       return '\x01${inQuote ? 'H' : 'G'}$idx\x01';
+    });
+    s = replaceScrupleTokens(s, (token, raw) {
+      final idx = inlineCode.length;
+      inlineCode.add(raw);
+      return '\x01${inQuote ? 'Y' : 'X'}$idx\x01';
     });
     s = s.replaceAllMapped(_rxTimestamp, (m) {
       final seconds = parseTimestampSeconds(m[1]!);
@@ -949,22 +968,27 @@ class NymFormat {
 
     for (var node in inlines) {
       if (blocks.isNotEmpty &&
-          (blocks.last is InvoiceBlock || blocks.last is EcashBlock) &&
+          (blocks.last is InvoiceBlock ||
+              blocks.last is EcashBlock ||
+              blocks.last is ScrupleBlock) &&
           runInlines.isEmpty &&
           node is TextSpanNode) {
         node = TextSpanNode(node.text.trimLeft());
       }
       if ((node is LnInvoiceNode && node.card) ||
-          (node is EcashNode && node.card)) {
+          (node is EcashNode && node.card) ||
+          (node is ScrupleNode && node.card)) {
         flushMedia();
         if (runInlines.isNotEmpty && runInlines.last is TextSpanNode) {
           final text = (runInlines.removeLast() as TextSpanNode).text;
           runInlines.add(TextSpanNode(text.trimRight()));
         }
         flushInlines();
-        blocks.add(node is LnInvoiceNode
-            ? InvoiceBlock(node.invoice)
-            : EcashBlock((node as EcashNode).token));
+        blocks.add(switch (node) {
+          LnInvoiceNode() => InvoiceBlock(node.invoice),
+          ScrupleNode() => ScrupleBlock(node.token),
+          _ => EcashBlock((node as EcashNode).token),
+        });
       } else if (node is AudioInlineNode) {
         // Its own block, never folded into a gallery.
         flushMedia();
@@ -1334,6 +1358,14 @@ class NymFormat {
       return token == null
           ? _RawTok(raw)
           : _NodeTok(EcashNode(token, card: m[1] == 'G'));
+    });
+
+    tokens = _splitByRegex(tokens, RegExp('\x01([XY])(\\d+)\x01'), (m) {
+      final raw = inlineCode[int.parse(m[2]!)];
+      final token = decodeScruple(raw);
+      return token == null
+          ? _RawTok(raw)
+          : _NodeTok(ScrupleNode(token, card: m[1] == 'X'));
     });
 
     tokens = _splitByRegex(tokens, RegExp('\x01V(\\d+)\x01'),
