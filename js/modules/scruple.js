@@ -148,7 +148,7 @@
         }
 
         _keep(out) {
-            if (!this.state) this.state = { v: 1, main: '', backedUp: false, pub: false, key: '', wallet: '', view: null, log: [], wait: [], ready: [], tips: [], took: [] };
+            if (!this.state) this.state = { v: 1, main: '', backedUp: false, zaps: '', zapMints: '', key: '', wallet: '', view: null, log: [], wait: [], ready: [], tips: [], took: [] };
             this.state.wallet = out.save;
             this.state.view = out.view;
             this._save();
@@ -186,8 +186,10 @@
             const open = v.sent.filter((x) => x.state === 'UNCLAIMED' && !x.locked)
                 .map((x) => ({ id: x.id, token: x.token, amount: x.amount, at: x.at * 1000, fed: x.fed }))
                 .sort((a, b) => b.at - a.at);
+            const zapMints = feds.map((f) => f.id).sort().join(' ');
             return {
-                ready: feds.length > 0, main: s.main, backedUp: !!s.backedUp, pub: !!s.pub, key: s.key, feds,
+                ready: feds.length > 0, main: s.main, backedUp: !!s.backedUp, key: s.key, feds,
+                pub: s.zaps !== 'off', zapsNew: !s.zaps, zapsDue: !!s.main && s.zaps !== 'off' && (!s.zaps || s.zapMints !== zapMints), zapMints,
                 balance: feds.reduce((n, f) => n + f.balance, 0), moving: feds.reduce((n, f) => n + f.moving, 0),
                 pending: v.quotes.filter((q) => !OVER.includes(q.state)).map((q) => ({ id: q.id, kind: 'top', fed: q.fed, amount: q.amount, address: q.address, seen: q.seen, need: q.need, paid: q.state !== 'UNPAID', expires: q.expires * 1000 }))
                     .concat(v.melts.filter((m) => !ENDED.includes(m.state)).map((m) => ({ id: m.id, kind: 'out', fed: m.fed, amount: m.amount, address: m.address, sent: m.state === 'BROADCAST' })))
@@ -547,8 +549,13 @@
             });
         }
 
-        async setPublic(on) {
-            return this._lock(async () => { this._need(); this.state.pub = !!on; this._save(); });
+        async setPublic(on, mints) {
+            return this._lock(async () => {
+                this._need();
+                this.state.zaps = on ? 'on' : 'off';
+                this.state.zapMints = on ? mints === undefined ? this.view().zapMints : mints : '';
+                this._save();
+            });
         }
 
         tookTip(key) {

@@ -196,6 +196,9 @@ class ScrupleView {
     this.main = '',
     this.backedUp = false,
     this.public = false,
+    this.zapsNew = false,
+    this.zapsDue = false,
+    this.zapMints = '',
     this.key = '',
     this.feds = const [],
     this.pending = const [],
@@ -209,6 +212,9 @@ class ScrupleView {
   final String main;
   final bool backedUp;
   final bool public;
+  final bool zapsNew;
+  final bool zapsDue;
+  final String zapMints;
   final String key;
   final List<ScrupleFed> feds;
   final List<ScruplePending> pending;
@@ -453,7 +459,8 @@ class ScruplePocket {
       'v': 1,
       'main': '',
       'backedUp': false,
-      'pub': false,
+      'zaps': '',
+      'zapMints': '',
       'key': '',
       'wallet': '',
       'view': null,
@@ -505,6 +512,9 @@ class ScruplePocket {
     return _view ??= _build(s);
   }
 
+  static String _zapMints(_Map wallet) =>
+      ([for (final f in _maps(wallet['feds'])) _str(f['id'])]..sort()).join(' ');
+
   ScrupleView _build(_Map s) {
     final v = s['view'] as _Map;
     final main = _str(s['main']);
@@ -522,10 +532,17 @@ class ScruplePocket {
             _str(x['fed']),
           ),
     ]..sort((a, b) => b.at.compareTo(a.at));
+    final zaps = _str(s['zaps']);
+    final zapMints = _zapMints(v);
     return ScrupleView(
       main: main,
       backedUp: s['backedUp'] == true,
-      public: s['pub'] == true,
+      public: zaps != 'off',
+      zapsNew: zaps.isEmpty,
+      zapsDue: main.isNotEmpty &&
+          zaps != 'off' &&
+          (zaps.isEmpty || _str(s['zapMints']) != zapMints),
+      zapMints: zapMints,
       key: _str(s['key']),
       feds: [
         for (final f in _maps(v['feds']))
@@ -1199,9 +1216,10 @@ class ScruplePocket {
     return _str(_state!['key']);
   });
 
-  Future<void> setPublic(bool on) => _lock(() async {
+  Future<void> setPublic(bool on, [String? mints]) => _lock(() async {
     _need();
-    _state!['pub'] = on;
+    _state!['zaps'] = on ? 'on' : 'off';
+    _state!['zapMints'] = on ? mints ?? _zapMints(_wallet) : '';
     await _save();
   });
 

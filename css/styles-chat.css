@@ -165,10 +165,9 @@
     font-weight: 600;
 }
 
-.zap-icon {
+.zap-badge .btc-icon {
     width: 14px;
     height: 14px;
-    fill: var(--lightning);
 }
 
 .scruple-zap-badge {
@@ -5749,8 +5748,7 @@ body.chat-bubbles .kept-indicator-irc {
     display: none;
 }
 
-.ec-card,
-.ec-chip {
+:where(.ec-card:not(.btc-card), .ec-chip:not(.btc-chip)) {
     --lightning: var(--primary);
 }
 
@@ -5759,18 +5757,21 @@ body.chat-bubbles .kept-indicator-irc {
     --lightning: var(--scruple);
 }
 
-.ec-card .ln-card-pay {
+.ec-card:not(.btc-card) .ln-card-pay {
     color: #021a0e;
 }
 
-body.light-mode .ec-card .ln-card-pay {
+body.light-mode .ec-card:not(.btc-card) .ln-card-pay {
     color: #fff;
 }
 
+.btc-card .ln-card-icon,
+.btc-card.expired .ln-card-icon,
 .sc-card .ln-card-icon {
     background: none;
 }
 
+.btc-card .ln-card-icon svg,
 .sc-card .ln-card-icon svg {
     width: 36px;
     height: 36px;

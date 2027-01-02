@@ -15,6 +15,7 @@ import '../../widgets/chat/row_tap.dart';
 import '../../widgets/common/dialog_button.dart';
 import '../../widgets/common/keyboard_inset_dialog.dart';
 import '../../widgets/common/nym_sheet.dart';
+import '../ecash/bitcoin_icon.dart';
 import '../i18n/i18n.dart';
 import '../identity/modal_chrome.dart';
 import '../toasts/toast_center.dart';
@@ -47,15 +48,7 @@ class LnInvoiceCard extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: tint.withValues(alpha: 0.16),
-            ),
-            child: Icon(Icons.bolt, size: 22, color: tint),
-          ),
+          BitcoinIcon(size: 36, color: tint),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -140,8 +133,8 @@ class LnInvoiceChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.bolt, size: size * 1.15, color: c.lightning),
-          SizedBox(width: size * 0.2),
+          BitcoinIcon(size: size * 1.1, color: c.lightning),
+          SizedBox(width: size * 0.25),
           Flexible(
             child: Text(
               '${tr('Lightning invoice')} · ${lnAmountLabel(invoice)}',

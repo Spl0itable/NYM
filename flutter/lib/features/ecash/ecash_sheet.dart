@@ -27,6 +27,7 @@ import '../shop/shop_purchase_policy.dart';
 import '../wallet/nwc.dart';
 import '../wallet/wallet_service.dart';
 import '../zaps/ln_invoice.dart';
+import 'bitcoin_icon.dart';
 import 'cashu_token.dart';
 import 'ecash_pocket.dart';
 import 'ecash_service.dart';
@@ -95,6 +96,14 @@ class EcashZap {
   final EcashTarget target;
   final String messageId;
   final ScrupleZapPlace place;
+
+  String get seenBy => messageId.isNotEmpty && place.group.isNotEmpty
+      ? tr(
+          'It goes to them in a private message, even over the mesh. Everyone in this group sees the zap under the message.',
+        )
+      : tr(
+          'It goes to them in a private message, even over the mesh. Nobody else sees who you zapped or how much.',
+        );
 }
 
 class EcashSheet extends ConsumerStatefulWidget {
@@ -850,7 +859,14 @@ class _EcashSheetState extends ConsumerState<EcashSheet>
         out = await ctl.sendEcash(target.view, r.token);
       } catch (_) {}
       if (out) {
-        if (_zap != null) {
+        final zap = _zap;
+        if (zap != null) {
+          ctl.privateEcashZap(
+            place: zap.place,
+            messageId: zap.messageId,
+            recipient: target.view.id,
+            sats: r.amount,
+          );
           Haptics.medium();
           showToast(
             tr('You zapped {name} {sats}.', {
@@ -906,12 +922,7 @@ class _EcashSheetState extends ConsumerState<EcashSheet>
         max: kEcashNoteMax,
       ),
       if (_zap != null)
-        _text(
-          c,
-          tr(
-            'It goes to them in a private message, even over the mesh. Nobody else sees who you zapped or how much.',
-          ),
-        ),
+        _text(c, _zap!.seenBy),
       if (_target?.group ?? false)
         _text(c, tr('In a group, the first person to claim it gets it.')),
       if (_target == null)
@@ -1465,17 +1476,7 @@ class _EcashSheetState extends ConsumerState<EcashSheet>
           _text(c, tr('To {name}', {'name': _zap!.target.name})),
         option(
           'pocketBitcoin',
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              color: Color(0xFFF7931A),
-              shape: BoxShape.circle,
-            ),
-            child: SizedBox(
-              width: 40,
-              height: 40,
-              child: Icon(Icons.currency_bitcoin, color: Colors.white, size: 26),
-            ),
-          ),
+          const BitcoinIcon(size: 40),
           tr('Bitcoin'),
           tr(
             fresh

@@ -156,7 +156,7 @@ String msgActionLabel(MsgAction a) {
     case MsgAction.unkeep:
       return chatToolLabel(ChatToolAction.unkeep);
     case MsgAction.zap:
-      return tr('Zap Bitcoin');
+      return tr('Zap Crypto');
     case MsgAction.edit:
       return tr('Edit Message');
     case MsgAction.delete:

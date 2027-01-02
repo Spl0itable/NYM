@@ -225,9 +225,7 @@
 
         openEcashZap(messageId, pubkey, nym, comment, amount) {
             if (!this.ecashCanZap(pubkey)) return false;
-            const base = typeof this.stripPubkeySuffix === 'function' ? this.stripPubkeySuffix(nym || '') : nym;
-            const name = (base || this.getNymFromPubkey(pubkey)) + (/^mesh:/.test(pubkey) || !window.NymSuffix ? '' : window.NymSuffix.suffixOf(pubkey));
-            this.openEcash({ to: 'send', zap: { pm: pubkey, name, messageId: messageId || null }, note: comment || '', amount: amount || 0 });
+            this.openEcash({ to: 'send', zap: this._zapTargetFor(messageId, pubkey, nym), note: comment || '', amount: amount || 0 });
             return true;
         }
     });

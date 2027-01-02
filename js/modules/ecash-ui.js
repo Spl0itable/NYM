@@ -254,6 +254,32 @@
             } catch (_) { return false; }
         },
 
+        _ecashPrivateZap(zap, sats) {
+            if (!zap.messageId || (!zap.inGroup && !zap.inChat)) return;
+            const key = 'c:' + window.NymCashuToken.hex(crypto.getRandomValues(new Uint8Array(32)));
+            this._recordMessageZap(zap.messageId, this.pubkey, sats, key, true, true);
+            const tags = [['e', zap.messageId], ['p', zap.pm], ['k', zap.inGroup ? '14' : '1059'], ['ecash', String(sats), key]];
+            if (zap.inGroup) {
+                const group = this.groupConversations.get(zap.inGroup);
+                if (group) this._wrapPrivateZap(group.members, [['g', zap.inGroup], ...tags], zap.inGroup).catch(() => { });
+            } else this._wrapPrivateZap([this.pubkey, zap.inChat], tags).catch(() => { });
+        },
+
+        handlePrivateEcashZap(rumor, sender, wrapId) {
+            const tag = (name) => ((rumor && rumor.tags) || []).find((t) => Array.isArray(t) && t[0] === name && t[1]) || [];
+            const [, amount, key] = tag('ecash');
+            if (!amount) return false;
+            const sats = Number(amount), e = tag('e')[1];
+            if (!e || !Number.isSafeInteger(sats) || sats < 1 || sats > window.NymEcash.CAP || !/^c:[0-9a-f]{64}$/.test(String(key || ''))) return true;
+            const own = sender === this.pubkey;
+            if (!own && ((this.blockedUsers && this.blockedUsers.has(sender)) || !this._sharesPrivateChat(sender))) return true;
+            const live = Date.now() - (rumor.created_at || 0) * 1000 <= 10000;
+            if (this._recordMessageZap(e, sender, sats, key, live, true) && !own && tag('p')[1] === this.pubkey) {
+                this._notifyZapToOurMessage(e, sats, sender, { id: wrapId || '', created_at: rumor.created_at, wrapped: true });
+            }
+            return true;
+        },
+
         _ecashOpenLink(uri) {
             if (window.nymOpenExternal) return window.nymOpenExternal(uri) !== false;
             return !!window.open(uri, '_blank');
@@ -579,6 +605,7 @@
                     if (target && await this._ecashDeliver(target, r.token)) {
                         o.close();
                         if (zap) {
+                            this._ecashPrivateZap(zap, amount);
                             this._ecashSay('You zapped {name} {sats}.', { name: zap.name, sats: sats(amount) }, 'success');
                             window.nymHaptic && window.nymHaptic('medium');
                         }
@@ -590,7 +617,7 @@
                 enter(n.i, go);
                 const ui = paint(t(zap ? 'Zap with ecash' : 'Send ecash'), [
                     big(sats(v.balance), t('In your pocket')), target ? text('To {name}', { name: target.name }) : null, a.g, quick, n.g,
-                    zap ? text('It goes to them in a private message, even over the mesh. Nobody else sees who you zapped or how much.') : null,
+                    zap ? text(this._zapSeenLine(zap)) : null,
                     target && target.group ? text('In a group, the first person to claim it gets it.') : null,
                     target ? null : text('You get a line of text to copy. Whoever claims it first has the money.')
                 ], [start && start.to === 'send' ? Object.assign({}, close, { text: t('Cancel') }) : back(), { id: 'ecashSendGo', text: t(zap ? 'Zap' : target ? 'Send' : 'Make ecash'), cls: 'send-btn', run: go }]);

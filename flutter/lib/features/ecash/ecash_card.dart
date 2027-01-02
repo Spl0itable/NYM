@@ -9,6 +9,7 @@ import '../../core/theme/nym_metrics.dart';
 import '../../widgets/chat/row_tap.dart';
 import '../../widgets/nym_icons.dart';
 import '../i18n/i18n.dart';
+import 'bitcoin_icon.dart';
 import 'cashu_token.dart';
 import 'ecash_service.dart';
 import 'ecash_sheet.dart';
@@ -63,9 +64,11 @@ class _EcashCardState extends ConsumerState<EcashCard> {
   Widget _card(BuildContext context, String status) {
     final c = context.nym;
     final t = widget.token;
+    final btc = t.unit == 'sat';
     return PocketCard(
-      icon: kEcashSvg,
-      tint: c.primary,
+      icon: btc ? kBitcoinSvg : kEcashSvg,
+      wholeIcon: btc,
+      tint: btc ? c.lightning : c.primary,
       title: tr('Ecash'),
       amount: ecashAmountLabel(t),
       note: t.note,
@@ -221,13 +224,16 @@ class EcashChip extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => PocketChip(
-    icon: kEcashSvg,
-    tint: context.nym.primary,
-    label: '${tr('Ecash')} · ${ecashAmountLabel(token)}',
-    size: size,
-    onTap: () => EcashSheet.openToken(context, token),
-  );
+  Widget build(BuildContext context) {
+    final btc = token.unit == 'sat';
+    return PocketChip(
+      icon: btc ? kBitcoinSvg : kEcashSvg,
+      tint: btc ? context.nym.lightning : context.nym.primary,
+      label: '${tr('Ecash')} · ${ecashAmountLabel(token)}',
+      size: size,
+      onTap: () => EcashSheet.openToken(context, token),
+    );
+  }
 }
 
 class PocketChip extends StatelessWidget {

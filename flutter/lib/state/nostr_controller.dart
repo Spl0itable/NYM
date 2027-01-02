@@ -72,6 +72,7 @@ import '../features/groups/control_answers.dart';
 import '../features/groups/group_logic.dart';
 import '../features/identity/decoy_chats.dart';
 import '../features/ecash/ecash_service.dart';
+import '../features/ecash/ecash_zaps.dart';
 import '../features/ecash/scruple_pocket.dart';
 import '../features/ecash/scruple_service.dart';
 import '../features/ecash/scruple_zaps.dart';
@@ -6546,6 +6547,10 @@ class NostrController {
       _onPrivateScrupleZap(rumor, tags, appState, wrapId);
       return;
     }
+    if (_tagValue(tags, 'ecash') != null) {
+      _onPrivateEcashZap(rumor, tags, appState, wrapId);
+      return;
+    }
     if (messageId == null) {
       _onPrivateProfileZap(rumor, wrapId);
       return;
@@ -6599,6 +6604,73 @@ class NostrController {
     if (zapper.isNotEmpty) _maybeBackfillProfiles(zapper);
   }
 
+  void _onPrivateEcashZap(Map<String, dynamic> rumor, List<List<String>> tags,
+      AppStateNotifier appState, String wrapId) {
+    final zap = readEcashZap(tags);
+    final zapper = rumor['pubkey'] as String? ?? '';
+    if (zap == null || zapper.isEmpty) return;
+    final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
+    final groupId = _tagValue(tags, 'g');
+    if (groupId != null) {
+      final group = appState.groupById(groupId);
+      if (group == null || !GroupLogic.isMember(group, zapper)) return;
+    } else if (zapper != self && !_sharesPrivateChat(zapper)) {
+      return;
+    }
+    if (_ref.read(appStateProvider).blockedUsers.contains(zapper)) return;
+    final counted = appState.recordMessageZap(
+      messageId: zap.messageId,
+      zapperPubkey: zapper,
+      amountSats: zap.sats,
+      dedupKey: zap.key,
+    );
+    _maybeBackfillProfiles(zapper);
+    if (!counted || zapper == self || zap.recipient != self) return;
+    final alert = NotifyView.reactionId(wrapId, zap.messageId);
+    _maybeNotifyZapToMessage(
+      messageId: zap.messageId,
+      amountSats: zap.sats,
+      zapperPubkey: zapper,
+      tsSec: (rumor['created_at'] as num?)?.toInt() ?? 0,
+      eventId: alert.eventId.isEmpty ? null : alert.eventId,
+      stableId: alert.stable,
+    );
+  }
+
+  bool _sharesPrivateChat(String pubkey) {
+    final s = _ref.read(appStateProvider);
+    return s.pmConversations.any((c) => c.pubkey == pubkey) ||
+        s.groups.any((g) => GroupLogic.isMember(g, pubkey));
+  }
+
+  void privateEcashZap({
+    required ScrupleZapPlace place,
+    required String messageId,
+    required String recipient,
+    required int sats,
+  }) {
+    final self = _service?.selfPubkey ?? _identity?.pubkey ?? '';
+    if (self.isEmpty ||
+        messageId.isEmpty ||
+        (place.group.isEmpty && place.peer.isEmpty)) {
+      return;
+    }
+    final zap = EcashZapNote(messageId, recipient, sats, newEcashZapKey());
+    _ref.read(appStateProvider.notifier).recordMessageZap(
+          messageId: messageId,
+          zapperPubkey: self,
+          amountSats: sats,
+          dedupKey: zap.key,
+        );
+    unawaited(
+      wrapPrivateZap(
+        ecashZapTags(place, zap),
+        group: place.group,
+        to: [if (place.group.isEmpty) ...[self, place.peer]],
+      ).then((_) {}, onError: (_) {}),
+    );
+  }
+
   late final ScrupleZaps scrupleZaps = ScrupleZaps(_ScrupleHost(this));
 
   ScrupleZapPlace scrupleZapPlace(String messageId) {
@@ -6624,7 +6696,7 @@ class NostrController {
     );
   }
 
-  Future<void> wrapScrupleZap(
+  Future<void> wrapPrivateZap(
     List<List<String>> tags, {
     String group = '',
     List<String> to = const [],
@@ -9076,6 +9148,9 @@ class NostrController {
       _ref.read(ecashProvider).start();
       _ref.read(scrupleProvider)
         ..onTurn = scrupleZaps.turn
+        ..onZapsDue = () {
+          unawaited(scrupleZaps.openZaps());
+        }
         ..start();
     }
     return wiped;
@@ -23258,8 +23333,9 @@ class _ScrupleHost implements ScrupleZapHost {
 
   @override
   Future<NostrEvent?> sign(
-          int kind, List<List<String>> tags, String content) async =>
-      _ctl._service?.signPublic(kind, tags, content);
+          int kind, List<List<String>> tags, String content,
+          {int after = 0}) async =>
+      _ctl._service?.signPublic(kind, tags, content, after: after);
 
   @override
   Future<void> publish(NostrEvent event, String geohash) async =>
@@ -23310,7 +23386,7 @@ class _ScrupleHost implements ScrupleZapHost {
     String group = '',
     List<String> to = const [],
   }) =>
-      _ctl.wrapScrupleZap(tags, group: group, to: to);
+      _ctl.wrapPrivateZap(tags, group: group, to: to);
 
   @override
   bool record(
@@ -23354,11 +23430,7 @@ class _ScrupleHost implements ScrupleZapHost {
       _ref.read(appStateProvider.notifier).messageById(id) != null;
 
   @override
-  bool sharesChat(String pubkey) {
-    final s = _ref.read(appStateProvider);
-    return s.pmConversations.any((c) => c.pubkey == pubkey) ||
-        s.groups.any((g) => GroupLogic.isMember(g, pubkey));
-  }
+  bool sharesChat(String pubkey) => _ctl._sharesPrivateChat(pubkey);
 
   @override
   bool blocked(String pubkey) =>

@@ -275,6 +275,12 @@ class _ScrupleSheetState extends ConsumerState<_ScrupleSheet>
           "This is new, and outside experts haven't checked it yet. Only keep what you can afford to lose.",
         ),
       ),
+      _text(
+        c,
+        tr(
+          'People can zap your channel messages with Scruple, and everyone can see that you take it. You can turn this off under Zaps.',
+        ),
+      ),
       ModalChrome.formLabel(c, tr('Choose who holds your money')),
       const SizedBox(height: 8),
       for (final m in _service.mints)
@@ -711,12 +717,7 @@ class _ScrupleSheetState extends ConsumerState<_ScrupleSheet>
           ),
           const SizedBox(height: 4),
         ] else if (zap != null)
-          _text(
-            c,
-            tr(
-              'It goes to them in a private message, even over the mesh. Nobody else sees who you zapped or how much.',
-            ),
-          ),
+          _text(c, zap.seenBy),
         if (offline)
           _text(
             c,
@@ -873,13 +874,20 @@ class _ScrupleSheetState extends ConsumerState<_ScrupleSheet>
                     mint,
                   ),
           ),
-          if (!_v.ready)
+          if (!_v.ready) ...[
             _text(
               c,
               tr(
                 "Claiming it opens a Scruple pocket on this device. Scruple ecash is new, and outside experts haven't checked it yet, so only keep what you can afford to lose.",
               ),
             ),
+            _text(
+              c,
+              tr(
+                'People can zap your channel messages with Scruple, and everyone can see that you take it. You can turn this off under Zaps.',
+              ),
+            ),
+          ],
         ],
       ],
       [

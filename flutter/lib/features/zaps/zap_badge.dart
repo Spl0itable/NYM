@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../ecash/bitcoin_icon.dart';
 import '../ecash/ecash_sheet.dart';
 import '../ecash/scruple_icon.dart';
 import '../ecash/scruple_service.dart';
@@ -18,8 +19,6 @@ import '../toasts/toast_center.dart';
 import 'zap_modal.dart';
 import '../../widgets/common/nym_label.dart' show isolateNym;
 import '../../widgets/common/nym_tooltip.dart';
-
-const Color _kLightning = Color(0xFFF7931A);
 
 /// Inline zap total badge plus quick-zap button at the front of the reactions row; nothing until the message has zaps.
 class ZapBadge extends ConsumerStatefulWidget {
@@ -204,7 +203,7 @@ class _ZapPillState extends State<_ZapPill>
     }
     _lastTotal = total;
     if (total <= 0) return const SizedBox.shrink();
-    final tint = widget.scruple ? context.nym.scruple : _kLightning;
+    final tint = widget.scruple ? context.nym.scruple : kBitcoinOrange;
     return NymTooltip(
       message: widget.tooltip,
       // The constant inner pill is the cached `child`; transforms re-evaluate each tick.
@@ -247,11 +246,7 @@ class _ZapPillState extends State<_ZapPill>
               if (widget.scruple)
                 ScrupleIcon(size: 14, color: tint)
               else
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CustomPaint(painter: _BoltPainter(_kLightning)),
-                ),
+                BitcoinIcon(size: 14, color: tint),
               const SizedBox(width: 4),
               Text(
                 widget.label,
@@ -358,34 +353,6 @@ class _QuickZapBtn extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Lightning bolt path on a 24x24 viewBox.
-class _BoltPainter extends CustomPainter {
-  const _BoltPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.width / 24.0;
-    final p = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-    final path = Path()
-      ..moveTo(13 * s, 2 * s)
-      ..lineTo(3 * s, 14 * s)
-      ..lineTo(11 * s, 14 * s)
-      ..lineTo(10 * s, 22 * s)
-      ..lineTo(20 * s, 10 * s)
-      ..lineTo(12 * s, 10 * s)
-      ..lineTo(13 * s, 2 * s)
-      ..close();
-    canvas.drawPath(path, p);
-  }
-
-  @override
-  bool shouldRepaint(covariant _BoltPainter old) => old.color != color;
 }
 
 /// Bolt offset left with a small "+" at the top-right.
@@ -602,16 +569,12 @@ class _ZapBurstWidgetState extends State<_ZapBurstWidget>
     const box = 40.0;
     Widget bolt = widget.scruple
         ? const ScrupleIcon(size: box, color: Color(0xFF78A47B))
-        : const SizedBox(
-            width: box,
-            height: box,
-            child: CustomPaint(painter: _BoltPainter(Color(0xFFFFD86B))),
-          );
+        : const BitcoinIcon(size: box);
     if (dropShadow) {
       // The bolt glow drop-shadows.
       bolt = DecoratedBox(
         decoration: BoxDecoration(
-          shape: widget.scruple ? BoxShape.circle : BoxShape.rectangle,
+          shape: BoxShape.circle,
           boxShadow: [
             BoxShadow(
               color: widget.scruple

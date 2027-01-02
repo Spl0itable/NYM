@@ -502,7 +502,7 @@ html.info-docked body:has(> .modal.active, > .shop-modal.active, > .image-modal.
 .zap-burst svg {
     width: 100%;
     height: 100%;
-    fill: #ffd86b;
+    fill: #f7931a;
 }
 
 .zap-burst.scruple-burst {
@@ -8638,7 +8638,6 @@ mark.us-hit {
 .pk-icon { display: flex; flex: 0 0 40px; align-items: center; justify-content: center; height: 40px; border-radius: 50%; color: var(--pk); font-size: 24px; font-weight: 700; }
 .pk-icon svg { width: 40px; height: 40px; }
 .pk-btc { --pk: #f7931a; }
-.pk-btc .pk-icon { background: var(--pk); color: #fff; }
 .pk-xsl { --pk: #78a47b; }
 .ec-mint { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 12px; border: 1px solid var(--glass-border); border-radius: var(--radius-sm); cursor: pointer; }
 .ec-mint + .ec-mint { margin-top: 8px; }

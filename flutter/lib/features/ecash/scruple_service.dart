@@ -170,6 +170,7 @@ class ScrupleService extends ChangeNotifier {
   Future<void> _writing = Future.value();
   void Function()? onWorking;
   Future<void> Function()? onTurn;
+  void Function()? onZapsDue;
 
   static String keyOf(String pubkey) => 'nym_scruple_$pubkey';
 
@@ -199,7 +200,9 @@ class ScrupleService extends ChangeNotifier {
       mints: mints,
       anyUrl: anyUrl,
       changed: () {
-        if (!_closed) notifyListeners();
+        if (_closed) return;
+        notifyListeners();
+        if (_pocket?.view().zapsDue ?? false) onZapsDue?.call();
       },
       working: () => onWorking?.call(),
     );

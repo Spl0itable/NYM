@@ -12,6 +12,7 @@ const int _missingMs = 60 * 1000;
 const int _seenMax = 2000;
 const int _treesMax = 24;
 const int _catchMs = 30 * 60 * 1000;
+const int _openAgainMs = 30 * 60 * 1000;
 final RegExp _hex64 = RegExp(r'^[0-9a-f]{64}$');
 final RegExp _zapKey = RegExp(r'^s:[0-9a-f]{64}$');
 
@@ -41,7 +42,12 @@ abstract class ScrupleZapHost {
   String get self;
   ScruplePocket? get pocket;
   bool get online;
-  Future<NostrEvent?> sign(int kind, List<List<String>> tags, String content);
+  Future<NostrEvent?> sign(
+    int kind,
+    List<List<String>> tags,
+    String content, {
+    int after = 0,
+  });
   Future<void> publish(NostrEvent event, String geohash);
   Future<List<NostrEvent>> ask({
     required int kind,
@@ -88,6 +94,8 @@ class ScrupleZaps {
   final Map<String, Object?> _trees = {};
   bool _sending = false;
   int _caught = 0;
+  Future<void>? _opening;
+  ({ScruplePocket pocket, int at})? _openAgain;
 
   void onConfig(NostrEvent event) {
     if (event.kind != kScrupleConfigKind || !_hex64.hasMatch(event.pubkey)) {
@@ -132,21 +140,59 @@ class ScrupleZaps {
     final pocket = host.pocket;
     if (pocket == null) throw const ScrupleError('setup');
     if (!host.online) throw const ScrupleError('net');
+    await _opening;
+    await _announce(pocket, on);
+  }
+
+  Future<void> _announce(ScruplePocket pocket, bool on) async {
     final key = on ? await pocket.publicKey() : '';
+    final v = pocket.view();
     final signed = await host.sign(
       kScrupleConfigKind,
       on
           ? scrupleConfigTags(key, [
-              for (final f in pocket.view().feds) (fed: f.id, url: f.url),
+              for (final f in v.feds) (fed: f.id, url: f.url),
             ])
           : const [],
       '',
+      after: _configs[host.self]?.stamp ?? 0,
     );
     if (signed == null) throw const ScrupleError('retry');
     await host.publish(signed, '');
     onConfig(signed);
-    await pocket.setPublic(on);
+    await pocket.setPublic(on, v.zapMints);
     if (on) unawaited(catchTips());
+  }
+
+  Future<void> openZaps() {
+    final pocket = host.pocket;
+    if (_opening != null || pocket == null || !host.online) {
+      return _opening ?? Future.value();
+    }
+    final again = _openAgain;
+    if (again != null && identical(again.pocket, pocket) && now() < again.at) {
+      return Future.value();
+    }
+    if (!pocket.view().zapsDue) return Future.value();
+    return _opening = () async {
+      try {
+        if (pocket.view().zapsNew) {
+          final self = host.self;
+          await configOf(self);
+          if (!identical(host.pocket, pocket) || host.self != self) return;
+          final had = _configs[self];
+          if (had != null && had.stamp > 0 && had.config == null) {
+            await pocket.setPublic(false);
+            return;
+          }
+        }
+        await _announce(pocket, true);
+      } catch (_) {
+        _openAgain = (pocket: pocket, at: now() + _openAgainMs);
+      } finally {
+        _opening = null;
+      }
+    }();
   }
 
   Future<void> publicZap({
@@ -449,6 +495,7 @@ class ScrupleZaps {
   Future<void> turn() async {
     final pocket = host.pocket;
     if (pocket == null || !host.online || !pocket.view().ready) return;
+    await openZaps();
     await sendTips();
     retryTips();
     if (now() - _caught < _catchMs) return;

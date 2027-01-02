@@ -7,6 +7,7 @@
     const ASK_MS = 5000;
     const SEEN_MAX = 2000;
     const TREES_MAX = 24;
+    const OPEN_AGAIN_MS = 30 * 60 * 1000;
 
     const tagOf = (ev, name) => ((ev && ev.tags) || []).find((t) => Array.isArray(t) && t[0] === name && t[1]);
 
@@ -23,6 +24,12 @@
             const base = typeof this.stripPubkeySuffix === 'function' ? this.stripPubkeySuffix(nym || '') : nym;
             const name = (base || this.getNymFromPubkey(pubkey)) + (/^mesh:/.test(pubkey) || !window.NymSuffix ? '' : window.NymSuffix.suffixOf(pubkey));
             return Object.assign({ pm: pubkey, name, messageId: messageId || null }, this._scrupleZapPlace(messageId));
+        },
+
+        _zapSeenLine(zap) {
+            return zap.messageId && zap.inGroup
+                ? 'It goes to them in a private message, even over the mesh. Everyone in this group sees the zap under the message.'
+                : 'It goes to them in a private message, even over the mesh. Nobody else sees who you zapped or how much.';
         },
 
         scrupleCanZap(pubkey) {
@@ -96,16 +103,41 @@
         },
 
         async scrupleSetPublic(on) {
-            const pocket = this._scruplePocket();
             if (!this.connected && navigator.onLine === false) throw { code: 'net' };
+            if (this._scrupleOpening) await this._scrupleOpening;
+            await this._scrupleAnnounce(this._scruplePocket(), on);
+        },
+
+        async _scrupleAnnounce(pocket, on) {
             const key = on ? await pocket.publicKey() : '';
-            const tags = on ? K().configTags(key, pocket.view().feds.map((f) => ({ fed: f.id, url: f.url })), []) : [];
-            const signed = await this.signEvent({ kind: K().CONFIG_KIND, created_at: Math.floor(Date.now() / 1000), tags, content: '', pubkey: this.pubkey });
+            const v = pocket.view();
+            const tags = on ? K().configTags(key, v.feds.map((f) => ({ fed: f.id, url: f.url })), []) : [];
+            const had = this._scrupleConfigs && this._scrupleConfigs.get(this.pubkey);
+            const at = Math.max(Math.floor(Date.now() / 1000), had ? had.stamp + 1 : 0);
+            const signed = await this.signEvent({ kind: K().CONFIG_KIND, created_at: at, tags, content: '', pubkey: this.pubkey });
             if (!signed) throw { code: 'retry' };
             this.sendToRelay(['EVENT', signed]);
             this.handleScrupleConfig(signed);
-            await pocket.setPublic(on);
+            await pocket.setPublic(on, v.zapMints);
             if (on) this._scrupleCatchTips();
+        },
+
+        _scrupleOpenZaps() {
+            const pocket = this._scruplePocket();
+            if (!pocket || this._scrupleOpening || !this.connected || navigator.onLine === false || document.visibilityState !== 'visible') return;
+            const again = this._scrupleOpenAgain;
+            if (again && again.pocket === pocket && Date.now() < again.at) return;
+            if (!pocket.view().zapsDue) return;
+            const run = async () => {
+                if (pocket.view().zapsNew) {
+                    await this.scrupleConfigOf(this.pubkey);
+                    if (this._scruplePocket() !== pocket) return;
+                    const had = this._scrupleConfigs.get(this.pubkey);
+                    if (had && had.stamp && !had.config) { await pocket.setPublic(false); return; }
+                }
+                await this._scrupleAnnounce(pocket, true);
+            };
+            this._scrupleOpening = run().catch(() => { this._scrupleOpenAgain = { pocket, at: Date.now() + OPEN_AGAIN_MS }; }).finally(() => { this._scrupleOpening = null; });
         },
 
         async _scruplePublicZap(zap, config, amount, note) {
@@ -139,13 +171,13 @@
                     this.sendToRelay(['EVENT', signed]);
                     if (r.geohash && typeof this.ensureGeoRelayDelivery === 'function') this.ensureGeoRelayDelivery(signed, r.geohash);
                     this._zapArchivePush(signed);
-                    await this._scrupleWrap([r.p], [['e', r.e], ['p', r.p], ['k', r.kind || '20000'], ['scruple', String(t.amount), r.fed, r.token]].filter((x) => x[1]));
+                    await this._wrapPrivateZap([r.p], [['e', r.e], ['p', r.p], ['k', r.kind || '20000'], ['scruple', String(t.amount), r.fed, r.token]].filter((x) => x[1]));
                     await pocket.published(r.token);
                 }
             } catch (_) { } finally { this._scrupleSending = false; }
         },
 
-        async _scrupleWrap(to, tags, groupId) {
+        async _wrapPrivateZap(to, tags, groupId) {
             if (!this._canSendGiftWraps()) return false;
             const list = to.filter((pk) => HEX64.test(String(pk || '')) && !(this.botAnonSuppressSendTo && this.botAnonSuppressSendTo(pk)));
             if (!list.length) return false;
@@ -161,8 +193,8 @@
             const tags = [['e', zap.messageId], ['p', zap.pm], ['k', zap.inGroup ? '14' : '1059'], ['scruple', String(r.amount), r.fed, '', key]];
             if (zap.inGroup) {
                 const group = this.groupConversations.get(zap.inGroup);
-                if (group) this._scrupleWrap(group.members, [['g', zap.inGroup], ...tags], zap.inGroup).catch(() => { });
-            } else this._scrupleWrap([this.pubkey, zap.inChat], tags).catch(() => { });
+                if (group) this._wrapPrivateZap(group.members, [['g', zap.inGroup], ...tags], zap.inGroup).catch(() => { });
+            } else this._wrapPrivateZap([this.pubkey, zap.inChat], tags).catch(() => { });
         },
 
         handlePrivateScrupleZap(rumor, sender, wrapId) {
@@ -315,6 +347,7 @@
             let last = 0;
             const turn = () => {
                 if (document.visibilityState !== 'visible' || !this.connected || !this._scrupleView().ready) return;
+                this._scrupleOpenZaps();
                 this._scrupleSendTips();
                 this._scrupleRetryTips();
                 if (Date.now() - last < 30 * 60 * 1000) return;

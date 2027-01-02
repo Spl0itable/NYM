@@ -2037,7 +2037,7 @@ Object.assign(NYM.prototype, {
         flash.className = scruple ? 'zap-burst scruple-burst' : 'zap-burst';
         flash.style.left = cx + 'px';
         flash.style.top = cy + 'px';
-        flash.innerHTML = scruple ? window.NymScrupleToken.ICON : `<svg viewBox="0 0 24 24"><path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z"/></svg>`;
+        flash.innerHTML = scruple ? window.NymScrupleToken.ICON : window.NymFormat.BTC_ICON;
 
         const bolts = document.createElement('div');
         bolts.className = scruple ? 'zap-burst-bolts scruple-burst' : 'zap-burst-bolts';
@@ -2119,12 +2119,8 @@ Object.assign(NYM.prototype, {
 
             const zapBadge = document.createElement('span');
             zapBadge.className = 'zap-badge';
-            zapBadge.innerHTML = `
-    <svg class="zap-icon" viewBox="0 0 24 24">
-        <path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z"/>
-    </svg>
-    ${this.abbreviateNumber(totalZaps)}
-`;
+            zapBadge.innerHTML = window.NymFormat.BTC_ICON;
+            zapBadge.append(' ' + this.abbreviateNumber(totalZaps));
 
             const zapperCount = zapAmounts.size;
             let zapTitle = `${this.abbreviateNumber(zapperCount)} zapper${zapperCount > 1 ? 's' : ''} • ${this.abbreviateNumber(totalZaps)} sats total`;

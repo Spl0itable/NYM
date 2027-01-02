@@ -46,10 +46,14 @@ Each released version corresponds to a tag on
 - Link your own Lightning wallet with Nostr Wallet Connect, then zap and pay
   invoices in one tap, with no code to scan. The link reaches your other
   devices, encrypted.
-- Zap with ecash: a private zap that nobody else sees. It also works for people
-  without a Lightning address, and over the mesh.
-- Zap with Scruple, shown with the Scruple icon instead of the bolt. In
-  channels, people can choose to receive Scruple zaps that everyone sees.
+- Zap with ecash: a private zap that only the people in that chat see. It also
+  works for people without a Lightning address, and over the mesh.
+- Lightning and Bitcoin ecash zaps on a message are added together in one badge
+  with the Bitcoin logo. Lightning invoices and Bitcoin ecash cards show the logo
+  too.
+- Zap with Scruple, shown in its own badge with the Scruple icon. In
+  channels everyone sees the zap. People with a Scruple pocket can be zapped
+  from the start, and can turn that off under Zaps.
 - A Wallet button in the main menu for your wallet and your pockets.
 - Polls in channels work like any other message: react, reply, reply in a thread,
   forward, save and delete them from the same buttons and menu.

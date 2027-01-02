@@ -32,7 +32,7 @@
         forward: 'Forward',
         keep: 'Keep in chat',
         unkeep: 'Unkeep',
-        zap: 'Zap Bitcoin',
+        zap: 'Zap Crypto',
         edit: 'Edit Message',
         delete: 'Delete Message',
         editHistory: 'Edit history',

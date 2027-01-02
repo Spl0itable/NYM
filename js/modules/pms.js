@@ -1493,6 +1493,7 @@ Object.assign(NYM.prototype, {
             if (rumor.kind === 9735) {
                 if (!senderVerified) return;
                 if (typeof this.handlePrivateScrupleZap === 'function' && this.handlePrivateScrupleZap(rumor, senderPubkey, event.id)) return;
+                if (typeof this.handlePrivateEcashZap === 'function' && this.handlePrivateEcashZap(rumor, senderPubkey, event.id)) return;
                 const eTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'e' && t[1]);
                 const boltTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'bolt11' && t[1]);
                 if (!eTag) {

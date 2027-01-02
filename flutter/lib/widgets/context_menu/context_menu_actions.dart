@@ -245,7 +245,7 @@ String ctxActionLabel(CtxAction a, CtxTarget t) {
     case CtxAction.addToGroup:
       return 'Create Group Chat';
     case CtxAction.zap:
-      return 'Zap Bitcoin';
+      return 'Zap Crypto';
     case CtxAction.giftCredits:
       return 'Gift Nymbot Credits';
     case CtxAction.quote:

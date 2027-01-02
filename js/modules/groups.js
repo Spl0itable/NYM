@@ -1246,6 +1246,7 @@ Object.assign(NYM.prototype, {
 
     handleGroupZap(rumor, senderPubkey, wrapId) {
         if (typeof this.handlePrivateScrupleZap === 'function' && this.handlePrivateScrupleZap(rumor, senderPubkey, wrapId)) return;
+        if (typeof this.handlePrivateEcashZap === 'function' && this.handlePrivateEcashZap(rumor, senderPubkey, wrapId)) return;
         const eTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'e' && t[1]);
         const boltTag = (rumor.tags || []).find(t => Array.isArray(t) && t[0] === 'bolt11' && t[1]);
         if (!eTag || !boltTag) return;

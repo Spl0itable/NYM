@@ -3047,14 +3047,16 @@ class NostrService {
   Future<NostrEvent?> signPublic(
     int kind,
     List<List<String>> tags,
-    String content,
-  ) async {
+    String content, {
+    int after = 0,
+  }) async {
     final sig = signer;
     if (sig == null) return null;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return sig.sign(
       UnsignedEvent(
         pubkey: identity.pubkey,
-        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        createdAt: now > after ? now : after + 1,
         kind: kind,
         tags: tags,
         content: content,

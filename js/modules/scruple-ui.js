@@ -7,7 +7,6 @@
     const COUNTS = [1, 3, 5, 10];
     const BUSY_MS = 30 * 1000;
     const SENT_MS = 5 * 60 * 1000;
-    const COIN = '<span aria-hidden="true">₿</span>';
     const ERRORS = {
         net: "Couldn't reach the mint. Check your connection and try again.",
         mint: 'The mint refused: {reason}',
@@ -45,6 +44,7 @@
     };
     const LOG = { top: 'Topped up', in: 'Received', out: 'Sent', zap: 'Zapped', back: 'Taken back', late: 'Too late, already claimed', pay: 'Cashed out', found: 'Restored' };
     const LESS = ['out', 'pay', 'zap'];
+    const ZAPS_OPEN = 'People can zap your channel messages with Scruple, and everyone can see that you take it. You can turn this off under Zaps.';
 
     Object.assign(NYM.prototype, {
         _scruplePocket() {
@@ -102,6 +102,7 @@
                 this._scrupleSoon = 0;
                 document.querySelectorAll('.sc-card[data-scruple]').forEach((el) => this._scruplePaint(el));
                 if (this._ecashRepaint) this._ecashRepaint();
+                if (typeof this._scrupleOpenZaps === 'function') this._scrupleOpenZaps();
             }, 60);
         },
 
@@ -237,7 +238,7 @@
                 return b;
             };
             const list = make('div', 'pk-choices');
-            const btc = option('pocketBitcoin', COIN, t('Bitcoin'), t(fresh ? 'Counted in sats. Add money and cash out over Lightning.' : 'Ecash counted in sats'), e.ready ? this._ecashSats(e.balance) : '',
+            const btc = option('pocketBitcoin', window.NymFormat.BTC_ICON, t('Bitcoin'), t(fresh ? 'Counted in sats. Add money and cash out over Lightning.' : 'Ecash counted in sats'), e.ready ? this._ecashSats(e.balance) : '',
                 () => this.openEcash(Object.assign({}, start, { kit, hub: fresh ? hub : again, pick: again })));
             btc.classList.add('pk-btc');
             const xsl = option('pocketScruple', K().ICON, t('Scruple'), t(fresh ? 'Counted in XSL, made to withstand quantum computers. Add money with a Scruple transaction. New and less tested.' : 'Ecash counted in XSL'), s.ready ? this._xsl(s.balance) : '',
@@ -320,6 +321,7 @@
                     text('A small pocket of Scruple (XSL) for private chats and zaps, even over the mesh without internet.'),
                     text('Scruple ecash is issued by a mint that several keepers run together. They hold the real Scruple and you hold its coins. If enough of them fail or refuse, the money is gone. Nymchat does not run any mint and cannot get money back.'),
                     text("This is new, and outside experts haven't checked it yet. Only keep what you can afford to lose."),
+                    text(ZAPS_OPEN),
                     make('div', 'form-label', t('Choose who holds your money')), m.g,
                     text('The pocket stays on this device and holds up to {cap} XSL.', { cap: num(S().CAP) })
                 ], [
@@ -426,7 +428,7 @@
                     l.append(i, w);
                     return l;
                 };
-                const quiet = zap ? text('It goes to them in a private message, even over the mesh. Nobody else sees who you zapped or how much.') : null;
+                const quiet = zap ? text(this._zapSeenLine(zap)) : null;
                 const publicly = () => { const c = config && how.querySelector('input[name="scrupleWay"]:checked'); return !!c && c.value === 'public'; };
                 const go = () => ui.run(async () => {
                     const amount = amountOf(a.i);
@@ -519,7 +521,7 @@
                     parts.push(K().known(tk.fed)
                         ? text('This money is held by {mint}.', { mint: K().mintLabel(tk) })
                         : text('This money is held by {mint}. Nymchat has not checked this mint. If it shuts down or refuses to pay, the money is gone.', { mint: K().mintLabel(tk) }));
-                    if (!pocket.view().ready) parts.push(text("Claiming it opens a Scruple pocket on this device. Scruple ecash is new, and outside experts haven't checked it yet, so only keep what you can afford to lose."));
+                    if (!pocket.view().ready) parts.push(text("Claiming it opens a Scruple pocket on this device. Scruple ecash is new, and outside experts haven't checked it yet, so only keep what you can afford to lose."), text(ZAPS_OPEN));
                 }
                 const ui = paint(t('Claim ecash?'), parts, [leave, copy, { id: 'ecashClaim', text: t('Claim'), cls: 'send-btn', run: async () => {
                     ui.lock(true);
